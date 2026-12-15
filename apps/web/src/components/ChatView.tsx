@@ -10,6 +10,10 @@ import { sourceControlClients } from "@t3tools/client-runtime/source-control-cli
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
+import { ComposerBackgroundWorkPill } from "./chat/ComposerBackgroundWorkPill";
+import { useFloatingPillPlacement } from "./chat/FloatingPillPlacement";
+import { TimelineBottomCollapse } from "./chat/TimelineBottomCollapse";
+import { TimelineFloatingDock, type TimelineFloatingDockItem } from "./chat/TimelineFloatingDock";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
 import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
 import {
@@ -154,7 +158,11 @@ import {
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestExecutedRun,
+  orchestrationV2WorktreePending,
+} from "@t3tools/shared/orchestrationV2ThreadError";
+import { deriveComposerBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -272,6 +280,10 @@ import {
   useClientSettingsHydrated,
   useEnvironmentSettings,
 } from "../hooks/useSettings";
+import {
+  applyTimelineDetailCycle,
+  applyTimelineRequestCardsToggle,
+} from "./chat/timelineSettingsCommands";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { usePanelAnimationSettings, usePanelPresence } from "../panelAnimations";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
@@ -356,12 +368,14 @@ import {
 } from "./chat/ChatOverlayHosts";
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
-import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
+import type {
+  MessagesTimelineHistoryControls,
+  TimelineLocateRequest,
+} from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
-import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
 import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
@@ -952,7 +966,6 @@ export default function ChatView(props: ChatViewProps) {
   const [composerReservedHeight, setComposerReservedHeight] = useState(0);
   const composerReservedHeightRef = useRef(0);
   const composerExpandedHeightRef = useRef(0);
-  const [scrollToEndClearance, setScrollToEndClearance] = useState(0);
   const fanoutSelectionsAtom = draftFanoutSelectionsAtom(routeThreadKey);
   const { sendInFlight: sendInFlightRef } = draftSendState(routeThreadKey);
   const multipleModelSelections = useAtomValue(fanoutSelectionsAtom);
@@ -1249,6 +1262,27 @@ export default function ChatView(props: ChatViewProps) {
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
   const canCheckoutPullRequestIntoThread = canWriteSourceControl && isLocalDraftThread;
   const activeThreadId = activeThread?.id ?? null;
+  const composerBackgroundTurnItems = serverVisibleTurnItems.map((row) => row.item);
+  const composerBackgroundRuns = serverProjection?.runs ?? EMPTY_RUNS;
+  const composerBackgroundTasks =
+    routeKind === "server" && activeThreadId !== null
+      ? deriveComposerBackgroundWork({
+          latestRun: latestExecutedRun(composerBackgroundRuns),
+          providerThreads: serverProjection?.providerThreads ?? [],
+          turnItems: composerBackgroundTurnItems,
+          ...(serverProjection?.thread.activeProviderThreadId === undefined
+            ? {}
+            : { activeProviderThreadId: serverProjection.thread.activeProviderThreadId }),
+          runs: composerBackgroundRuns,
+        })
+      : [];
+  const backgroundPillPlacement = useFloatingPillPlacement("background-work");
+  const bottomCollapsePillPlacement = useFloatingPillPlacement("bottom-collapse");
+  const scrollToEndPillPlacement = useFloatingPillPlacement("scroll-to-end");
+  const [bottomCollapseControl, setBottomCollapseControl] = useState<{
+    readonly target: import("./chat/useBottomBoundaryCollapse").BottomBoundaryCollapseTarget | null;
+    readonly collapse: (id: string) => void;
+  } | null>(null);
   // Turn items can lag projection hydration; keep the environment locked through that gap.
   const activeMessageCount = isServerThread
     ? Math.max(committedServerMessageIds.size, serverProjection?.messages.length ?? 0)
@@ -1284,6 +1318,29 @@ export default function ChatView(props: ChatViewProps) {
   })();
   const activeThreadRef = useActiveThreadRef(activeThread);
   const activeThreadKey = activeThreadRef ? scopedThreadKey(activeThreadRef) : null;
+  const [timelineLocateRequest, setTimelineLocateRequest] = useState<
+    | (TimelineLocateRequest & {
+        readonly threadKey: string;
+      })
+    | null
+  >(null);
+  if (timelineLocateRequest !== null && timelineLocateRequest.threadKey !== activeThreadKey) {
+    setTimelineLocateRequest(null);
+  }
+  const locateTimelineEntryStable = useStableCallback((entryId: string) => {
+    if (activeThreadKey === null) return;
+    closeThreadFindIn(activeThreadKey);
+    setTimelineLocateRequest((previous) => ({
+      threadKey: activeThreadKey,
+      entryId,
+      navigationId: (previous?.navigationId ?? 0) + 1,
+    }));
+  });
+  const consumeTimelineLocateRequestStable = useStableCallback((navigationId: number) => {
+    setTimelineLocateRequest((previous) =>
+      previous?.navigationId === navigationId ? null : previous,
+    );
+  });
   const activeEnvironmentServerBrowser = useEnvironmentSupportsServerBrowser(
     activeThreadRef?.environmentId ?? null,
   );
@@ -2765,26 +2822,6 @@ export default function ChatView(props: ChatViewProps) {
       composerReservedHeightRef.current = reservedHeight;
       setComposerReservedHeight(reservedHeight);
     }
-    const mainSurface = composerOverlayElement?.querySelector<HTMLElement>(
-      '[data-chat-composer-main-surface="true"]',
-    );
-    const button =
-      composerOverlayElement?.parentElement?.querySelector<HTMLElement>("[data-scroll-to-end]");
-    const clearance =
-      composerOverlayElement && mainSurface && button
-        ? resolveScrollToEndClearance({
-            overlayHeight: nextHeight,
-            mainSurfaceTop: mainSurface.getBoundingClientRect().top,
-            button: button.getBoundingClientRect(),
-            attachments: Array.from(
-              composerOverlayElement.querySelectorAll<HTMLElement>(
-                '[data-composer-banner-surface="attached"]',
-              ),
-              (element) => element.getBoundingClientRect(),
-            ),
-          })
-        : nextHeight;
-    setScrollToEndClearance(clearance);
   };
   const publishComposerOverlayHeightStable = useStableCallback(publishComposerOverlayHeight);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the composer overlay element before paint for a new thread or composer mount
@@ -2819,13 +2856,7 @@ export default function ChatView(props: ChatViewProps) {
       stack ? [composerOverlayElement, stack] : composerOverlayElement,
       updateHeight,
     );
-  }, [
-    composerOverlayElement,
-    isDraftHeroState,
-    publishComposerOverlayHeightStable,
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- The scroll-to-bottom button changes the overlay's height without resizing the observed node first.
-    showScrollToBottom,
-  ]);
+  }, [composerOverlayElement, isDraftHeroState, publishComposerOverlayHeightStable]);
   const readActiveThreadReferenceCopyTarget = useActiveCopyReferenceReader({
     panelRef: embedded ? null : activeThreadRef,
     workspaceRoot: gitCwd ?? activeProjectCwd ?? null,
@@ -3303,6 +3334,12 @@ export default function ChatView(props: ChatViewProps) {
         if (!isServerThread || serverConfig?.threadFind !== true || activeThreadKey === null)
           return false;
         openThreadFind(activeThreadKey);
+      },
+      "timeline.detail.cycle": ({ event }) => {
+        if (!event.repeat) applyTimelineDetailCycle(gt, messages);
+      },
+      "timeline.requestCards.toggle": ({ event }) => {
+        if (!event.repeat) applyTimelineRequestCardsToggle(gt);
       },
       "composer.cycleHost": ({ event }) => {
         if (!canChangeEnvironment) return false;
@@ -3920,6 +3957,7 @@ export default function ChatView(props: ChatViewProps) {
       onSendAnnotation={sendPreviewAnnotationStable}
       onCloseSurface={closeRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
+      onLocateTimelineEntry={locateTimelineEntryStable}
       onBackToSubagents={subagentsSurfaceAvailable ? addSubagentsSurfaceStable : undefined}
       onOpenInMainView={openSurfaceInMainView}
       terminal={{
@@ -4149,6 +4187,12 @@ export default function ChatView(props: ChatViewProps) {
                   detailLoading={threadDetailLoading}
                   citationRequest={citationRequest}
                   citationHistory={citationHistory}
+                  locateRequest={
+                    timelineLocateRequest?.threadKey === activeThreadKey
+                      ? timelineLocateRequest
+                      : null
+                  }
+                  onLocateRequestConsumed={consumeTimelineLocateRequestStable}
                   onCiteAssistantText={citeAssistantTextStable}
                   getShortcutContext={getShortcutContextStable}
                   {...(sideChat.available && sideChatDisabledReason === null
@@ -4248,19 +4292,12 @@ export default function ChatView(props: ChatViewProps) {
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
+                  onBottomCollapseChange={setBottomCollapseControl}
                   {...(threadHistoryControls === undefined
                     ? {}
                     : { historyControls: threadHistoryControls })}
                 />
               </WorkspaceMutationIdContext>
-
-              {showScrollToBottom && !isThreadFindActive && (
-                <ScrollToEndButton
-                  bottom={scrollToEndClearance + 4}
-                  summary={scrollToEndSummary}
-                  onScrollToEnd={() => scrollToEnd(true)}
-                />
-              )}
             </div>
 
             <div
@@ -4286,6 +4323,65 @@ export default function ChatView(props: ChatViewProps) {
                   data-chat-composer-stack="true"
                   className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-(--chat-content-max-width)"
                 >
+                  {(() => {
+                    const floatingDockItems: TimelineFloatingDockItem[] = [];
+                    if (composerBackgroundTasks.length > 0 && activeThreadId !== null) {
+                      floatingDockItems.push({
+                        id: "background-work",
+                        position: backgroundPillPlacement.position,
+                        content: (
+                          <ComposerBackgroundWorkPill
+                            environmentId={environmentId}
+                            threadId={activeThreadId}
+                            tasks={composerBackgroundTasks}
+                            turnItems={composerBackgroundTurnItems}
+                            onOpenThread={onOpenRelatedThreadStable}
+                            onLocateTimelineEntry={locateTimelineEntryStable}
+                            onStop={onInterruptStable}
+                            canStop={canOperateThread && activeEnvironmentUnavailableState === null}
+                            placement={backgroundPillPlacement}
+                          />
+                        ),
+                      });
+                    }
+                    if (
+                      bottomCollapseControl !== null &&
+                      bottomCollapseControl.target !== null &&
+                      !isThreadFindActive
+                    ) {
+                      floatingDockItems.push({
+                        id: "bottom-collapse",
+                        position: bottomCollapsePillPlacement.position,
+                        dragLabel: bottomCollapseControl.target.label,
+                        content: (
+                          <TimelineBottomCollapse
+                            target={bottomCollapseControl.target}
+                            onCollapse={bottomCollapseControl.collapse}
+                            placement={bottomCollapsePillPlacement}
+                            inDock
+                          />
+                        ),
+                      });
+                    }
+                    if (showScrollToBottom && !isThreadFindActive) {
+                      floatingDockItems.push({
+                        id: "scroll-to-end",
+                        position: scrollToEndPillPlacement.position,
+                        dragLabel: gt`Scroll to end`,
+                        content: (
+                          <ScrollToEndButton
+                            summary={scrollToEndSummary}
+                            onScrollToEnd={() => scrollToEnd(true)}
+                            placement={scrollToEndPillPlacement}
+                            inDock
+                          />
+                        ),
+                      });
+                    }
+                    return floatingDockItems.length > 0 ? (
+                      <TimelineFloatingDock items={floatingDockItems} />
+                    ) : null;
+                  })()}
                   {isDraftHeroState ? (
                     <div className="absolute inset-x-0 bottom-full">
                       <div
@@ -4690,6 +4786,7 @@ export default function ChatView(props: ChatViewProps) {
                     ? { onCheckoutPullRequestRequest: openPullRequestDialogStable }
                     : {})}
                   onComposerFocusRequest={scheduleComposerFocusStable}
+                  onLocateTimelineEntry={locateTimelineEntryStable}
                   {...(isGitRepo ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
                   onRunProjectScript={runProjectScriptStable}
                   onAddProjectScript={saveProjectScriptStable}

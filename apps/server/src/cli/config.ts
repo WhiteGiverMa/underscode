@@ -398,6 +398,8 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const desktopAppUpdate = bootstrap?.desktopAppUpdate;
   const desktopBrowserFd = bootstrap?.desktopBrowserFd;
   const desktopBrowserControlFd = bootstrap?.desktopBrowserControlFd;
+  // Only the secondary WSL launcher opts in through its private bootstrap channel.
+  const desktopIdleShutdownMs = mode === "desktop" ? (bootstrap?.desktopIdleShutdownMs ?? 0) : 0;
   const resourceMonitorPath = bootstrap?.resourceMonitorPath;
   const autoBootstrapProjectFromCwd = Option.getOrElse(
     resolveOptionPrecedence(
@@ -463,8 +465,10 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const port = yield* Option.match(
     resolveOptionPrecedence(
       normalizedFlags.port,
-      Option.fromUndefinedOr(env.port),
-      Option.fromUndefinedOr(bootstrap?.port),
+      // A desktop launcher may have moved the listener since the parent environment was set.
+      Option.fromUndefinedOr(
+        mode === "desktop" ? (bootstrap?.port ?? env.port) : (env.port ?? bootstrap?.port),
+      ),
     ),
     {
       onSome: (value) => Effect.succeed(value),
@@ -556,6 +560,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     ...(desktopAppUpdate === undefined ? {} : { desktopAppUpdate }),
     desktopBrowserFd,
     desktopBrowserControlFd,
+    desktopIdleShutdownMs,
     resourceMonitorPath,
     autoBootstrapProjectFromCwd,
     logWebSocketEvents,

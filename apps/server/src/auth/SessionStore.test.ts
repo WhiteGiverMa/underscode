@@ -254,6 +254,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       const sessions = yield* SessionStore.SessionStore;
       const client = yield* sessions.issue(relaySessionInput);
       yield* sessions.markConnected(client.sessionId);
+      expect(yield* sessions.connectedSocketCount).toBe(1);
       const invalidated = yield* Deferred.make<void>();
       const watcher = yield* sessions
         .awaitInvalidation(client.sessionId, relaySessionInput.proofKeyThumbprint)
@@ -266,6 +267,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
       yield* TestClock.adjust(Duration.minutes(2));
       // An expired session that loses its last socket is reported as removed, not revoked.
       yield* sessions.markDisconnected(client.sessionId);
+      expect(yield* sessions.connectedSocketCount).toBe(0);
       yield* TestClock.adjust(Duration.millis(58 * 60_000 - 1));
       expect(yield* Deferred.isDone(invalidated)).toBe(false);
       yield* TestClock.adjust(Duration.millis(1));

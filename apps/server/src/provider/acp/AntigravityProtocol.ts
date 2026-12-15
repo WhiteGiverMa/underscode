@@ -35,6 +35,8 @@ import {
 import {
   ANTIGRAVITY_EDIT_DIFF_OMITTED,
   antigravityEditPatch,
+  extractAntigravityEditChunks,
+  extractAntigravityRawEditTexts,
   isAntigravitySnippetPatch,
   readAntigravityPreEditFile,
 } from "./AntigravityEditLocation.ts";
@@ -923,7 +925,9 @@ function localImagePath(imagePath: string | undefined): string | undefined {
 }
 
 function hasTruncatedText(value: unknown): boolean {
-  if (typeof value === "string") return value.startsWith(TOOL_TEXT_TRUNCATED);
+  if (typeof value === "string") {
+    return value.startsWith(TOOL_TEXT_TRUNCATED) || value.includes(`\n${TOOL_TEXT_TRUNCATED}`);
+  }
   return Predicate.isObject(value) && Object.values(value).some(hasTruncatedText);
 }
 
@@ -950,9 +954,15 @@ function withAntigravityEditPatches(
     // old or new text would render the cut as file content.
     if ([data.rawInput, entry.oldText, entry.newText].some(hasTruncatedText))
       return { ...entry, patch: { format: "omitted" } };
+    const patchInput =
+      extractAntigravityEditChunks(data.rawInput) !== undefined
+        ? data.rawInput
+        : typeof entry.oldText === "string" && typeof entry.newText === "string"
+          ? { Target: entry.oldText, Replacement: entry.newText }
+          : data.rawInput;
     const text = antigravityEditPatch({
       path: entry.path,
-      rawInput: data.rawInput,
+      rawInput: patchInput,
       locations: data.locations,
       readPreEditFile,
     });
@@ -999,6 +1009,43 @@ function firstNonBlankString(record: unknown, keys: ReadonlyArray<string>): stri
     if (typeof value === "string" && value.trim().length > 0) return value;
   }
   return undefined;
+}
+
+const ANTIGRAVITY_RAW_EDIT_PATH_KEYS = [
+  ...ANTIGRAVITY_EDIT_PATH_KEYS,
+  "path",
+  "file_path",
+  "filePath",
+] as const;
+
+function extractAntigravityEditPath(data: Record<string, unknown>): string | undefined {
+  if (Array.isArray(data.locations)) {
+    for (const location of data.locations) {
+      if (
+        Predicate.isObject(location) &&
+        typeof location.path === "string" &&
+        location.path.trim().length > 0
+      ) {
+        return location.path;
+      }
+    }
+  }
+  return firstNonBlankString(data.rawInput, ANTIGRAVITY_RAW_EDIT_PATH_KEYS);
+}
+
+function synthesizeAntigravityRawEditDiff(
+  data: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const path = extractAntigravityEditPath(data);
+  if (path === undefined) return undefined;
+  const texts = extractAntigravityRawEditTexts(data.rawInput);
+  if (texts === undefined) return undefined;
+  return {
+    type: "diff",
+    path,
+    ...(texts.oldText === undefined ? {} : { oldText: texts.oldText }),
+    newText: texts.newText,
+  };
 }
 
 /** Extracts Antigravity's native command string verbatim, skipping blank aliases. */
@@ -1115,27 +1162,40 @@ export function normalizeAntigravityToolCall(
   if (imagePath !== undefined) data.imagePath = imagePath;
   if (kind === "edit") {
     const failed = toolCall.status === "failed";
+    const isPathlessOmittedPlaceholder = (entry: unknown) =>
+      Predicate.isObject(entry) &&
+      entry.type === "diff" &&
+      entry.path === undefined &&
+      Predicate.isObject(entry.patch) &&
+      entry.patch.format === "omitted";
     // A failed edit changed nothing, and an omitted marker (possibly merged from an earlier
-    // frame) would hide its error text.
+    // frame) would hide its error text. Strip pathless placeholders so a later update carrying
+    // real rawInput or backfilled transcript diff content can populate the preview.
     const content = (Array.isArray(data.content) ? data.content : []).filter(
       (entry) =>
-        !failed ||
-        !(
-          Predicate.isObject(entry) &&
-          Predicate.isObject(entry.patch) &&
-          entry.patch.format === "omitted"
-        ),
+        !isPathlessOmittedPlaceholder(entry) &&
+        (!failed ||
+          !(
+            Predicate.isObject(entry) &&
+            Predicate.isObject(entry.patch) &&
+            entry.patch.format === "omitted"
+          )),
     );
-    // Full-access edits report only a path; without a hunk the checkpoint diff is the review.
-    data.content = content.some((entry) => Predicate.isObject(entry) && entry.type === "diff")
-      ? withAntigravityEditPatches(
-          content,
-          data,
-          toolCall.status === "pending" ? readPreEditFile : undefined,
-        )
-      : failed
-        ? content
-        : [...content, { type: "diff", patch: { format: "omitted" } }];
+    const hasDiff = content.some((entry) => Predicate.isObject(entry) && entry.type === "diff");
+    const synthesized = hasDiff || failed ? undefined : synthesizeAntigravityRawEditDiff(data);
+    const withDiff = synthesized === undefined ? content : [...content, synthesized];
+    // Full-access edits report only a path over ACP; mark omitted only when neither content nor
+    // rawInput carries replacement text.
+    data.content =
+      hasDiff || synthesized !== undefined
+        ? withAntigravityEditPatches(
+            withDiff,
+            data,
+            toolCall.status === "pending" ? readPreEditFile : undefined,
+          )
+        : failed
+          ? content
+          : [...content, { type: "diff", patch: { format: "omitted" } }];
   }
   if (kind === "execute") {
     data.item = {
@@ -1489,82 +1549,222 @@ export function antigravitySubagentOutput(toolCall: AcpToolCallState): string | 
 }
 
 /**
- * Antigravity ends each model reply with `usage_update`. When a prompt-steer arrives while a
- * reply is in flight, `agy acp` can finish that reply first and then handle the steer in a
- * follow-up reply within the same turn.
+ * One model request, not one session/prompt. agy can send its effects *after* accounting
+ * for the request. An empty set means the whole tool batch finished, not "no batch".
+ */
+interface AntigravityHop {
+  streamedText: boolean;
+  streamedTool: boolean;
+  usage?: {
+    readonly signature: string;
+    finalizedSteer?: true;
+    tail?: "reply" | Set<string>;
+  };
+}
+
+function newHop(): AntigravityHop {
+  return { streamedText: false, streamedTool: false };
+}
+
+function isTerminalWireToolStatus(status: unknown): boolean {
+  return status === "completed" || status === "failed" || status === "cancelled";
+}
+
+/**
+ * A steer waits for the request that was already generating when it arrived. Compare
+ * request identity across hops. Within a hop, a stable message ID keeps continuation
+ * chunks together even if the inbox changes between them.
  */
 export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
-  let replyOpen = false;
-  // The first reply after a steer that ends in text answers it; later tool calls must not fold it.
-  let answeringSteer = false;
-  let replyEndsInText = false;
-  // That answer is final, so the adapter no longer reports it as a reply a new steer follows.
-  let answeredSteer = false;
-  return {
-    onSteerQueued: ({ previousPromptSettled, hasPendingSteers, hasAssistantReply }) => {
-      if (!replyOpen && !hasPendingSteers && (hasAssistantReply || answeredSteer)) {
-        answeringSteer = true;
-        return "finalize_prior_reply";
+  let hop: AntigravityHop | undefined;
+  let message: { readonly id: string | null; readonly anchored: boolean } | undefined;
+  const continuesMessage = (id: string | null | undefined) =>
+    message !== undefined && (id ? message.id === id : message.anchored);
+  // No cut until enqueue; an idle cut has no predecessor to wait for.
+  let cut: { readonly after: AntigravityHop | undefined } | undefined;
+
+  const stream = () => {
+    if (!hop || hop.usage) hop = newHop();
+    return hop;
+  };
+
+  const beforeOutput = (pending: boolean) => {
+    if (!pending || !cut || hop === cut.after) return "none";
+    // The adapter takes only dispatched attempts. Anything it leaves behind arrived
+    // too late for this request; another chunk of it is not another release point.
+    cut = { after: hop };
+    return "release_deferred";
+  };
+
+  // Visible approvals, plans and tool calls all belong to the same batch. Progress
+  // from a different (possibly long-lived) command must never join that batch.
+  const toolEffect = (
+    pending: boolean,
+    hasCompletedReply: boolean,
+    toolCallId?: string,
+    status?: unknown,
+  ) => {
+    message = undefined;
+    if (hop?.usage && !hop.streamedTool && hop.usage.tail !== "reply") {
+      const open = hop.usage.tail ?? new Set<string>();
+      hop.usage.tail = open;
+      if (toolCallId !== undefined) {
+        if (isTerminalWireToolStatus(status)) open.delete(toolCallId);
+        else open.add(toolCallId);
       }
-      if (replyOpen || hasPendingSteers || !previousPromptSettled) {
+      // Text before a same-request effect was narration, not the final answer.
+      if (hop === cut?.after && pending && hasCompletedReply) return "clear_reply_complete";
+    } else {
+      stream().streamedTool = true;
+    }
+    return beforeOutput(pending);
+  };
+
+  return {
+    needsSteerReceipt: (id) => !continuesMessage(id),
+    onSteerQueued: ({
+      previousPromptSettled,
+      hasPendingSteers,
+      hasAssistantReply,
+      hasActiveResponse,
+    }) => {
+      if (hasPendingSteers) return "defer";
+      const tail = hop?.usage?.tail;
+      const batch = tail instanceof Set && !previousPromptSettled ? tail : undefined;
+      if (batch && batch.size > 0) {
+        // Wait for the rest of this batch, not an additional model request.
+        cut = { after: hop };
         return "defer";
       }
-      answeringSteer = true;
-      return "none";
+      // Silence implies TTFT only on initial dispatch or after a completed tool batch.
+      // An unanswered foreground tool can also have a post-tool response outstanding.
+      if ((!hop && !previousPromptSettled) || batch || hasActiveResponse) stream();
+      if (hop && !hop.usage) {
+        cut = { after: hop };
+        return "defer";
+      }
+      // A delivered reply is a cut even when a background command holds the RPC open.
+      // No effects from the next prompt can be siblings of the sealed request.
+      const followsFinalAnswer = hop?.usage?.finalizedSteer === true;
+      hop = undefined;
+      message = undefined;
+      cut = { after: undefined };
+      if (followsFinalAnswer) return "none";
+      return hasAssistantReply ? "finalize_prior_reply" : "defer";
     },
     onSessionUpdate: ({
-      notification,
+      notification: { update },
       ingestsOutput,
       hasPendingSteers,
       hasCompletedPreSteerReply,
       isKnownToolCall,
+      steerReceipt,
     }) => {
-      const update = notification.update;
       if (update.sessionUpdate === "usage_update") {
-        replyOpen = false;
-        const answered = replyEndsInText;
-        replyEndsInText = false;
-        if (hasPendingSteers) return "mark_reply_complete";
-        if (!answeringSteer || !answered) return "none";
-        answeringSteer = false;
-        answeredSteer = true;
-        return "finalize_reply";
-      }
-      if (
-        !ingestsOutput ||
-        ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
-          isKnownToolCall)
-      ) {
+        const signature = `${update.used}:${update.size}`;
+        if (hop?.usage?.signature === signature) return "none";
+        if (hop?.usage) message = undefined;
+        // A second distinct receipt can be the first evidence of a thoughtless hop.
+        // Accounting alone never moves a row; wait for that hop's first visible effect.
+        const closing = stream();
+        closing.usage = { signature };
+        if (hasPendingSteers) return closing === cut?.after ? "mark_reply_complete" : "none";
+        // Once the deferred steer has been consumed, seal its first text-ending
+        // answer before a later background wake can fold it into tool narration.
+        if (cut && closing.streamedText && message && !message.anchored) {
+          closing.usage.finalizedSteer = true;
+          cut = undefined;
+          return "finalize_reply";
+        }
         return "none";
       }
-      replyOpen = true;
-      answeredSteer = false;
-      if (update.sessionUpdate === "agent_message_chunk") replyEndsInText = true;
       if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
-        replyEndsInText = false;
+        if (isKnownToolCall) {
+          const batch = hop?.usage?.tail;
+          if (batch instanceof Set && isTerminalWireToolStatus(update.status)) {
+            batch.delete(update.toolCallId);
+          }
+          return "none";
+        }
+        if (!ingestsOutput) return "none";
+        return toolEffect(
+          hasPendingSteers,
+          hasCompletedPreSteerReply,
+          update.toolCallId,
+          update.status,
+        );
       }
-      if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
-      answeringSteer = true;
-      return "release_deferred";
+      if (!ingestsOutput) return "none";
+      if (
+        update.sessionUpdate === "plan" ||
+        update.sessionUpdate === "plan_update" ||
+        update.sessionUpdate === "plan_removed"
+      ) {
+        return toolEffect(hasPendingSteers, hasCompletedPreSteerReply);
+      }
+      if (
+        update.sessionUpdate === "agent_message_chunk" ||
+        update.sessionUpdate === "agent_message"
+      ) {
+        const id = update.messageId;
+        if (hasPendingSteers && continuesMessage(id)) {
+          return message?.anchored || (hop?.usage && hop === cut?.after)
+            ? "anchor_post_usage_reply"
+            : "none";
+        }
+        // A missing or damaged receipt cannot prove a thoughtless reply saw this steer.
+        const anchored =
+          hasPendingSteers &&
+          (!hop || !!hop.usage) &&
+          (steerReceipt === "unread" || steerReceipt === "unknown");
+        const changedMessage = id && message?.id && id !== message.id;
+        message = { id: id ?? null, anchored };
+        if (anchored) {
+          if (hop?.usage) hop.usage.tail = "reply";
+          cut = { after: hop };
+          return "anchor_post_usage_reply";
+        }
+        if (hasPendingSteers && changedMessage && steerReceipt === "read" && hop === cut?.after) {
+          hop = newHop();
+          hop.streamedText = true;
+          return beforeOutput(true);
+        }
+        if (
+          hop?.usage &&
+          !hop.streamedText &&
+          !(hop.usage.tail instanceof Set) &&
+          (!hasPendingSteers || hop !== cut?.after)
+        ) {
+          hop.usage.tail = "reply";
+          return beforeOutput(hasPendingSteers);
+        }
+        stream().streamedText = true;
+      } else {
+        message = undefined;
+        stream();
+      }
+      return beforeOutput(hasPendingSteers);
     },
-    onPermissionRequest: ({ hasPendingSteers, hasCompletedPreSteerReply, isKnownToolCall }) => {
-      if (isKnownToolCall) return "none";
-      replyOpen = true;
-      answeredSteer = false;
-      if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
-      answeringSteer = true;
-      return "release_deferred";
-    },
-    onUserInputRequest: ({ hasPendingSteers, hasCompletedPreSteerReply }) => {
-      replyOpen = true;
-      answeredSteer = false;
-      if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
-      answeringSteer = true;
-      return "release_deferred";
+    onPermissionRequest: ({
+      request,
+      hasPendingSteers,
+      hasCompletedPreSteerReply,
+      isKnownToolCall,
+    }) =>
+      isKnownToolCall
+        ? "none"
+        : toolEffect(hasPendingSteers, hasCompletedPreSteerReply, request.toolCall.toolCallId),
+    onUserInputRequest: ({ hasPendingSteers }) => {
+      if (hasPendingSteers && hop === cut?.after && hop?.usage?.tail instanceof Set) return "none";
+      message = undefined;
+      stream();
+      return beforeOutput(hasPendingSteers);
     },
     onReplyResumed: () => {
-      replyOpen = true;
-      answeredSteer = false;
+      const batch = hop?.usage?.tail;
+      if (batch instanceof Set && batch.size > 0) return;
+      message = undefined;
+      stream();
     },
   };
 }

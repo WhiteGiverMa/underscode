@@ -73,13 +73,18 @@ import {
   COMPUTER_USE_TOOL_SOURCE,
   dynamicToolSurface,
   dynamicToolTitle,
+  isCodeEngineExecTool,
 } from "@t3tools/shared/toolActivity";
 import { getModelSelectionStringOptionValue, modelSelectionsEqual } from "@t3tools/shared/model";
 import { appendGeneratedImageEmbeds } from "@t3tools/shared/generatedImageMarkdown";
 import { parseSemver } from "@t3tools/shared/semver";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
+import {
+  extractCodeEnginePtcMetadata,
+  extractMcpToolResultMeta,
+  mcpToolResultOutput,
+} from "@t3tools/shared/toolOutput";
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
 import type {
@@ -652,6 +657,7 @@ export interface CodexDynamicToolProjection extends McpToolPresentation {
   readonly title?: string;
   readonly input: unknown;
   readonly output?: unknown;
+  readonly metadata?: Readonly<Record<string, unknown>>;
   readonly status: OrchestrationV2TurnItem["status"];
 }
 
@@ -735,6 +741,15 @@ const projectCodexDynamicToolItem = Effect.fn("CodexAdapter.projectDynamicToolIt
     toolSurface === "computer" && presentation.toolSource?.kind !== "computer"
       ? COMPUTER_USE_TOOL_SOURCE
       : presentation.toolSource;
+  const status = codexItemStatus(item.status);
+  const metadata =
+    item.type === "mcpToolCall"
+      ? isCodeEngineExecTool(toolName, CODEX_PROVIDER)
+        ? extractCodeEnginePtcMetadata(item.result, {
+            durationMs: status.completed ? item.durationMs : undefined,
+          })
+        : extractMcpToolResultMeta(item.result)
+      : undefined;
   const projection: CodexDynamicToolProjection = {
     ...presentation,
     ...(toolSurface ? { toolSurface } : {}),
@@ -742,7 +757,8 @@ const projectCodexDynamicToolItem = Effect.fn("CodexAdapter.projectDynamicToolIt
     toolName,
     ...(title ? { title } : {}),
     input: item.arguments,
-    status: codexItemStatus(item.status).turnItem,
+    ...(metadata ? { metadata: { ...metadata } } : {}),
+    status: status.turnItem,
   };
   return output === undefined ? projection : { ...projection, output };
 });

@@ -24,7 +24,14 @@ export const SideThreadsOpenContext = createContext(true);
 export function useSideThreadTrigger() {
   const gt = useGT();
   const canOpen = use(SideThreadsOpenContext);
-  return (open: (intent: SideThreadOpenIntent) => void, options?: { readonly panel?: boolean }) => {
+  return (
+    open: (intent: SideThreadOpenIntent) => void,
+    options?: {
+      readonly panel?: boolean;
+      readonly canLocateInTimeline?: (() => boolean) | undefined;
+      readonly onLocateInTimeline?: (() => void) | undefined;
+    },
+  ) => {
     if (!canOpen) return {};
     const mac = isMacPlatform(navigator.platform);
     return {
@@ -48,17 +55,22 @@ export function useSideThreadTrigger() {
         if (!api) return;
         event.preventDefault();
         event.stopPropagation();
+        const showLocate =
+          options?.onLocateInTimeline !== undefined &&
+          (options.canLocateInTimeline === undefined || options.canLocateInTimeline());
         const items = [
           ...(options?.panel === false
             ? []
             : ([{ id: "panel", label: gt`Open in side panel` }] as const)),
           { id: "main", label: gt`Open in main view` },
+          ...(showLocate ? ([{ id: "locate", label: gt`Locate in timeline` }] as const) : []),
         ] as const;
         void api.contextMenu
           .show(items, { x: event.clientX, y: event.clientY }, contextMenuSourceOf(event))
           .then(
             (clicked) => {
               if (clicked === "panel" || clicked === "main") open(clicked);
+              else if (clicked === "locate") options?.onLocateInTimeline?.();
             },
             () => undefined,
           );

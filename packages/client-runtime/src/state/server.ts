@@ -2681,5 +2681,11 @@ export function createServerEnvironmentAtoms<R, E>(
         key: ({ environmentId }) => environmentId,
       },
     }),
+    agentPokes: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:agent-pokes",
+      tag: WS_METHODS.subscribeAgentPokes,
+      idleTtlMs: 0,
+      transform: (stream) => stream.pipe(Stream.rechunk(1)),
+    }),
   };
 }

@@ -60,6 +60,32 @@ function cacheWith(entries: readonly [string, number, readonly UsageRecord[]][])
 }
 
 describe("scan cache round trip", () => {
+  it("persists explicit cache counters, inherited usage, and legacy fork v18 tuples", () => {
+    const original = cacheWith([
+      [
+        "/session.jsonl",
+        100,
+        [
+          record({ cacheReadReported: true }),
+          record({ inherited: true, dedupeKey: "inherited" }),
+          record({ inherited: true, cacheReadReported: true, modelCalls: 2, dedupeKey: "both" }),
+        ],
+      ],
+    ]);
+    expect(decodeScanCache(parse(makeScanCacheWriter()(original, {})), TEST_FORMAT_MAP)).toEqual(
+      original,
+    );
+
+    const legacyDoc = parse(makeScanCacheWriter()(original, {}));
+    legacyDoc.files["/session.jsonl"].r = [
+      [1_786_000_000_000, 0, 0, 100, 0, 0, 20, 0, "msg_1:", null, 0, null, null, 0, true],
+      [1_786_000_000_000, 0, 0, 100, 0, 0, 20, 0, "inherited", null, 0, null, null, 0, null, true],
+    ];
+    const decodedLegacy = decodeScanCache(legacyDoc, TEST_FORMAT_MAP).get("/session.jsonl");
+    expect(decodedLegacy?.records[0]?.cacheReadReported).toBe(true);
+    expect(decodedLegacy?.records[1]?.inherited).toBe(true);
+  });
+
   it("restores cached history unchanged except for Claude local placeholders", () => {
     const original = cacheWith([
       [
@@ -183,6 +209,22 @@ describe("scan cache round trip", () => {
     expect(reparsed.malformedRecords).toEqual([]);
   });
 
+  it("rescans v19 Codex files but retains usage for deleted transcripts", () => {
+    const original = cacheWith([["/session.jsonl", 100, []]]);
+    const records = [record({ provider: "codex", dedupeKey: null })];
+    original.set("/session.jsonl", {
+      ...original.get("/session.jsonl")!,
+      provider: "codex",
+      records,
+      position: position({ state: initialCodexScanState() }),
+    });
+    const saved = parse(makeScanCacheWriter()(original, {}));
+    const old = decodeScanCache({ ...saved, version: 19 }, TEST_FORMAT_MAP).get("/session.jsonl");
+    expect(old?.size).toBe(-1);
+    expect(old?.records).toEqual(records);
+    expect(old?.position.resumeOffset).toBe(0);
+  });
+
   it.each([5, 12, 13])(
     "retains v%s history and compatible positions but invalidates obsolete state",
     (version) => {
@@ -255,15 +297,11 @@ describe("scan cache round trip", () => {
         size: -1,
         position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
       });
-      expect(restored.get("/gone-pi.jsonl")).toEqual(
-        version >= 6
-          ? original.get("/gone-pi.jsonl")
-          : {
-              ...original.get("/gone-pi.jsonl"),
-              size: -1,
-              position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
-            },
-      );
+      expect(restored.get("/gone-pi.jsonl")).toEqual({
+        ...original.get("/gone-pi.jsonl"),
+        size: -1,
+        position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
+      });
     },
   );
 
@@ -291,9 +329,9 @@ describe("scan cache round trip", () => {
       size: -1,
       position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
     });
-    // Served while unchanged, but its state predates the latest snapshot time, so it cannot resume.
     expect(restored.get("/clean-codex.jsonl")).toEqual({
       ...codex([]),
+      size: -1,
       position: { resumeOffset: 0, guardLength: 0, guardHash: 0, state: null },
     });
     // The migrated entries persist without a state and load again under the current version.

@@ -402,7 +402,8 @@ export const make = Effect.gen(function* () {
           const supervisor = yield* EnvironmentSupervisor.make(entry, {
             // Seed the intent to avoid publishing a false switched-off state
             // before an enabled, compatible environment starts connecting.
-            initiallyDesired: entry.enabled && entry.unsupportedReason === undefined,
+            initiallyDesired:
+              entry.enabled && entry.suspended !== true && entry.unsupportedReason === undefined,
             learnRoutes: (input) => learnRoutes({ environmentId, ...input }),
             followLabel: (label) => followServerLabel(environmentId, label),
           }).pipe(
@@ -1184,12 +1185,15 @@ export const make = Effect.gen(function* () {
     (cleanup) => relayAdoptionLock.withPermits(1)(cleanup),
   );
 
-  const retryNow = (environmentId: EnvironmentId) =>
-    acquireSupervisor(environmentId).pipe(
-      Effect.flatMap((supervisor) => supervisor.retryNow),
-      Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }),
-      Effect.withSpan("EnvironmentRegistry.retryNow"),
-    );
+  const retryNow = Effect.fn("EnvironmentRegistry.retryNow")(function* (
+    environmentId: EnvironmentId,
+  ) {
+    yield* Effect.gen(function* () {
+      const entry = yield* getEntry(environmentId);
+      const supervisor = yield* acquireSupervisor(environmentId);
+      yield* entry.suspended === true ? supervisor.connect : supervisor.retryNow;
+    }).pipe(Effect.catchTags({ EnvironmentNotRegisteredError: () => Effect.void }));
+  });
   const setEnabled = Effect.fn("EnvironmentRegistry.setEnabled")(function* (
     environmentId: EnvironmentId,
     enabled: boolean,

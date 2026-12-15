@@ -1269,6 +1269,12 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                   taskId: id,
                   kind: "command",
                   description: info.command,
+                  command: info.command,
+                  itemId: IdAllocator.derive.turnItemFromProviderItem({
+                    driver: OPENCODE_PROVIDER,
+                    nativeItemId: id,
+                  }),
+                  nativeItemId: id,
                   ...(awaited ? { awaited: true } : {}),
                 },
               ],
@@ -2306,6 +2312,110 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect("keeps bounded Code Mode progress per call through settlement and reconnect", () =>
+    Effect.gen(function* () {
+      const tool = (id: string) => ({
+        sessionID: SESSION,
+        assistantMessageID: "msg_assistant",
+        id,
+      });
+      const metadata = (target: string) => ({
+        toolCalls: [{ tool: target, input: { path: "src", password: "private" } }],
+      });
+      const start = (id: string) => [
+        ev("session.tool.input.started", { ...tool(id), name: "execute" }),
+        ev("session.tool.called", { ...tool(id), input: { code: "run()" }, executed: true }),
+        ev("session.tool.progress", { ...tool(id), metadata: metadata(id) }),
+      ];
+      const success = (id: string, extra = {}) =>
+        ev(
+          "session.tool.success",
+          {
+            ...tool(id),
+            content: [{ type: "text", text: "done" }],
+            executed: true,
+            ...extra,
+          },
+          undefined,
+          2,
+        );
+      const { harness, thread } = yield* openResumed([
+        ...promptSeq("<any>", PROMPT_ID),
+        ...start("call-ok"),
+        ...start("call-fail"),
+        ev("session.tool.progress", { ...tool("call-ok"), metadata: metadata("latest") }),
+        success("call-ok"),
+        ev(
+          "session.tool.failed",
+          {
+            ...tool("call-fail"),
+            executed: true,
+            error: { type: "unknown", message: "failed" },
+            metadata: { error: true },
+          },
+          undefined,
+          2,
+        ),
+        ...start("call-clear"),
+        success("call-clear", { metadata: { toolCalls: [] } }),
+        ...reconnected({ [SESSION]: { type: "running" } }, undefined, {
+          content: [
+            {
+              type: "tool",
+              id: "call-recovered",
+              name: "execute",
+              executed: true,
+              state: { status: "running", input: {}, metadata: metadata("recovered") },
+              time: { created: 2, ran: 2 },
+            },
+          ],
+          finish: undefined,
+        }),
+        ...openRequests(),
+        ev("session.execution.interrupted", { sessionID: SESSION }),
+      ]);
+      yield* thread.turn("Run code");
+      const items = harness
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) => (turnItem.type === "dynamic_tool" ? [turnItem] : []));
+      const traces = (target: string) => [
+        {
+          seq: 1,
+          capability: "tools.call",
+          target,
+          input: { path: "src" },
+          status: "ok",
+        },
+      ];
+      assert.deepEqual(
+        items
+          .filter((item) => item.status === "running" && item.metadata)
+          .map((item) => item.metadata?.ptc),
+        ["call-ok", "call-fail", "latest", "call-clear", "recovered"].map((target) => ({
+          traces: traces(target),
+          omittedTraces: 0,
+        })),
+      );
+      assert.deepEqual(
+        items
+          .filter((item) => item.status !== "running")
+          .map((item) => [item.status, item.metadata]),
+        [
+          ["completed", { ptc: { durationMs: 0, traces: traces("latest"), omittedTraces: 0 } }],
+          [
+            "failed",
+            { error: true, ptc: { durationMs: 0, traces: traces("call-fail"), omittedTraces: 0 } },
+          ],
+          ["completed", { ptc: { durationMs: 0, traces: [], omittedTraces: 0 } }],
+          [
+            "interrupted",
+            { ptc: { durationMs: 0, traces: traces("recovered"), omittedTraces: 0 } },
+          ],
+        ],
+      );
+    }),
+  );
+
   it.effect.each(["completed-gap", "streaming-delta"] as const)(
     "resumes %s text across reconnect",
     (mode) =>
@@ -2915,9 +3025,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             text: [
               i === 0 ? "What is in this image?" : "And this one?",
               `[Attached image "${attachment.name}" is saved at: ${path}]`,
-              `[Attached image "missing.png" is saved at: ${attachmentsDir}/${missing.id}.png]`,
-              `[Attached image "diagram.svg" is saved at: ${attachmentsDir}/${unsupported.id}.svg]`,
-              `[Attached file "requirements.pdf" is saved at: ${attachmentsDir}/${doc.id}.pdf]`,
+              `[Attached image "missing.png" is saved at: ${resolveAttachmentPath({ attachmentsDir, attachment: missing })!}]`,
+              `[Attached image "diagram.svg" is saved at: ${resolveAttachmentPath({ attachmentsDir, attachment: unsupported })!}]`,
+              `[Attached file "requirements.pdf" is saved at: ${resolveAttachmentPath({ attachmentsDir, attachment: doc })!}]`,
             ].join("\n\n"),
           });
           if (external) assert.notProperty(prompts[i], "files");

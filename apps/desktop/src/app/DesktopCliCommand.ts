@@ -79,6 +79,23 @@ export class DesktopCliCommand extends Context.Service<
 
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  if (environment.disableCliInstall) {
+    const disabled = Effect.fail(
+      new DesktopCliCommandError({ message: "CLI installation is disabled." }),
+    );
+    return DesktopCliCommand.of({
+      state: Effect.succeed({
+        supported: false,
+        installedPath: null,
+        onPath: false,
+        launcherPath: null,
+      }),
+      install: disabled,
+      uninstall: disabled,
+      addToPath: disabled,
+      installOnFirstLaunch: Effect.void,
+    });
+  }
   const fs = yield* FileSystem.FileSystem;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   // Read the live env: shell discovery patches PATH after startup, and Windows variable

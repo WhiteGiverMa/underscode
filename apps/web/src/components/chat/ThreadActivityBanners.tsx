@@ -38,6 +38,7 @@ import { tickLiveDuration } from "~/lib/tickTextContent";
 import { isMacPlatform } from "~/lib/utils";
 import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
 import { UserExclamationIcon } from "../UserExclamationIcon";
+import { HoldToStopButton } from "./HoldToStopButton";
 import { Button, InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -366,13 +367,13 @@ function backgroundWorkNowItem(
           lineLabel={forUser ? undefined : only?.task.label}
         />
         {input.showStop ? (
-          <InlineButton disabled={input.stopDisabled} onClick={() => void input.onStop()}>
+          <HoldToStopButton disabled={input.stopDisabled} onStop={() => void input.onStop()}>
             {input.stopping ? (
               <T>Stopping...</T>
             ) : (
               <T context="verb, stops background work">Stop</T>
             )}
-          </InlineButton>
+          </HoldToStopButton>
         ) : null}
       </>
     ),

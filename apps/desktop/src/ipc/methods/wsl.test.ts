@@ -17,7 +17,12 @@ import * as DesktopClientSettings from "../../settings/DesktopClientSettings.ts"
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as DesktopWslBackend from "../../wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
-import { setWslBackendEnabled, setWslDistro, setWslOnly } from "./wsl.ts";
+import {
+  ensureLocalEnvironmentRunning,
+  setWslBackendEnabled,
+  setWslDistro,
+  setWslOnly,
+} from "./wsl.ts";
 
 const decodeWslState = Schema.decodeUnknownEffect(DesktopWslStateSchema);
 
@@ -28,11 +33,17 @@ const invokeSetWslDistro = (distro: string | null) =>
 const invokeSetWslOnly = (enabled: boolean) =>
   setWslOnly.handler(enabled).pipe(Effect.flatMap(decodeWslState));
 
-function layerWslBackend(input: { readonly onReconcile?: Effect.Effect<void> } = {}) {
+function layerWslBackend(
+  input: {
+    readonly onReconcile?: Effect.Effect<void>;
+    readonly onEnsureRunning?: (distro: string | null) => Effect.Effect<void>;
+  } = {},
+) {
   return Layer.succeed(
     DesktopWslBackend.DesktopWslBackend,
     DesktopWslBackend.DesktopWslBackend.of({
       reconcile: input.onReconcile ?? Effect.void,
+      ensureRunning: input.onEnsureRunning ?? (() => Effect.void),
       lastPreflightError: Effect.succeedNone,
     }),
   );
@@ -117,6 +128,34 @@ describe("WSL IPC", () => {
         preflightError: null,
       });
       assert.deepEqual(relaunchReasons, ["wslBackendEnabled=true"]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("wakes only the configured secondary WSL environment", () => {
+    const ensured: Array<string | null> = [];
+    const layer = Layer.mergeAll(
+      DesktopAppSettings.layerTest({
+        ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+        localEnvironmentEnabled: true,
+        wslBackendEnabled: true,
+        wslOnly: false,
+        wslDistro: "Ubuntu",
+      }),
+      DesktopWslEnvironment.layerTest({ isAvailable: true }),
+      layerWslBackend({
+        onEnsureRunning: (distro) =>
+          Effect.sync(() => {
+            ensured.push(distro);
+          }),
+      }),
+    );
+
+    return Effect.gen(function* () {
+      yield* ensureLocalEnvironmentRunning.handler("primary");
+      yield* ensureLocalEnvironmentRunning.handler("wsl:Debian");
+      yield* ensureLocalEnvironmentRunning.handler("wsl:Ubuntu");
+      yield* ensureLocalEnvironmentRunning.handler("wsl:default");
+      assert.deepEqual(ensured, ["Ubuntu", "Ubuntu"]);
     }).pipe(Effect.provide(layer));
   });
 

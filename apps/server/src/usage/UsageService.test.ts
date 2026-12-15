@@ -489,6 +489,257 @@ describe("Codex usage history", () => {
 });
 
 describe("UsageService", () => {
+  it.effect("summarizes the active Codex and Pi sessions through the same usage readers", () =>
+    Effect.gen(function* () {
+      const { home, settings } = yield* setup;
+      yield* TestClock.setTime(Date.parse("2026-08-02T00:00:00Z"));
+      const createdAt = DateTime.makeUnsafe("2026-08-01T09:00:00Z");
+      const codexDir = NodePath.join(home, "codex", "sessions");
+      const piDir = NodePath.join(home, "pi-native-sessions");
+      const piParent = NodePath.join(piDir, "parent.jsonl");
+      const piFork = NodePath.join(piDir, "fork.jsonl");
+      function usage(id: string, hour: number, model: string, counts: object) {
+        return {
+          type: "usage",
+          id,
+          timestamp: `2026-08-01T${hour}:00:00Z`,
+          provider: "test",
+          model,
+          usage: counts,
+        };
+      }
+      const inherited = usage("copied", 10, "known", {
+        input: 10,
+        cacheRead: 5,
+        output: 2,
+        cost: { total: 0.1 },
+      });
+      yield* Effect.promise(async () => {
+        await NodeFSP.mkdir(codexDir, { recursive: true });
+        await NodeFSP.mkdir(piDir, { recursive: true });
+        const write = (path: string, records: readonly object[]) =>
+          NodeFSP.writeFile(
+            path,
+            records.map((record) => encodeUnknownJsonString(record)).join("\n") + "\n",
+          );
+        await write(piParent, [{ type: "session", id: "pi-parent" }, inherited]);
+        await write(piFork, [
+          {
+            type: "session",
+            id: "pi-fork",
+            parentSession: piParent,
+            timestamp: "2026-08-01T11:00:00Z",
+          },
+          inherited,
+          usage("own-priced", 12, "known", {
+            input: 30,
+            cacheRead: 0,
+            output: 8,
+            cost: { total: 0.3 },
+          }),
+          usage("own-unpriced", 13, "unknown", { input: 15, cacheRead: 0, output: 1 }),
+        ]);
+        for (const [id, tokens] of [
+          ["parent", { input_tokens: 200, cached_input_tokens: 0, output_tokens: 20 }],
+          ["subagent", { input_tokens: 100, output_tokens: 15 }],
+        ] as const) {
+          await write(NodePath.join(codexDir, `rollout-${id}.jsonl`), [
+            { type: "session_meta", payload: { id } },
+            { type: "turn_context", payload: { model: "gpt-5.6-sol" } },
+            {
+              type: "event_msg",
+              timestamp: "2026-08-01T10:00:00Z",
+              payload: { type: "token_count", info: { last_token_usage: tokens } },
+            },
+          ]);
+        }
+      });
+      const service = yield* UsageService.make.pipe(
+        Effect.provide(
+          layerService({
+            prefix: "session-usage-test",
+            home,
+            settings: withDefaultInstances(settings, "pi"),
+            ratesDocument: {
+              "gpt-5.6-sol": { input_cost_per_token: 0.01, output_cost_per_token: 0.02 },
+            },
+            environment: { PI_CODING_AGENT_SESSION_DIR: piDir },
+          }),
+        ),
+      );
+      const parent = yield* service.readSession({
+        provider: "codex",
+        nativeId: "parent",
+        createdAt,
+      });
+      const child = yield* service.readSession({
+        provider: "codex",
+        nativeId: "subagent",
+        createdAt,
+      });
+      assert.deepEqual(parent, {
+        inputTokens: 200,
+        outputTokens: 20,
+        cacheHitRate: 0,
+        costUsd: 2.4,
+        partialCost: false,
+      });
+      assert.strictEqual(child?.outputTokens, 15);
+      const detail = yield* service.readSession({
+        provider: "codex",
+        nativeId: "parent",
+        createdAt,
+        details: true,
+      });
+      assert.deepEqual(detail?.models, [
+        {
+          model: "gpt-5.6-sol",
+          costUsd: 2.4,
+          partial: false,
+          categories: { input: 2, output: 0.4, cacheRead: 0, cacheWrite: 0 },
+        },
+      ]);
+      assert.strictEqual(child?.cacheHitRate, null);
+      const fork = yield* service.readSession({ provider: "pi", nativeId: piFork, createdAt });
+      assert.deepEqual(fork, {
+        inputTokens: 45,
+        outputTokens: 9,
+        cacheHitRate: 0,
+        costUsd: 0.3,
+        partialCost: true,
+      });
+      const forkRequests = yield* service.readSession({
+        provider: "pi",
+        nativeId: piFork,
+        createdAt,
+        requests: true,
+      });
+      assert.deepEqual(forkRequests?.requests, [
+        {
+          timestampMs: Date.parse("2026-08-01T12:00:00Z"),
+          model: "test/known",
+          totals: {
+            uncachedInputTokens: 30,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 8,
+            reasoningTokens: 0,
+          },
+          cacheReadReported: true,
+          costUsd: 0.3,
+          partialCost: false,
+        },
+        {
+          timestampMs: Date.parse("2026-08-01T13:00:00Z"),
+          model: "test/unknown",
+          totals: {
+            uncachedInputTokens: 15,
+            cachedInputTokens: 0,
+            cacheCreationTokens: 0,
+            outputTokens: 1,
+            reasoningTokens: 0,
+          },
+          cacheReadReported: true,
+          costUsd: null,
+          partialCost: true,
+        },
+      ]);
+      const pi = yield* service.readSession({ provider: "pi", nativeId: piParent, createdAt });
+      assert.deepEqual(pi, {
+        inputTokens: 15,
+        outputTokens: 2,
+        cacheHitRate: 5 / 15,
+        costUsd: 0.1,
+        partialCost: false,
+      });
+      yield* service.awaitPersisted;
+    }),
+  );
+
+  it.effect(
+    "reads the missed tail of an archived Codex rollout without billing the cached prefix twice",
+    () =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        yield* TestClock.setTime(Date.parse("2026-08-02T00:00:00Z"));
+        const sessions = NodePath.join(home, "codex", "sessions", "2026", "08", "01");
+        const archive = NodePath.join(home, "codex", "archived_sessions");
+        const name = "rollout-2026-08-01T10-00-00-example.jsonl";
+        const active = NodePath.join(sessions, name);
+        const archived = NodePath.join(archive, name);
+        const target = {
+          provider: "codex" as const,
+          nativeId: "example",
+          createdAt: DateTime.makeUnsafe("2026-08-01T10:00:00Z"),
+          requests: true,
+        };
+        const usage = (minute: number, output: number) => ({
+          type: "token_usage_record",
+          timestamp: `2026-08-01T10:0${minute}:00Z`,
+          payload: {
+            response_id: `response-${minute}`,
+            usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: output },
+          },
+        });
+        const lines = (records: readonly object[]) =>
+          records.map((record) => encodeUnknownJsonString(record)).join("\n") + "\n";
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(sessions, { recursive: true });
+          await NodeFSP.writeFile(
+            active,
+            lines([
+              { type: "session_meta", payload: { id: target.nativeId } },
+              { type: "turn_context", payload: { model: "gpt-5.6-sol" } },
+              usage(1, 10),
+            ]),
+          );
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          assert.strictEqual((yield* service.readSession(target))?.outputTokens, 10);
+          yield* service.awaitPersisted;
+          yield* Effect.promise(async () => {
+            await NodeFSP.appendFile(active, lines([usage(2, 15), usage(3, 25)]));
+            await NodeFSP.mkdir(archive);
+            await NodeFSP.rename(active, archived);
+          });
+          const restarted = yield* UsageService.make;
+          const completed = yield* restarted.readSession(target);
+          assert.deepStrictEqual(
+            completed?.requests?.map((request) => request.totals.outputTokens),
+            [10, 15, 25],
+          );
+          assert.strictEqual(completed?.costUsd, 4);
+          assert.strictEqual(completed?.cacheHitRate, 0);
+          assert.deepStrictEqual(
+            completed?.requests?.map((request) => request.cacheReadReported),
+            [true, true, true],
+          );
+          const summary = yield* restarted.readSummary(WINDOW);
+          assert.strictEqual(totalOutputTokens(summary), 50);
+          assert.strictEqual(
+            summary.sources.reduce((count, source) => count + source.distinctSessions, 0),
+            1,
+          );
+          yield* restarted.awaitPersisted;
+          // The retained archive must still cover the tail after the file is gone.
+          yield* Effect.promise(() => NodeFSP.unlink(archived));
+          const cached = yield* UsageService.make;
+          assert.deepStrictEqual(yield* cached.readSession(target), completed);
+        }).pipe(
+          Effect.provide(
+            layerService({
+              prefix: "usage-archived-codex",
+              home,
+              settings,
+              ratesDocument: {
+                "gpt-5.6-sol": { input_cost_per_token: 0.01, output_cost_per_token: 0.02 },
+              },
+            }),
+          ),
+        );
+      }),
+  );
   it.effect(
     "isolates sample receipts when another Codex instance is unasked, denied or disabled",
     () =>
@@ -1587,7 +1838,7 @@ describe("UsageService", () => {
   it.effect("reads Antigravity history from the default instance's T3-managed profile", () =>
     Effect.gen(function* () {
       const { settings, home } = yield* setup;
-      const prefix = "usage-service-antigravity-default-profile-test";
+      const prefix = "agy-default";
       const stateDir = NodePath.join(home, prefix, "userdata");
       const conversations = NodePath.join(
         stateDir,
@@ -1629,7 +1880,7 @@ describe("UsageService", () => {
     () =>
       Effect.gen(function* () {
         const { settings, home } = yield* setup;
-        const prefix = "usage-service-antigravity-denied-test";
+        const prefix = "agy-denied";
         const conversations = NodePath.join(
           home,
           prefix,
@@ -3047,7 +3298,7 @@ describe("UsageService", () => {
           assert.notInclude(persistedText, cursorSecret);
           assert.notInclude(persistedText, mcpSecret);
           assert.notInclude(persistedText, "--no-mcp");
-          assert.include(persistedText, piSessionDir);
+          assert.include(persistedText, JSON.stringify(piSessionDir).slice(1, -1));
           assert.include(persistedText, "sha256:");
 
           // Restart serves provisional directly from usage-summary-cache-v1.json with refreshing: true.

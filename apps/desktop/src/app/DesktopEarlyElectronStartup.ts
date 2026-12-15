@@ -1,6 +1,7 @@
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import distribution from "../../package.json" with { type: "json" };
 
 import {
   DEFAULT_LINUX_PASSWORD_STORE,
@@ -22,7 +23,7 @@ interface EarlyDesktopSettingsInput {
   readonly readFileString: (path: string) => string;
 }
 
-type EarlyLinuxElectronOptionsInput = EarlyDesktopSettingsInput;
+type EarlyLinuxElectronOptionsInput = EarlyDesktopSettingsInput & { readonly isPackaged: boolean };
 
 export interface EarlyLinuxElectronOptions {
   readonly isDevelopment: boolean;
@@ -30,8 +31,12 @@ export interface EarlyLinuxElectronOptions {
   readonly passwordStore: LinuxPasswordStoreSwitch | null;
 }
 
-export const resolveLinuxDesktopEntryName = (isDevelopment: boolean): string =>
-  isDevelopment ? "com.t3tools.T3Code.Development.desktop" : "com.t3tools.T3Code.desktop";
+export const resolveLinuxDesktopEntryName = (isDevelopment: boolean, isPackaged: boolean): string =>
+  isPackaged
+    ? `${distribution.appId}.desktop`
+    : isDevelopment
+      ? "com.t3tools.T3Code.Development.desktop"
+      : "com.t3tools.T3Code.desktop";
 
 const trimNonEmpty = (value: string | undefined): string | null => {
   const trimmed = value?.trim();
@@ -155,7 +160,7 @@ export function resolveEarlyLinuxElectronOptions(
   const isDevelopment = isDevelopmentEnvironment(input.env);
   return {
     isDevelopment,
-    linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
+    linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment, input.isPackaged),
     passwordStore: resolveLinuxPasswordStoreSwitch({
       preference,
       env: input.env,

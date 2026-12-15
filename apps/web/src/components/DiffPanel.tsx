@@ -43,6 +43,7 @@ import {
   resolveDiffPathForWorkspace,
 } from "../diffFileActions";
 import { toolCallDiff } from "../lib/toolCallDiff";
+import { resolveFileChangeCheckpointFallback } from "./chat/V2ItemInspector.logic";
 import { useCheckpointDiff, useTurnItemDetail } from "~/state/queries";
 import {
   branchChangesStatusRevision,
@@ -755,6 +756,27 @@ export default function DiffPanel({
     toolCallSelection && toolCallItem?.type === "file_change"
       ? toolCallDiff(toolCallItem, activeCwd, messages)
       : null;
+  const toolCallCheckpointFallback =
+    toolCallSelection !== null &&
+    !toolCallDetail.isPending &&
+    toolCallItem?.type === "file_change" &&
+    !toolCallPreview?.patch?.trim() &&
+    (toolCallPreview?.content.length ?? 0) === 0
+      ? resolveFileChangeCheckpointFallback({
+          item: toolCallItem,
+          workspaceRoot: activeCwd ?? undefined,
+          checkpoints: orderedTurnDiffSummaries,
+        })
+      : null;
+  const toolCallFallbackTurnId = toolCallCheckpointFallback?.turnId ?? null;
+  const toolCallFallbackFilePath = toolCallCheckpointFallback?.filePath ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- redirects a payload-less historical tool-call diff selection to its matching turn checkpoint diff
+  useEffect(() => {
+    if (!panelThreadRef || toolCallFallbackTurnId === null) return;
+    useDiffPanelStore
+      .getState()
+      .selectTurn(panelThreadRef, toolCallFallbackTurnId, toolCallFallbackFilePath ?? undefined);
+  }, [panelThreadRef, toolCallFallbackFilePath, toolCallFallbackTurnId]);
   const turnSections =
     selectedTurn && checkpointDiffData
       ? turnDiffSections(checkpointDiffData, threadFolderName)

@@ -102,6 +102,7 @@ export function RightPanelSurfaceContent(props: {
   readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
+  readonly onLocateTimelineEntry?: ((entryId: string) => void) | undefined;
   readonly onBackToSubagents?: (() => void) | undefined;
   readonly onOpenInMainView?:
     | ((surface: Extract<RightPanelSurface, { kind: "thread" | "linked-thread" }>) => void)
@@ -264,7 +265,13 @@ export function RightPanelSurfaceContent(props: {
         </Suspense>
       );
     case "subagents":
-      return <ThreadSubagentsPanel key={scopedThreadKey(threadRef)} threadRef={threadRef} />;
+      return (
+        <ThreadSubagentsPanel
+          key={scopedThreadKey(threadRef)}
+          threadRef={threadRef}
+          onLocateTimelineEntry={props.onLocateTimelineEntry}
+        />
+      );
     case "thread":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (

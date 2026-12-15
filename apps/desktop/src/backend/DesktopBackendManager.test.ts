@@ -1,4 +1,5 @@
 import {
+  SERVER_EXIT_CODE_IDLE_SHUTDOWN,
   SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
@@ -146,6 +147,7 @@ interface MakeInstanceInput {
   readonly backendOutputLog?: Partial<DesktopObservability.DesktopBackendOutputLogShape>;
   readonly onReady?: Effect.Effect<void>;
   readonly onShutdown?: Effect.Effect<void>;
+  readonly onIdleShutdown?: Effect.Effect<void>;
   readonly onStateDirOwned?: Effect.Effect<void>;
   readonly onMigrationProgress?: (
     progress: { current: number; total: number } | null,
@@ -206,11 +208,14 @@ function makeTestInstance(input: MakeInstanceInput) {
   );
 
   const instance = DesktopBackendManager.makeBackendInstance({
-    id: DesktopBackendManager.PRIMARY_INSTANCE_ID,
+    id: input.onIdleShutdown
+      ? DesktopBackendManager.BackendInstanceId("wsl:Ubuntu")
+      : DesktopBackendManager.PRIMARY_INSTANCE_ID,
     label: Effect.succeed("Windows"),
     configResolve: input.configResolve ?? Effect.succeed(input.config ?? baseConfig),
     ...(input.onReady ? { onReady: () => input.onReady! } : {}),
     ...(input.onShutdown ? { onShutdown: () => input.onShutdown! } : {}),
+    ...(input.onIdleShutdown ? { onIdleShutdown: () => input.onIdleShutdown! } : {}),
     ...(input.onStateDirOwned ? { onStateDirOwned: () => input.onStateDirOwned! } : {}),
     ...(input.onPreflightFailed ? { onPreflightFailed: input.onPreflightFailed } : {}),
     ...(input.onStartupFailure ? { onStartupFailure: input.onStartupFailure } : {}),
@@ -260,6 +265,47 @@ describe("DesktopBackendManager", () => {
       assert.isTrue(yield* Fiber.join(waiter));
       yield* instance.stop();
       assert.isFalse(yield* instance.waitForReady(Duration.seconds(15)));
+    }),
+  );
+
+  it.effect("leaves an opted-in secondary asleep after exit 79 until the next explicit start", () =>
+    Effect.gen(function* () {
+      const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const nextExit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const idleShutdown = yield* Deferred.make<void>();
+      let spawnCount = 0;
+      const instance = yield* makeTestInstance({
+        config: {
+          ...pollingConfig,
+          bootstrap: { ...pollingConfig.bootstrap, desktopIdleShutdownMs: 600_000 },
+        },
+        onIdleShutdown: Deferred.succeed(idleShutdown, undefined).pipe(Effect.asVoid),
+        spawnerLayer: Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Effect.acquireRelease(
+              Effect.sync(() => (++spawnCount === 1 ? exit : nextExit)),
+              (pending) => Deferred.succeed(pending, ChildProcessSpawner.ExitCode(0)),
+            ).pipe(Effect.map((pending) => makeProcess({ exitCode: Deferred.await(pending) }))),
+          ),
+        ),
+      });
+
+      yield* instance.start;
+      assert.isTrue(yield* instance.waitForReady(Duration.seconds(15)));
+      yield* Deferred.succeed(exit, ChildProcessSpawner.ExitCode(SERVER_EXIT_CODE_IDLE_SHUTDOWN));
+      yield* Deferred.await(idleShutdown);
+      yield* TestClock.adjust("30 seconds");
+
+      const snapshot = yield* instance.snapshot;
+      assert.isFalse(snapshot.desiredRunning);
+      assert.isFalse(snapshot.ready);
+      assert.isFalse(snapshot.restartScheduled);
+      assert.equal(spawnCount, 1);
+      yield* instance.start;
+      assert.isTrue(yield* instance.waitForReady(Duration.seconds(15)));
+      assert.equal(spawnCount, 2);
+      yield* instance.stop();
     }),
   );
 
@@ -379,6 +425,7 @@ describe("DesktopBackendManager", () => {
       assert.deepEqual(spawnedCommand.args, ["/server/bin.mjs", "--bootstrap-fd", "3"]);
       assert.equal(spawnedCommand.options.cwd, "/server");
       assert.equal(spawnedCommand.options.extendEnv, true);
+      assert.propertyVal(spawnedCommand.options.env, "T3CODE_DESKTOP_IDLE_SHUTDOWN_MS", undefined);
       assert.equal(spawnedCommand.options.stdout, "pipe");
       assert.equal(spawnedCommand.options.stderr, "pipe");
       assert.equal(spawnedCommand.options.killSignal, "SIGTERM");
@@ -797,6 +844,7 @@ describe("DesktopBackendManager", () => {
 
   it.effect.each([
     { code: 1, exits: 3, kind: "generic", retry: true },
+    { code: SERVER_EXIT_CODE_IDLE_SHUTDOWN, exits: 3, kind: "generic", retry: true },
     { code: SERVER_EXIT_CODE_MANAGED_POLICY, exits: 1, kind: "managed-policy", retry: true },
     {
       code: SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,

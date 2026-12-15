@@ -104,13 +104,13 @@ const decodeLaunchInstanceMetadata = Schema.decodeUnknownOption(
   }),
 );
 
-function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
+function createDesktopClerkBridge(tokenDirectory: string, scheme: string) {
   return createClerkBridge({
     storage: storage({ path: tokenDirectory }),
     manageSingleInstanceLock: false,
     passkeys: true,
     renderer: {
-      scheme: ElectronProtocol.getDesktopScheme(isDevelopment),
+      scheme,
       host: ElectronProtocol.DESKTOP_HOST,
     },
   });
@@ -127,7 +127,7 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
 
   // Must not yield: the bridge registers a scheme Electron rejects once ready.
-  const userDataPath = yield* DesktopUserData.resolveUserDataPath(environment);
+  const userDataPath = yield* DesktopUserData.resolveDesktopProfile(environment);
   yield* electronApp.setPath("userData", userDataPath);
 
   const env = yield* HostProcess.Environment;
@@ -171,7 +171,7 @@ export const make = Effect.gen(function* () {
       try: () =>
         createDesktopClerkBridge(
           path.resolve(environment.stateDir, "clerk"),
-          environment.isDevelopment,
+          ElectronProtocol.getDesktopScheme(environment.isDevelopment, !!environment.underscode),
         ),
       catch: (cause) =>
         new DesktopClerkBridgeInitializationError({
@@ -203,6 +203,7 @@ export const make = Effect.gen(function* () {
       let channelSwitchPromptOpen = false;
 
       const promptChannelSwitch = (additionalData: unknown) => {
+        if (environment.underscode) return false;
         const incoming = decodeLaunchInstanceMetadata(additionalData);
         if (
           Option.isNone(incoming) ||
@@ -297,7 +298,10 @@ export const make = Effect.gen(function* () {
       };
       const resumeProviderAuth = (value: string | undefined) => {
         const destination = providerAuthReturnUrl(value);
-        const expectedOrigin = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}://app`;
+        const expectedOrigin = ElectronProtocol.getDesktopOrigin(
+          environment.isDevelopment,
+          !!environment.underscode,
+        );
         if (!destination?.startsWith(`${expectedOrigin}/`)) return false;
         void runPromise(
           Effect.gen(function* () {
@@ -337,7 +341,7 @@ export const make = Effect.gen(function* () {
         event.preventDefault();
         void runPromise(webLinks.receive(NodeURL.pathToFileURL(path).href));
       });
-      const appSchemePrefix = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}://`;
+      const appSchemePrefix = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment, !!environment.underscode)}://`;
       handleSecondInstance = (argv, additionalData) => {
         // dev-electron.mjs tags its launches. One that lost the single-instance lock to a
         // window still running must not pull that window forward.

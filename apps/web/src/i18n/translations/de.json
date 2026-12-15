@@ -13738,7 +13738,17 @@
   "ec4bf0bce12d6b9c": "Wird verknüpft...",
   "3e42814d5a07cf27": "Verknüpfen",
   "2fa87a620c5db1e0": "Pull Request verknüpfen",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " möchte mergen in ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " möchte mergen in ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Maintainer-Zugriff konnte nicht gespeichert werden",
   "0132728080519974": [
     [
@@ -15310,7 +15320,14 @@
   "90084d8fffa782d8": "Von dir verknüpft",
   "d7ed527e069220cf": "Aus diesem Thread erstellt",
   "8f6d43742110dd63": "Vom Agenten verknüpft",
-  "a3d03da7c8b9912e": ["verknüpft", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "verknüpft",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Im Stack gefunden",
   "edd5611a96a67013": "Verworfen",
   "3d6039f3e56f6448": "Warte auf Status des Hosts",
@@ -15339,10 +15356,24 @@
   "5f029a6440de2840": "Verknüpfte Elemente nicht verfügbar",
   "f4c3f09d10b451b3": "Die Umgebung des Threads ist nicht verfügbar.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " verknüpft"], "other": [["count"], " verknüpft"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " verknüpft"],
+        "other": [["count"], " verknüpft"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " offen"], "other": [["count"], " offen"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " offen"],
+        "other": [["count"], " offen"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Beobachtet: Der Agent wird geweckt, wenn Checks fertig sind, jemand kommentiert oder der Branch Konflikte hat",
   "15a560968264b0ed": "Öffnen",
@@ -16038,7 +16069,16 @@
   "e05df18a60c4310e": "Gemeinsame Richtlinie",
   "1a242d5421628927": "Steuert, ob Hintergrundarbeit laufen darf, nachdem ein abonniertes Intervall ausgelöst wurde.",
   "77fdf9a4e5c0285d": "Status der Remote-Branches im Hintergrund aktualisieren.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "Sekunde", "other": "Sekunden" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "Sekunde",
+        "other": "Sekunden"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervall für Anbieterzustand",
   "bae66b38e31db722": "Verfügbarkeit, Versionen und Anmeldestatus der Anbieter aktualisieren. Aktualisierungen des Modellkatalogs folgen den Update-Prüfungen der Anbieter.",
   "4105164e21ea3baf": "Energiemonitor des Hosts",
@@ -19091,9 +19131,6 @@
   "f636a06002e8be68": "Direkt",
   "3f661cf6f276edfa": "Gedrückt halten",
   "555bc7814e684f24": "Doppelt drücken",
-  "99143ca58211f28b": "Erfolgreiche ausblenden",
-  "729aee320c60dae6": "Alle ausblenden",
-  "4163cfa6a394f351": "Zen",
   "85ac30df7483e3fa": "Nur Status",
   "f3941fb9826ff5bc": "Status und Nachrichten",
   "a6256e93c82bea1a": "Alles",
@@ -19155,7 +19192,6 @@
   "707775b217e0ff0b": "Tastenkürzel zum Senden",
   "606a5e428d8689d7": "Verhalten bei Folgenachrichten",
   "a31a6194d7041928": "Subagenten und Nebenchats öffnen in",
-  "9ef3a733ac26bb62": "Tool-Aufrufe im Chat",
   "a9790e6e86fd66cb": "Screenreader-Ansagen",
   "b885cead8901c361": "Fenstertitel für Screenreader",
   "6e01051c277edcf0": "Antwort-Streaming",
@@ -19243,8 +19279,6 @@
   "8467ff4782eb3d00": "Seitenleiste",
   "2843b5e02c1d158e": "Hauptansicht",
   "67ade6d93560c517": "Screenreader",
-  "f81a46ae2bdf1781": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
-  "d9507e2ba61f5d8a": "Tool-Aufrufe im Chat auf Standard zurücksetzen",
   "c805c04e419a7bda": "Was ein Screenreader vom geöffneten Thread hört: wenn eine Runde beginnt, dich braucht und endet. „Status und Nachrichten“ ergänzt, was der Agent vor seiner letzten Nachricht schreibt. „Alles“ ergänzt jeden Schritt.",
   "968e6c674606ef15": "Screenreader-Ansagen auf Standard zurücksetzen",
   "e105b889a58b66db": "Den Fenstertitel mit dem Status des Threads, etwa „Genehmigung erforderlich“, und seinem Namen beginnen, damit Screenreader sie beim App-Wechsel zuerst vorlesen. Taskleisten, geteilte Bildschirme und Zeiterfassungen sehen ihn auch.",
@@ -21256,7 +21290,6 @@
   "cac7d70a0cd22347": "ausblenden einklappen laufende überwachende threads posteingang seitenleiste in arbeit ablage",
   "743dda5e37bdd614": "beta ordner projektbaum klassische seitenleiste",
   "43eeee8c6cc810b8": "beta schlichte seitenleiste ordner zeilen mehrzeilig branch pull request details",
-  "87826b0c9c56666e": "tool-aufrufe ausblenden befehle bearbeitungen suchen arbeitsprotokoll aktivität ruhiger chat zen nur endgültige antworten",
   "c5fe746ec731243f": "barrierefreiheit a11y screenreader nvda jaws voiceover orca sprachausgabe ansagen vorlesen nachrichten aktivität schritte",
   "6a6e92b79568d715": "barrierefreiheit a11y screenreader nvda jaws voiceover orca sprachausgabe fenstertitel tab-titel alt tab taskleiste thread status reihenfolge arbeitet genehmigung",
   "88a0f175a2ee5030": "beta teilen gast einladen link teammitglied zuschauen t3 connect tunnel",
@@ -23630,6 +23663,180 @@
       {
         "one": ["Versucht, T3-Tools ", ["count"], "-mal zu durchsuchen"],
         "other": ["Versucht, T3-Tools ", ["count"], "-mal zu durchsuchen"]
+      }
+    ]
+  ],
+  "77cfcdf0c342b880": "Sitzungsnutzung",
+  "c76b30341f69d1a5": "Eingabe / Ausgabe",
+  "7f3aee19a8eec228": [["input"], " Eingabe- / ", ["output"], " Ausgabe-Token"],
+  "1adfdd96198cbffa": "Cache-Trefferrate",
+  "397d5702cad3a3dd": "Kosten",
+  "d0491cae0d477a73": "Thinking process",
+  "4baa19527f1fa2b9": "Think",
+  "24bd099886d7c66c": "Context",
+  "b2489e89336d3ac5": "Uncached",
+  "fba909f7151ca475": "Request in progress",
+  "8778fefa9886ef9e": "Total context input (uncached + read + write)",
+  "d8e463c59c12556f": "Prefix cache miss (0% hit)",
+  "36b98f7dba1cb684": "Cache read tokens and hit rate",
+  "318afdde6b153798": "Cache write tokens",
+  "f58fc3ead6fca690": "Output tokens (includes thinking)",
+  "0f4cb377f30536f8": "Request cost",
+  "9c49f3af6981fcdf": "Output throughput (tokens/s)",
+  "0ba9100ac25a75c3": "Request duration",
+  "31933c632b9fa56e": ["Worked ", ["duration"]],
+  "cb49673b45947296": "Completed",
+  "78f3f23a9f167c99": [["count"], " requests"],
+  "6d9e35f578d63286": "User",
+  "9e7efc7aa9e65225": "Assistant",
+  "d6ce7733a9f95c94": "Tool result",
+  "af8cf253663d2106": "System prompt",
+  "b9fbaa66e0d4cfe7": "System and tools",
+  "db32187778ba0cf4": ["Turn ", ["number"]],
+  "29f58b1010eb245a": "Unattributed",
+  "3e38a1728bc3bed7": "Denken",
+  "82e3356ebdc2bca0": "Reconstructed history",
+  "eca07286affcc8d6": "Session details",
+  "25c6ecec7736869e": ["Zeitachsen-Details: ", ["preset"]],
+  "5a4988e07833fe75": "Anfragekarten: Ein",
+  "3724b203c6fd41c1": "Anfragekarten: Aus",
+  "afe68f77181062a0": "Zeitachsen-Details",
+  "e90a5d84eaf5045d": "Anfragekarten umschalten",
+  "b447d6cc43e835b5": "Ein",
+  "241603ef5e500e0e": "Kommentare",
+  "ce7e66def2e69f2d": "Aus",
+  "23246965362dfb72": "Überlauf",
+  "fa9792ed49a32fc5": "Zeitachse: Detailstufe wechseln",
+  "e64ee6acfd18470d": "Zeitachse: Anfragekarten umschalten",
+  "809ffc98cbba4fcb": "Anfragekarten",
+  "08596098da1a7f14": "Unten einklappen",
+  "7f40d688f4953228": "Wähle aus, wie viele Details in der Sitzungszeitachse erscheinen. Freigaben, Fragen und Fehler werden immer angezeigt.",
+  "798baf010bfc580e": "Zeitachsen-Details auf Standard zurücksetzen",
+  "91472e663033e920": [["preset"], ":"],
+  "ea7b3496edb9b3bb": "Denken, Werkzeugaufrufe und Token-Verbrauch jeder Modellanfrage in einer Anfragekarte bündeln.",
+  "fa04bd1bb1236aa4": "Anfragekarten auf Standard zurücksetzen",
+  "b70161807d1d8e4f": "Am unteren Rand eine Schaltfläche zum Einklappen anzeigen, wenn ein ausgeklappter Aktivitätsblock über den unteren Rand hinausragt.",
+  "6a02178bd4e17abb": "Unten einklappen auf Standard zurücksetzen",
+  "2418e32afde270c2": "Einklappen",
+  "b6ea4a10ee70ff5d": "zeitachse anfragekarten verbrauch arbeitsprotokoll",
+  "d54573db30385026": "zeitachse unten einklappen aus überlauf immer",
+  "6017d3dd6cbd239f": "Zum Stoppen gedrückt halten",
+  "d5e4a9aa183b9e3f": "In der Zeitachse anzeigen",
+  "e8c8cb88b1b5598b": "Stopp unterbricht den aktuellen Durchlauf und seine Hintergrundarbeiten.",
+  "2c7a1c1033e31709": "Anzeigen bei:",
+  "ff5854aa02574f5e": "Links",
+  "211ff80603fc2216": "Mitte",
+  "1489d709f5d74bca": "Rechts",
+  "155057f66b03160d": "Stil:",
+  "4c44b3387b645081": "Kompakt",
+  "0a885c392172b070": "Kapsel",
+  "17b875b68b15c9d7": "Zum Ende scrollen",
+  "fc2d0ff1ecbcc05e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Benutzer ", ["count"], " Mal benachrichtigt"],
+        "other": ["Benutzer ", ["count"], " Mal benachrichtigt"]
+      }
+    ]
+  ],
+  "270535ede02d5a14": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, den Benutzer ", ["count"], " Mal zu benachrichtigen"],
+        "other": ["Versucht, den Benutzer ", ["count"], " Mal zu benachrichtigen"]
+      }
+    ]
+  ],
+  "d98137e526dfbb4d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Benutzer benachrichtigt",
+        "declined": "Benachrichtigung des Benutzers abgelehnt",
+        "failed": "Benutzer konnte nicht benachrichtigt werden",
+        "inProgress": "Benutzer wird benachrichtigt",
+        "other": "Benutzer wird benachrichtigt",
+        "stopped": "Benachrichtigung des Benutzers gestoppt"
+      }
+    ]
+  ],
+  "fa1acaf626433c37": "Agent-Benachrichtigung",
+  "817dfe5975e5d1c8": "Taskleisten-Aufmerksamkeitshinweise auf Standard zurücksetzen",
+  "7fd63f7217834352": "Taskleisten-Aufmerksamkeitshinweise",
+  "0ca780eb2b54bb2c": "Agent-Anstupser-Benachrichtigungen auf Standard zurücksetzen",
+  "2834547fc102d448": "Agent-Anstupser-Benachrichtigungen",
+  "f58f621806f960f6": "Taskleistensymbol blinken lassen und einen Systemton abspielen, wenn ein Thread abgeschlossen wird, fehlschlägt oder auf Freigabe bzw. Eingabe wartet, während dieses Fenster nicht fokussiert ist.",
+  "e772f98ac8e28673": "Agenten erlauben, bei Bedarf einen ausdrücklichen Aufmerksamkeitshinweis mit Ton, Benachrichtigung und blinkender Taskleiste zu senden.",
+  "f40e83209cb4c1f0": "taskleiste blinken dock ton unfokussiert abschluss eingabe freigabe fehler aufmerksamkeit",
+  "7c7b8381e411e437": "anstupsen poke benachrichtigen hinweis agent werkzeug ton taskleiste blinken",
+  "7c2996d9d5b368c2": [["count"], " Vorgänge"],
+  "420d636ca848b841": ["Welle ", ["wave"]],
+  "315a5a9d757eb279": "Code Engine-Quellcode",
+  "735a55c3c72f005f": "Code Engine-Ausgabe",
+  "659daa565f6092db": "Ausgabe kopieren",
+  "781a540523f29026": "(keine Ausgabe)",
+  "ff10f1d74de2e57d": "Traces einklappen",
+  "968c5d9dcb42d444": ["Weitere ", ["count"], " Traces ausklappen"],
+  "318f19986a2c177b": [["count"], " frühere Traces ausgelassen"],
+  "c6f40dc8fb84f5f5": ["Exitcode ", ["code"]],
+  "0452027d25cecd99": "Befehlsausgabe",
+  "2a114c4f5385d50d": "Ausgabe wird geladen…",
+  "5d3da5cb08b16c80": ["Ausgabe konnte nicht geladen werden: ", ["error"]],
+  "31d0ce6c2ab239dd": ["(keine Ausgabe, Exitcode ", ["code"], ")"],
+  "24656ba7ebeeb843": "Die Zwischenablage-API ist beim Kopieren der Ausgabe nicht verfügbar.",
+  "a0545b5a7915aa9c": "Die Ausgabe konnte nicht in die Zwischenablage kopiert werden.",
+  "14374bf4b44ea64c": "Die Zwischenablage-API ist beim Kopieren des Codes nicht verfügbar.",
+  "5f5cb4cbeefe67a0": "Der Code konnte nicht in die Zwischenablage kopiert werden.",
+  "754941db1678adf8": "Ausführen",
+  "808fcfd88b6b94c3": "Code anzeigen",
+  "b80e9713e39ec97d": ["Ausgabe ", ["count"], " Zeilen"],
+  "12116081ceccc778": ["Skill ", ["path"], " gelesen +", ["count"], " weitere"],
+  "0d6a8b3e56a20c4e": ["Skill ", ["path"], " gelesen"],
+  "a8741f5db9d12e7a": "Gruppiert",
+  "dbb9037afdecdce9": "Vollständig",
+  "a55c8d86c4596364": "Denkprozesse und Tool-Aufrufe in einklappbaren Aktivitätsblöcken gruppieren.",
+  "c8cc7f5029f84ef0": "Denkprozesse und Tool-Aufrufe inline mit eingeklappten Ausgaben anzeigen.",
+  "eb87e2c1962cf8d9": "Alle Aktivitäten inline mit ausgeklappter Shell-Ausgabe, Änderungen und Denkprozessen anzeigen.",
+  "9bd8769988bcc967": "Sichtbar",
+  "452e5c893507735f": "Zwischenkommentare des Assistenten auf der Arbeitsfläche belassen oder bei Gruppierung mit Aktivitäten bündeln.",
+  "951cf9bd66b5d708": "Kommentarplatzierung auf Standard zurücksetzen",
+  "e762c9ce840ac08b": "Tool-Aufrufe im Chat Befehle Änderungen Suchen Arbeitsprotokoll Aktivität gruppiert erweitert vollständig Gruppe einklappen",
+  "20cebf648e96bf67": "Zeitleiste Kommentare sichtbar gruppiert Assistent-Updates",
+  "fe5a2e3b10fd8f07": "Core capabilities packaged as built-in extensions. They stay installed and expose extension points to the workspace.",
+  "a2a625a7573906f7": "Built-in",
+  "59f8d9dbdf8d6215": "Always on",
+  "c45308ac76639e7d": "Provides:",
+  "f41fbfb47a1f29c7": "Uses:",
+  "7d5e182467672d61": "Extensions",
+  "55f4fdf478dbcfc9": "extensions plugins built-in floating dock bottom collapse extension points",
+  "4022ef902af0bf61": "Timeline Floating Dock",
+  "c80e5dce419ce602": "extensions plugins floating dock pills slots layout direction reset",
+  "a687551b95a91cbc": "Bottom Boundary Collapse",
+  "81867eb8da70ca5a": "extensions plugins bottom boundary collapse off overflow always dock",
+  "2c3185562a414aea": "Shows a quick collapse pill in the floating dock when an expanded activity block spans past the bottom edge of the viewport.",
+  "648bedd723ded339": "Reset bottom boundary collapse to default",
+  "a4a1227ce75cebfa": "Manages the left, center, and right floating pill slots, stacking direction, and persisted layout at the bottom of the timeline.",
+  "8d072963b1de2e35": "Reset layout",
+  "2f9e285dc2241665": "Vertical",
+  "c5a6f76617c40874": "Horizontal",
+  "8c7c5f0051b11d9b": "Empty",
+  "16ee678ffb16c960": "Horizontal",
+  "1d6bcc11f9e5ed16": "Nach hinten verschieben",
+  "87d6061182df8bb4": "Vertikal",
+  "8beffd98c6abbfdf": "Nach vorn verschieben",
+  "a1b8c4e5f0b9502a": "Layout:",
+  "e5c95e2f9535f66e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Tool-Aufruf"],
+        "other": [["count"], " Tool-Aufrufe"]
       }
     ]
   ],

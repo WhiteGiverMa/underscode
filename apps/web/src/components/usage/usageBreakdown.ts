@@ -1,4 +1,4 @@
-import type { UsageTokenTotals } from "@t3tools/contracts";
+import type { UsageSessionSummary, UsageTokenTotals } from "@t3tools/contracts";
 import {
   isModelCostUnknown,
   splitOutputTokens,
@@ -28,6 +28,14 @@ export function breakdownHourLabel(
   return endsCollide && (hourStart === first || hourStart === last)
     ? formatDateTimeShort(hourStart, timeZone, hour12, locale)
     : label(hourStart);
+}
+
+export function sessionCacheHitDisplay({
+  cacheHitRate,
+  cacheHitRateLowerBound,
+}: Pick<NonNullable<UsageSessionSummary>, "cacheHitRate" | "cacheHitRateLowerBound">) {
+  const share = cacheHitRate ?? cacheHitRateLowerBound;
+  return share === undefined ? "–" : `${(share * 100).toFixed(1)}%`;
 }
 
 export function sortModelsByTokens(models: readonly ModelTotals[]) {

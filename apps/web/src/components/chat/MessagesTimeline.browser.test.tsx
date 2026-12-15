@@ -1,6 +1,7 @@
 import { AudioPreview } from "../files/AudioPreview";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { RegistryContext } from "@effect/atom-react";
+import { mergeOlderHistoryIntoProjection } from "@t3tools/client-runtime/state/thread-history-merge";
 import {
   CheckpointId,
   CheckpointRef,
@@ -30,14 +31,16 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
 import { Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails } from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
+import { makeTimelinePropsFixture, setTimelineTestSettings } from "../../../test/timelineHarness";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { TimelineMinimap } from "./TimelineMinimap";
@@ -46,9 +49,18 @@ import { PortalContainerContext } from "../ui/portal-container";
 import { ScrollToEndButton } from "./TimelineOverlays";
 import { useTimelineFollow } from "./useTimelineFollow";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
-import { makeStreamingTimelineFixture } from "../../test-fixtures";
+import {
+  entriesFromVisibleTurnItems,
+  makeStreamingTimelineFixture,
+  makeThreadProjectionFixture,
+  makeTimelineMessageEntry,
+  makeTimelineWorkEntry,
+  makeUsageSessionRequest,
+  projectedTurnItemFactory,
+} from "../../test-fixtures";
 import {
   type PendingApproval,
+  type WorkLogEntry,
   deriveTimelineEntriesFromVisibleTurnItems,
 } from "../../session-logic";
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
@@ -56,9 +68,11 @@ import { thoughtPreviewMarkdown } from "./TimelineWorkEntryRow.logic";
 import { wordsHast } from "~/markdown/wordsHast";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { collectThreadFindRanges } from "./threadFindHighlights";
-import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { __setClientSettingsForTests, persistClientSettingsPatch } from "../../hooks/useSettings";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
+import { clearRememberedThreadDisclosureSnapshots } from "./timelineDisclosureStore";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { selectTimelineProcessModePatch } from "./transcriptSettings";
 
 const environmentQuery = vi.hoisted(() => ({
   error: "Pull request not found" as string | null,
@@ -160,32 +174,12 @@ type Entry = TimelineProps["timelineEntries"][number];
 // The timeline remembers scroll position and open disclosures per thread key,
 // so every render gets a fresh thread.
 function baseProps(): Omit<TimelineProps, "timelineEntries"> {
-  return {
-    isWorking: false,
-    listRef: createRef<LegendListRef | null>(),
-    latestRun: null,
-    turnDiffSummaries: [],
-    runs: [],
-    routeThreadKey: `environment-local:thread-${Math.random().toString(36).slice(2)}`,
-    onOpenThread: () => {},
-    onForkFromRun: async () => {},
-    supportsConversationRollback: false,
-    onRevertToTurnCount: () => {},
-    isRevertingCheckpoint: false,
-    onImageExpand: () => {},
-    activeThreadEnvironmentId: ENVIRONMENT_ID,
-    markdownCwd: undefined,
-    resolvedTheme: "light",
-    timestampFormat: "locale",
-    workspaceRoot: undefined,
-    anchorMessageId: null,
-    onAnchorReady: () => {},
-    onAnchorSizeChanged: () => {},
-    contentInsetEndAdjustment: 0,
-    emptyPlaceholderInset: 0,
-    liveFollowEnabled: true,
-    onIsAtEndChange: () => {},
-  };
+  setTimelineTestSettings({
+    processMode: "grouped",
+    requestCards: false,
+    toolCallVisibility: "showAll",
+  });
+  return makeTimelinePropsFixture({ resolvedTheme: "light" });
 }
 
 function message(
@@ -193,30 +187,23 @@ function message(
   overrides: Partial<Extract<Entry, { kind: "message" }>["message"]> = {},
   id = "message-1",
 ): Entry {
-  return {
-    id: `entry-${id}`,
-    kind: "message",
+  return makeTimelineMessageEntry({
+    id,
+    entryId: `entry-${id}`,
+    role: "user",
+    text,
     createdAt: CREATED_AT,
-    message: {
-      id: MessageId.make(id),
-      role: "user",
-      text,
-      runId: null,
-      createdAt: CREATED_AT,
-      updatedAt: CREATED_AT,
-      streaming: false,
-      ...overrides,
-    },
-  };
+    message: overrides,
+  });
 }
 
 function work(id: string, entry: Record<string, unknown>): Entry {
-  return {
+  return makeTimelineWorkEntry({
     id,
-    kind: "work",
     createdAt: CREATED_AT,
-    entry: { id, createdAt: CREATED_AT, ...entry },
-  } as Entry;
+    tone: entry.tone as WorkLogEntry["tone"],
+    entry,
+  }) as Entry;
 }
 
 function v2Item(type: string, fields: Record<string, unknown>) {
@@ -290,6 +277,351 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
 const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 
+describe("deferred work history", () => {
+  const { visibleTurnItems, historyRunId } = makeStreamingTimelineFixture();
+  const item = projectedTurnItemFactory({ source: visibleTurnItems[0]!, runId: historyRunId });
+  const command = (ordinal: number, status: "completed" | "failed" = "completed") =>
+    item(ordinal, {
+      type: "command_execution",
+      id: TurnItemId.make(`step-${ordinal}`),
+      input: `echo ${ordinal}`,
+      status,
+      exitCode: status === "failed" ? 1 : 0,
+    });
+  const deferredWork = {
+    cursor: "page-1",
+    itemCount: 151,
+    lastOrdinal: 151,
+  };
+  const anchor = command(1);
+  const deferred = {
+    ...anchor,
+    sourceItemId: TurnItemId.make("source-anchor"),
+    item: { ...anchor.item, deferredWork: { ...deferredWork, deferredTurn: true as const } },
+  };
+  const failures = Array.from({ length: 6 }, (_, i) => command(152 + i, "failed"));
+  const final = item(158, {
+    type: "assistant_message",
+    id: TurnItemId.make("final"),
+    text: "Done",
+    phase: "final_answer",
+    streaming: false,
+  });
+
+  async function revealCommandIds(container: HTMLElement, count: number) {
+    for (const hop of container.querySelectorAll<HTMLButtonElement>(".request-hop-summary-bar")) {
+      await click(hop);
+    }
+    for (let batch = 0; batch < count; batch++) {
+      const more = container.querySelector<HTMLButtonElement>(
+        "[data-tool-group-show-more], [data-flat-activity-show-more]",
+      );
+      if (!more) break;
+      await click(more);
+    }
+    return Array.from(
+      container.querySelectorAll<HTMLElement>('[data-work-entry-id^="step-"]'),
+      (node) => node.dataset.workEntryId,
+    );
+  }
+
+  it.each([
+    [false, 2],
+    [false, 3],
+    [true, 2],
+    [true, 3],
+  ] as const)(
+    "loads a shared anchor across compactions from a later group (cards=%s, segment=%i)",
+    async (requestCards, segment) => {
+      const props = baseProps();
+      setTimelineTestSettings({ processMode: "grouped", commentary: "grouped", requestCards });
+      const pending = Promise.withResolvers<void>();
+      using load = vi.spyOn(threadEnvironment.loadEarlierHistory, "run").mockReturnValue(
+        Effect.promise(async () => {
+          await pending.promise;
+          return { _tag: "loaded" as const };
+        }),
+      );
+      const compact = (ordinal: number) =>
+        item(ordinal, { type: "compaction", id: TurnItemId.make(`compact-${ordinal}`) });
+      const visibleTurnItems = [
+        {
+          ...deferred,
+          item: {
+            ...deferred.item,
+            deferredWork: { ...deferred.item.deferredWork, itemCount: 174, lastOrdinal: 180 },
+          },
+        },
+        compact(20),
+        command(30, "failed"),
+        command(31, "failed"),
+        compact(80),
+        command(90, "failed"),
+        command(91, "failed"),
+        command(181),
+        command(182),
+      ];
+      const snapshot = {
+        ...makeThreadProjectionFixture(),
+        visibleTurnItems,
+        turnItems: visibleTurnItems.map((row) => row.item),
+      };
+      const renderRows = (rows: Parameters<typeof entriesFromVisibleTurnItems>[0]) => (
+        <MessagesTimeline {...props} timelineEntries={entriesFromVisibleTurnItems(rows)} />
+      );
+      await using screen = await renderElement(renderRows(visibleTurnItems));
+      const headers = () =>
+        screen.container.querySelectorAll<HTMLButtonElement>(
+          requestCards ? ".request-turn-fold-bar" : '[data-bottom-collapse-header^="work-group:"]',
+        );
+      expect(headers()).toHaveLength(3);
+      for (const header of headers()) {
+        expect(header.textContent).toContain("Load more");
+        expect(header.textContent).not.toMatch(/\d+ (tool calls|commands)/i);
+      }
+      expect(load).not.toHaveBeenCalled();
+      await click(headers()[segment - 1]!);
+      await expect
+        .element(screen.getByRole("status", { name: "Loading work history" }))
+        .toBeVisible();
+      expect(load).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: ENVIRONMENT_ID,
+        input: { threadId: props.routeThreadKey.split(":")[1], workAnchorId: "source-anchor" },
+      });
+      const held = new Set(visibleTurnItems.map((row) => row.item.ordinal));
+      const omitted = Array.from({ length: 180 }, (_, i) => i + 1)
+        .filter((n) => !held.has(n))
+        .map((n) => command(n));
+      // Both later blocks gain a new first command on the first page. The loader
+      // must keep the same in-flight request while the next page is outstanding.
+      const partial = mergeOlderHistoryIntoProjection(snapshot, omitted.slice(22), {
+        anchorId: deferred.sourceItemId,
+        nextCursor: "page-2",
+        deferredTurn: true,
+      });
+      await screen.rerender(renderRows(partial.visibleTurnItems));
+      expect(headers()[segment - 1]?.getAttribute("aria-expanded")).toBe("true");
+      expect(headers()[segment - 1]?.textContent).not.toMatch(/\d+ (tool calls|commands)/i);
+      expect(load).toHaveBeenCalledTimes(1);
+      const restored = mergeOlderHistoryIntoProjection(partial, omitted.slice(0, 22), {
+        anchorId: deferred.sourceItemId,
+        nextCursor: null,
+        deferredTurn: true,
+      });
+      pending.resolve();
+      await screen.rerender(renderRows(restored.visibleTurnItems));
+      expect(screen.buttons(/Load more/)).toHaveLength(0);
+      expect(headers()[segment - 1]?.getAttribute("aria-expanded")).toBe("true");
+      const first = segment === 2 ? 21 : 81;
+      const count = segment === 2 ? 59 : 102;
+      expect(await revealCommandIds(screen.container, count)).toEqual(
+        Array.from({ length: count }, (_, i) => `step-${first + i}`),
+      );
+      expect(load).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([false, true])(
+    "loads on group expansion, retries, and restores commands and commentary (cards=%s)",
+    async (requestCards) => {
+      const props = baseProps();
+      setTimelineTestSettings({ processMode: "grouped", commentary: "grouped", requestCards });
+      const pendingLoad = Promise.withResolvers<void>();
+      using load = vi
+        .spyOn(threadEnvironment.loadEarlierHistory, "run")
+        .mockReturnValueOnce(Effect.succeed({ _tag: "error", message: "offline" }))
+        .mockReturnValue(
+          Effect.promise(async () => {
+            await pendingLoad.promise;
+            return { _tag: "loaded" as const };
+          }),
+        );
+      const snapshot = {
+        ...makeThreadProjectionFixture(),
+        visibleTurnItems: [deferred, ...failures, final],
+        turnItems: [deferred.item, ...failures.map((entry) => entry.item), final.item],
+      };
+      const entries = entriesFromVisibleTurnItems(snapshot.visibleTurnItems);
+      await using screen = await renderElement(
+        <MessagesTimeline {...props} timelineEntries={entries} />,
+      );
+      const header = screen.button(/Load more/);
+      expect(header.getAttribute("aria-expanded")).toBe("false");
+      expect(header.textContent).not.toMatch(/7 (tool calls|commands)/i);
+      expect(load).not.toHaveBeenCalled();
+      await click(header);
+      await expect.element(screen.getByText("Couldn't load work. Click to retry.")).toBeVisible();
+      expect(load).toHaveBeenCalledWith(expect.anything(), {
+        environmentId: ENVIRONMENT_ID,
+        input: { threadId: props.routeThreadKey.split(":")[1], workAnchorId: "source-anchor" },
+      });
+      await click(screen.button(/Couldn't load work/));
+      await expect
+        .element(screen.getByRole("status", { name: "Loading work history" }))
+        .toBeVisible();
+      await click(header);
+      await click(header);
+      const commands = Array.from({ length: 149 }, (_, i) => command(i + 3));
+      const partial = mergeOlderHistoryIntoProjection(snapshot, commands.slice(-75), {
+        anchorId: deferred.sourceItemId,
+        nextCursor: "page-2",
+        deferredTurn: true,
+      });
+      await screen.rerender(
+        <MessagesTimeline
+          {...props}
+          timelineEntries={entriesFromVisibleTurnItems(partial.visibleTurnItems)}
+        />,
+      );
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(header.textContent).not.toMatch(/82 (tool calls|commands)/i);
+      if (requestCards) {
+        expect(screen.container.querySelector(".request-hop-summary-bar")?.textContent).toContain(
+          "Activity",
+        );
+      }
+      const commentary = item(2, {
+        type: "assistant_message",
+        id: TurnItemId.make("middle"),
+        text: "Resumed commentary",
+        phase: "commentary",
+        streaming: false,
+      });
+      const restored = mergeOlderHistoryIntoProjection(
+        partial,
+        [commentary, ...commands.slice(0, -75)],
+        {
+          anchorId: deferred.sourceItemId,
+          nextCursor: null,
+          deferredTurn: true,
+        },
+      );
+      pendingLoad.resolve();
+      await screen.rerender(
+        <MessagesTimeline
+          {...props}
+          timelineEntries={entriesFromVisibleTurnItems(restored.visibleTurnItems)}
+        />,
+      );
+      await expect.element(screen.getByText("Resumed commentary")).toBeVisible();
+      if (requestCards) {
+        expect(screen.button(/156 tool calls/).getAttribute("aria-expanded")).toBe("true");
+      }
+      expect(await revealCommandIds(screen.container, commands.length)).toEqual(
+        [anchor, ...commands, ...failures].map((row) => row.item.id),
+      );
+      expect(screen.container.querySelector('[aria-label="Loading work history"]')).toBeNull();
+      expect(load).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    [false, "grouped"],
+    [false, "expanded"],
+    [false, "full"],
+    [true, "grouped"],
+    [true, "expanded"],
+    [true, "full"],
+  ] as const)(
+    "loads a blank reasoning anchor when the group is open (cards=%s, mode=%s)",
+    async (requestCards, processMode) => {
+      const props = baseProps();
+      setTimelineTestSettings({ processMode, requestCards });
+      using load = vi
+        .spyOn(threadEnvironment.loadEarlierHistory, "run")
+        .mockReturnValue(Effect.succeed({ _tag: "error", message: "offline" }));
+      const entries = entriesFromVisibleTurnItems([
+        item(1, {
+          type: "reasoning",
+          id: TurnItemId.make("empty"),
+          text: "",
+          streaming: false,
+          deferredWork,
+        }),
+        final,
+      ]);
+      await using screen = await renderElement(
+        <MessagesTimeline {...props} timelineEntries={entries} />,
+      );
+      if (processMode === "grouped") {
+        expect(load).not.toHaveBeenCalled();
+        await click(screen.button(/Load more/));
+      }
+      await expect.element(screen.getByText("Couldn't load work. Click to retry.")).toBeVisible();
+      expect(load).toHaveBeenCalledTimes(1);
+      await click(screen.button(/Couldn't load work/));
+      expect(load).toHaveBeenCalledTimes(2);
+    },
+  );
+});
+
+it("locates an earlier folded compaction ahead of find and settles row-only reveals", async () => {
+  const props = baseProps();
+  const runId = RunId.make("compaction-run");
+  const entries = [
+    message("Find anchor", {}, "find-anchor"),
+    message("Compact this turn", { runId, inputIntent: "turn_start" }, "turn-user"),
+    work("compaction-1", {
+      label: "Context compacted 720K → 145K tokens",
+      tone: "info",
+      itemType: "compaction",
+      sourceActivityKind: "context-compaction",
+      structuredPayload: {
+        type: "compaction",
+        status: "completed",
+        beforeTokenCount: 720_000,
+        afterTokenCount: 145_000,
+      },
+    }),
+    work("tool-1", {
+      label: "Ran command",
+      tone: "tool",
+      itemType: "command_execution",
+      structuredPayload: { type: "command_execution", input: "pwd", output: "/repo" },
+    }),
+    message("Done", { runId, role: "assistant" }, "assistant"),
+    work("compaction-2", {
+      label: "Context compacted 200K → 50K tokens",
+      tone: "info",
+      itemType: "compaction",
+      sourceActivityKind: "context-compaction",
+      structuredPayload: {
+        type: "compaction",
+        status: "completed",
+        beforeTokenCount: 200_000,
+        afterTokenCount: 50_000,
+      },
+    }),
+  ];
+  const onLocateRequestConsumed = vi.fn();
+  const timelineProps = {
+    ...props,
+    findOpen: true,
+    findExpanded: true,
+    findQuery: "Find anchor",
+    activeFindMatch: { entryId: "entry-find-anchor", runId: null, occurrence: 0 },
+    findNavigationId: 1,
+    locateRequest: { entryId: "compaction-1", navigationId: 2 },
+    onLocateRequestConsumed,
+  };
+  await using screen = await renderTimeline(entries, timelineProps);
+
+  await expect
+    .element(screen.getByRole("separator", { name: "Context compacted 720K → 145K tokens" }))
+    .toBeVisible();
+  await vi.waitFor(() => expect(onLocateRequestConsumed).toHaveBeenCalledWith(2));
+
+  const scrollToIndex = vi.spyOn(props.listRef.current!, "scrollToIndex");
+  await screen.rerender(
+    <MessagesTimeline
+      {...timelineProps}
+      timelineEntries={[...entries, message("Later", {}, "later")]}
+    />,
+  );
+  await act(async () => {});
+  expect(scrollToIndex).not.toHaveBeenCalled();
+});
+
 it("opens Edit on the first destination prompt and only offers a conversation rewind", async () => {
   const props = baseProps();
   const runs = ["failed", "destination", "later"].map((id) => RunId.make(id));
@@ -354,7 +686,7 @@ describe("MessagesTimeline work rows", () => {
       message("Run the checks.", {}, "earlier-prompt"),
       message("Previous result.\n\n".repeat(36), { role: "assistant" }, "earlier-reply"),
       message("Start another run.", { runId }, "prompt"),
-      ...Array.from({ length: 12 }, (_, i) =>
+      ...Array.from({ length: 10 }, (_, i) =>
         message(`Checking ${i}.`, { role: "assistant", runId }, `check-${i}`),
       ),
       work("question", {
@@ -387,6 +719,7 @@ describe("MessagesTimeline work rows", () => {
       expect(viewport.scrollTop).toBeGreaterThan(0);
       expect(distance()).toBeLessThanOrEqual(1);
     });
+    expect(viewport.textContent).not.toContain("Previous result.");
     const shortfalls: number[] = [];
     // Scroll events dispatch a frame late, so one can read the content after the revealed reply
     // grew it but before Legend pins the end. Skip the two positions that were the end when set:
@@ -442,10 +775,7 @@ describe("MessagesTimeline work rows", () => {
         outputOmitted: true,
         updatedAt: DateTime.makeUnsafe(CREATED_AT),
       });
-      const entries = deriveTimelineEntriesFromVisibleTurnItems({
-        visibleTurnItems: [projectedItem],
-        optimisticMessages: [],
-      });
+      const entries = entriesFromVisibleTurnItems([projectedItem]);
       const props = baseProps();
       await using screen = await renderElement(
         <RegistryContext value={registry}>
@@ -472,8 +802,42 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
-  it("keeps following a streaming turn after a heading is expanded at the bottom", async () => {
-    const props = { ...baseProps(), isWorking: true };
+  it("releases live follow and anchors an expanded heading in place during a streaming turn", async () => {
+    const routeThreadKey = `environment-local:thread-live-expand-${Math.random().toString(36).slice(2)}`;
+    const sharedListRef = createRef<LegendListRef | null>();
+    function LiveFollowHarness({ timelineEntries }: { readonly timelineEntries: Entry[] }) {
+      const [staticProps] = useState(() => ({ ...baseProps(), routeThreadKey, isWorking: true }));
+      const [, setTimelineAnchor] = useState<{
+        readonly threadKey: string | null;
+        readonly messageId: MessageId | null;
+      }>({ threadKey: routeThreadKey, messageId: null });
+      const follow = useTimelineFollow({
+        legendListRef: sharedListRef,
+        composerTimelineInset: 0,
+        routeThreadKey,
+        activeThreadKey: routeThreadKey,
+        isServerThread: false,
+        serverProjection: null,
+        threadStatus: "live",
+        activeActivityRun: null,
+        activeRunningTurnId: null,
+        timelineEntries,
+        timelineAnchorMessageId: null,
+        setTimelineAnchor,
+      });
+      return (
+        <MessagesTimeline
+          {...staticProps}
+          listRef={sharedListRef}
+          displayThreadKey={routeThreadKey}
+          timelineEntries={timelineEntries}
+          liveFollowEnabled={follow.timelineLiveFollowEnabled}
+          onIsAtEndChange={follow.onIsAtEndChangeStable}
+          onViewportAttach={follow.attachTimelineViewport}
+        />
+      );
+    }
+
     const runId = RunId.make("live-run");
     const container = document.createElement("div");
     container.style.cssText =
@@ -483,29 +847,33 @@ describe("MessagesTimeline work rows", () => {
         message(`Earlier context ${index}`, {}, `context-${index}`),
       ),
       message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
-      work("work-step", { runId, label: "Ran check", tone: "tool" }),
+      work("work-step-1", { runId, label: "Ran check", tone: "tool" }),
+      work("work-step-2", { runId, label: "Ran follow-up check", tone: "tool" }),
       message("Done", { role: "assistant", runId }, "final"),
     ];
-    await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
+    await using screen = await render(<LiveFollowHarness timelineEntries={entries} />, {
       container,
     });
-    const heading = screen.getByRole("button", { name: /^Worked for/ });
+    const heading = screen.getByRole("button", { name: /^Used 2 tools/ });
     await expect.element(heading).toHaveStyle({ pointerEvents: "auto" });
-    const viewport = props.listRef.current!.getScrollableNode()!;
+    const viewport = sharedListRef.current!.getScrollableNode()!;
     const distanceFromEnd = () =>
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    const headingTopBefore = heading.element().getBoundingClientRect().top;
     await heading.click();
     await screen.rerender(
-      <MessagesTimeline
-        {...props}
+      <LiveFollowHarness
         timelineEntries={[
           ...entries,
           message("Streamed reply\n\n".repeat(40), { role: "assistant", runId }, "streamed"),
         ]}
       />,
     );
-    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeGreaterThan(200));
+    expect(Math.abs(heading.element().getBoundingClientRect().top - headingTopBefore)).toBeLessThan(
+      4,
+    );
   });
 
   it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
@@ -612,6 +980,49 @@ describe("MessagesTimeline work rows", () => {
     expect(scrollTo).not.toHaveBeenCalled();
   });
 
+  it("keeps an expanded notification fallback open while selecting its label", async () => {
+    setup();
+    using _threadAtom = vi
+      .spyOn(environmentThreadDetails, "threadAtom")
+      .mockReturnValue(
+        Atom.make({ projection: { subagents: [], turnItems: [], visibleTurnItems: [] } }) as never,
+      );
+    const title = "Long notification " + "with progress ".repeat(30).trim();
+    await using screen = await renderTimeline([
+      work("notification-selection", {
+        label: title,
+        tone: "info",
+        itemType: "notification",
+        projectedItem: v2Item("notification", {
+          id: "notification-selection",
+          source: {
+            kind: "delegated_task",
+            childThreadId: ThreadId.make("child"),
+            taskIds: [NodeId.make("missing")],
+          },
+          outcome: "completed",
+          summary: title,
+          detail: title,
+        }),
+      }),
+    ]);
+    const toggle = await vi.waitFor(() => screen.button(/^Long notification/));
+    await click(toggle);
+    await vi.waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    const label = screen.getByText(title, { exact: true }).element() as HTMLElement;
+    const selection = label.ownerDocument.getSelection()!;
+    try {
+      selection.selectAllChildren(label);
+      expect(selection.toString()).toContain("Long notification");
+      await click(label);
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      selection.removeAllRanges();
+    }
+    await click(label);
+    await vi.waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
+  });
+
   it.each(["delegated", "legacy", "missing"] as const)(
     "uses the reported task for %s completion notifications",
     async (source) => {
@@ -694,65 +1105,69 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
-  it("keeps the work disclosure per thread when a fork shares its agents", async () => {
-    setup();
-    using _threadAtom = vi
-      .spyOn(environmentThreadDetails, "threadAtom")
-      .mockReturnValue(Atom.make({ projection: { subagents: [] } }) as never);
-    const subagent = (id: string) =>
-      ({
-        id,
-        kind: "event",
-        createdAt: CREATED_AT,
-        projectedItem: v2Item("subagent", {
+  it.each([false, true])(
+    "keeps the work disclosure per thread when a fork shares its agents (request cards = %s)",
+    async (requestCards) => {
+      setup();
+      using _threadAtom = vi
+        .spyOn(environmentThreadDetails, "threadAtom")
+        .mockReturnValue(Atom.make({ projection: { subagents: [] } }) as never);
+      const subagent = (id: string) =>
+        ({
           id,
-          status: "running",
-          subagentId: id,
-          origin: "app_owned",
-          driver: "codex",
-          providerInstanceId: "codex",
-          childThreadId: `${id}-thread`,
-          prompt: `Inspect ${id}`,
-          result: null,
-        }),
-      }) as Entry;
-    const props = baseProps();
-    const parent = props.routeThreadKey;
-    const fork = `${parent}-fork`;
-    const timeline = (routeThreadKey: string) => (
-      <MessagesTimeline
-        {...props}
-        routeThreadKey={routeThreadKey}
-        isWorking
-        runningRunId={RunId.make("run-1")}
-        timelineEntries={[
-          subagent("child-a"),
-          subagent("child-b"),
-          subagent("child-c"),
-          subagent("child-d"),
-        ]}
-      />
-    );
-    await using screen = await renderElement(timeline(parent));
-    const work = screen.getByRole("button", { name: /Working/ });
-    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
-    await screen.getByRole("button", { name: "Show 1 more" }).click();
-    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(4));
-    await screen.getByRole("button", { name: "Show less" }).click();
-    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
-    await work.click();
-    await expect.element(work).toHaveAttribute("aria-expanded", "false");
-    await vi.waitFor(() => {
-      expect(screen.text()).toContain("4 active agents");
-      expect(screen.buttons("Open Subagent")).toHaveLength(0);
-    });
+          kind: "event",
+          createdAt: CREATED_AT,
+          projectedItem: v2Item("subagent", {
+            id,
+            status: "running",
+            subagentId: id,
+            origin: "app_owned",
+            driver: "codex",
+            providerInstanceId: "codex",
+            childThreadId: `${id}-thread`,
+            prompt: `Inspect ${id}`,
+            result: null,
+          }),
+        }) as Entry;
+      const props = baseProps();
+      setTimelineTestSettings({ processMode: "grouped", requestCards });
+      const parent = props.routeThreadKey;
+      const fork = `${parent}-fork`;
+      const timeline = (routeThreadKey: string) => (
+        <MessagesTimeline
+          {...props}
+          routeThreadKey={routeThreadKey}
+          isWorking
+          runningRunId={RunId.make("run-1")}
+          timelineEntries={[
+            subagent("child-a"),
+            subagent("child-b"),
+            subagent("child-c"),
+            subagent("child-d"),
+          ]}
+        />
+      );
+      await using screen = await renderElement(timeline(parent));
+      const work = screen.getByRole("button", { name: /Working/ });
+      await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
+      await screen.getByRole("button", { name: "Show 1 more" }).click();
+      await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(4));
+      await screen.getByRole("button", { name: "Show less" }).click();
+      await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
+      await work.click();
+      await expect.element(work).toHaveAttribute("aria-expanded", "false");
+      await vi.waitFor(() => {
+        expect(screen.text()).toContain("4 active agents");
+        expect(screen.buttons("Open Subagent")).toHaveLength(0);
+      });
 
-    await screen.rerender(timeline(fork));
-    await expect.element(work).toHaveAttribute("aria-expanded", "true");
+      await screen.rerender(timeline(fork));
+      await expect.element(work).toHaveAttribute("aria-expanded", "true");
 
-    await screen.rerender(timeline(parent));
-    await expect.element(work).toHaveAttribute("aria-expanded", "false");
-  });
+      await screen.rerender(timeline(parent));
+      await expect.element(work).toHaveAttribute("aria-expanded", "false");
+    },
+  );
 
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {
     setup();
@@ -787,10 +1202,7 @@ describe("MessagesTimeline work rows", () => {
     environmentQuery.error = null;
     environmentQuery.data = { item: fetched.item };
     await using screen = await renderTimeline(
-      deriveTimelineEntriesFromVisibleTurnItems({
-        visibleTurnItems: [v2Item("dynamic_tool", { ...fields, outputOmitted: true })],
-        optimisticMessages: [],
-      }),
+      entriesFromVisibleTurnItems([v2Item("dynamic_tool", { ...fields, outputOmitted: true })]),
       { workspaceRoot: "/repo" },
     );
     screen.container.style.width = "390px";
@@ -836,7 +1248,8 @@ describe("MessagesTimeline work rows", () => {
     await click(output);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     await click(toggle);
-    expect(screen.container.contains(output)).toBe(false);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await vi.waitFor(() => expect(screen.container.contains(output)).toBe(false));
   });
 
   it("shows the absolute path once in an expanded missing-file error", async () => {
@@ -858,10 +1271,7 @@ describe("MessagesTimeline work rows", () => {
     environmentQuery.error = null;
     environmentQuery.data = { item: fetched.item };
     await using screen = await renderTimeline(
-      deriveTimelineEntriesFromVisibleTurnItems({
-        visibleTurnItems: [v2Item("dynamic_tool", { ...fields, outputOmitted: true })],
-        optimisticMessages: [],
-      }),
+      entriesFromVisibleTurnItems([v2Item("dynamic_tool", { ...fields, outputOmitted: true })]),
       { workspaceRoot: "/repo", markdownCwd: "/worktrees/feature" },
     );
     const toggle = screen.button(/^Read .*missing\.txt/);
@@ -901,19 +1311,16 @@ describe("MessagesTimeline work rows", () => {
     async ({ path, content, output }) => {
       setup();
       await using screen = await renderTimeline(
-        deriveTimelineEntriesFromVisibleTurnItems({
-          visibleTurnItems: [
-            v2Item("dynamic_tool", {
-              id: "read-config",
-              runId: null,
-              toolName: "Read",
-              input: { path },
-              output,
-              updatedAt: DateTime.makeUnsafe(CREATED_AT),
-            }),
-          ],
-          optimisticMessages: [],
-        }),
+        entriesFromVisibleTurnItems([
+          v2Item("dynamic_tool", {
+            id: "read-config",
+            runId: null,
+            toolName: "Read",
+            input: { path },
+            output,
+            updatedAt: DateTime.makeUnsafe(CREATED_AT),
+          }),
+        ]),
         { workspaceRoot: "/repo" },
       );
       const toggle = screen.button(/^Read /);
@@ -1135,8 +1542,8 @@ describe("MessagesTimeline messages", () => {
   });
 
   it("opens at the last user message and lets go of the end when the reply overflows", async () => {
-    using _settings = openThreadsAtLastUserMessage();
     const props = baseProps();
+    using _settings = openThreadsAtLastUserMessage();
     const onIsAtEndChange = vi.fn();
     await using screen = await renderElement(
       <MessagesTimeline
@@ -1372,11 +1779,7 @@ describe("MessagesTimeline messages", () => {
     }
 
     const disclosureHeight = () => {
-      const content =
-        mode === "grouped-delayed"
-          ? viewport.querySelector("[data-tool-group-scroll]")
-          : header().closest("[data-timeline-row-id]");
-      const rowId = content?.closest<HTMLElement>("[data-timeline-row-id]")?.dataset.timelineRowId;
+      const rowId = header().closest<HTMLElement>("[data-timeline-row-id]")?.dataset.timelineRowId;
       const state = props.listRef.current!.getState();
       const index = rowId === undefined ? undefined : state.indexByKey(rowId);
       return index === undefined ? 0 : state.sizeAtIndex(index);
@@ -1911,6 +2314,83 @@ describe("MessagesTimeline attachments", () => {
     await vi.waitFor(() => expect(one!.isConnected).toBe(false));
   });
 
+  it("can collapse an expanded label-only notice after the virtual row remounts", async () => {
+    const props = baseProps();
+    setTimelineTestSettings({ processMode: "expanded", requestCards: false });
+    const { visibleTurnItems, historyRunId } = makeStreamingTimelineFixture();
+    const item = projectedTurnItemFactory({ source: visibleTurnItems[0]!, runId: historyRunId });
+    const entries = entriesFromVisibleTurnItems([
+      item(1, {
+        type: "system_notice",
+        id: TurnItemId.make("long-notice"),
+        level: "info",
+        message: "Long notice ".repeat(100),
+      }),
+    ]);
+    const view = (visible: boolean) => (
+      <MessagesTimeline {...props} timelineEntries={visible ? entries : []} />
+    );
+    await using screen = await renderElement(view(true));
+    await click(screen.button(/Long notice/));
+    expect(screen.button(/Long notice/).getAttribute("aria-expanded")).toBe("true");
+    await screen.rerender(view(false));
+    expect(screen.buttons(/Long notice/)).toHaveLength(0);
+    await screen.rerender(view(true));
+    expect(screen.button(/Long notice/).getAttribute("aria-expanded")).toBe("true");
+    await click(screen.button(/Long notice/));
+    expect(screen.button(/Long notice/).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("shows image-only OpenCode execute output inline and in the code dialog, with working previews", async () => {
+    const data =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    stubbedAsset.url = `data:image/png;base64,${data}`;
+    const previousError = environmentQuery.error;
+    environmentQuery.error = null;
+    onTestFinished(() => {
+      stubbedAsset.url = "";
+      environmentQuery.error = previousError;
+    });
+    const props = baseProps();
+    const { visibleTurnItems, historyRunId } = makeStreamingTimelineFixture();
+    const item = projectedTurnItemFactory({ source: visibleTurnItems[0]!, runId: historyRunId });
+    const onImageExpand = vi.fn<TimelineProps["onImageExpand"]>();
+    const entries = entriesFromVisibleTurnItems([
+      item(1, {
+        id: TurnItemId.make("exec-image"),
+        type: "dynamic_tool",
+        toolName: "execute",
+        nativeItemRef: {
+          driver: ProviderDriverKind.make("opencode"),
+          nativeId: "exec-image",
+          strength: "strong",
+        },
+        input: { code: "await image(output)" },
+        output: { content: [{ type: "image", data, mimeType: "image/png" }] },
+      }),
+    ]);
+    await using screen = await renderElement(
+      <MessagesTimeline {...props} timelineEntries={entries} onImageExpand={onImageExpand} />,
+    );
+    await click(
+      screen.container.querySelector<HTMLElement>(
+        '[data-work-entry-id="exec-image"] [role="button"][aria-expanded]',
+      )!,
+    );
+    const preview = async (selector: string) => {
+      const output = document.querySelector<HTMLElement>(selector)!;
+      expect(output.textContent).not.toContain("(no output)");
+      const button = page
+        .elementLocator(output)
+        .getByRole("button", { name: "Preview Tool output image" });
+      await button.click();
+    };
+    await preview("[data-code-engine-output-section]");
+    await click(screen.button("View code"));
+    await preview("[data-code-engine-dialog-output]");
+    expect(onImageExpand).toHaveBeenCalledTimes(2);
+  });
+
   it("opens a viewed image as a gallery of the images beside it", async () => {
     stubbedAsset.url =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -2169,10 +2649,7 @@ describe("MessagesTimeline thread find", () => {
         inputIntent: "turn_start",
       }),
     );
-    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
-      visibleTurnItems: entries,
-      optimisticMessages: [],
-    });
+    const timelineEntries = entriesFromVisibleTurnItems(entries);
     const threadKey = "environment-local:thread-auto-gap-down";
     const rememberedRowId = timelineEntries[2]!.id;
     const gapRowId = timelineEntries[12]!.id;
@@ -2493,26 +2970,23 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
     },
   ];
   const entries = (completed = false) =>
-    deriveTimelineEntriesFromVisibleTurnItems({
-      visibleTurnItems: [
-        { ...source, item: { ...sourceItem, status: completed ? "completed" : sourceItem.status } },
-        ...approvals.map((approval, index) => ({
-          ...source,
-          position: source.position + index + 1,
-          sourceItemId: TurnItemId.make(`approval-${index}`),
-          item: {
-            ...sourceItem,
-            id: TurnItemId.make(`approval-${index}`),
-            type: "approval_request" as const,
-            status: completed ? ("completed" as const) : ("waiting" as const),
-            requestId: approval.requestId,
-            requestKind: approval.requestKind,
-            prompt: approval.detail,
-          },
-        })),
-      ],
-      optimisticMessages: [],
-    });
+    entriesFromVisibleTurnItems([
+      { ...source, item: { ...sourceItem, status: completed ? "completed" : sourceItem.status } },
+      ...approvals.map((approval, index) => ({
+        ...source,
+        position: source.position + index + 1,
+        sourceItemId: TurnItemId.make(`approval-${index}`),
+        item: {
+          ...sourceItem,
+          id: TurnItemId.make(`approval-${index}`),
+          type: "approval_request" as const,
+          status: completed ? ("completed" as const) : ("waiting" as const),
+          requestId: approval.requestId,
+          requestKind: approval.requestKind,
+          prompt: approval.detail,
+        },
+      })),
+    ]);
   const props = baseProps();
   const onRespondToApproval = vi.fn(async () => {});
   const ui = (overrides: Partial<TimelineProps> = {}) => (
@@ -2616,7 +3090,12 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
     .element(screen.getByRole("group", { name: "Command approval" }))
     .not.toBeInTheDocument();
   await vi.waitFor(() => expect(screen.text()).not.toContain("Waiting for approval"));
-  await screen.getByRole("button", { expanded: false }).click();
+  const settledGroup = screen.container.querySelector<HTMLButtonElement>(
+    '[data-bottom-collapse-header^="work-group:"]',
+  );
+  if (settledGroup?.getAttribute("aria-expanded") === "false") {
+    settledGroup.click();
+  }
   await expect
     .element(screen.getByRole("button", { name: approvals[0]!.detail!, exact: true }))
     .toBeVisible();
@@ -2653,37 +3132,34 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
     }) as never;
 
   const foldedRunId = RunId.make("failed-folded-run");
-  const foldedEntries = deriveTimelineEntriesFromVisibleTurnItems({
-    visibleTurnItems: [
-      makeItem(foldedRunId, "prompt-1", 0, {
-        type: "user_message",
-        messageId: MessageId.make("prompt-1"),
-        createdBy: "user",
-        creationSource: "web",
-        inputIntent: "turn_start",
-        text: "Check workspace",
-        attachments: [],
-      }),
-      makeItem(foldedRunId, "cmd-before-error", 1, {
-        type: "command_execution",
-        status: "running",
-        completedAt: null,
-        input: "pwd",
-        output: "",
-      }),
-      makeItem(foldedRunId, "failure-1", 2, {
-        type: "error",
-        status: "failed",
-        failure: {
-          class: "provider_error",
-          message: "The provider stopped this turn.",
-          code: null,
-          retryable: true,
-        },
-      }),
-    ],
-    optimisticMessages: [],
-  });
+  const foldedEntries = entriesFromVisibleTurnItems([
+    makeItem(foldedRunId, "prompt-1", 0, {
+      type: "user_message",
+      messageId: MessageId.make("prompt-1"),
+      createdBy: "user",
+      creationSource: "web",
+      inputIntent: "turn_start",
+      text: "Check workspace",
+      attachments: [],
+    }),
+    makeItem(foldedRunId, "cmd-before-error", 1, {
+      type: "command_execution",
+      status: "running",
+      completedAt: null,
+      input: "pwd",
+      output: "",
+    }),
+    makeItem(foldedRunId, "failure-1", 2, {
+      type: "error",
+      status: "failed",
+      failure: {
+        class: "provider_error",
+        message: "The provider stopped this turn.",
+        code: null,
+        retryable: true,
+      },
+    }),
+  ]);
 
   const props = baseProps();
   await using screen = await renderElement(
@@ -2700,9 +3176,6 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
     />,
   );
   await expect.element(screen.getByText("The provider stopped this turn.")).toBeVisible();
-  expect(screen.container.querySelector('[data-work-entry-id="cmd-before-error"]')).toBeNull();
-
-  await click(screen.button(/^Worked/));
   await vi.waitFor(() => {
     const row = screen.container.querySelector('[data-work-entry-id="cmd-before-error"]');
     expect(row).not.toBeNull();
@@ -2710,50 +3183,47 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
   });
 
   const trailingRunId = RunId.make("failed-trailing-run");
-  const trailingEntries = deriveTimelineEntriesFromVisibleTurnItems({
-    visibleTurnItems: [
-      makeItem(trailingRunId, "prompt-2", 0, {
-        type: "user_message",
-        messageId: MessageId.make("prompt-2"),
-        createdBy: "user",
-        creationSource: "web",
-        inputIntent: "turn_start",
-        text: "Inspect status",
-        attachments: [],
-      }),
-      makeItem(trailingRunId, "cmd-preceding", 1, {
-        type: "command_execution",
-        status: "completed",
-        input: "echo start",
-        output: "",
-        exitCode: 0,
-      }),
-      makeItem(trailingRunId, "reply-2", 2, {
-        type: "assistant_message",
-        messageId: MessageId.make("reply-2"),
-        text: "Checking status.",
-        streaming: false,
-      }),
-      makeItem(trailingRunId, "cmd-trailing-running", 3, {
-        type: "command_execution",
-        status: "running",
-        completedAt: null,
-        input: "git status",
-        output: "",
-      }),
-      makeItem(trailingRunId, "failure-2", 4, {
-        type: "error",
-        status: "failed",
-        failure: {
-          class: "provider_error",
-          message: "The provider stopped this turn.",
-          code: null,
-          retryable: true,
-        },
-      }),
-    ],
-    optimisticMessages: [],
-  });
+  const trailingEntries = entriesFromVisibleTurnItems([
+    makeItem(trailingRunId, "prompt-2", 0, {
+      type: "user_message",
+      messageId: MessageId.make("prompt-2"),
+      createdBy: "user",
+      creationSource: "web",
+      inputIntent: "turn_start",
+      text: "Inspect status",
+      attachments: [],
+    }),
+    makeItem(trailingRunId, "cmd-preceding", 1, {
+      type: "command_execution",
+      status: "completed",
+      input: "echo start",
+      output: "",
+      exitCode: 0,
+    }),
+    makeItem(trailingRunId, "reply-2", 2, {
+      type: "assistant_message",
+      messageId: MessageId.make("reply-2"),
+      text: "Checking status.",
+      streaming: false,
+    }),
+    makeItem(trailingRunId, "cmd-trailing-running", 3, {
+      type: "command_execution",
+      status: "running",
+      completedAt: null,
+      input: "git status",
+      output: "",
+    }),
+    makeItem(trailingRunId, "failure-2", 4, {
+      type: "error",
+      status: "failed",
+      failure: {
+        class: "provider_error",
+        message: "The provider stopped this turn.",
+        code: null,
+        retryable: true,
+      },
+    }),
+  ]);
 
   await screen.rerender(
     <MessagesTimeline
@@ -2853,5 +3323,1717 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
   });
   await vi.waitFor(() => {
     expect(rail.className).toContain("pointer-events-auto");
+  });
+});
+
+describe("timeline detail policy across live rendering", () => {
+  it("offers Read from here and hover usage for grouped commentary outside a hop", async () => {
+    const props = baseProps();
+    await cdp().send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+    });
+    onTestFinished(async () => {
+      window.getSelection()?.removeAllRanges();
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      timelineRequestCards: true,
+      timelineProcessMode: "grouped",
+      timelineCommentary: "grouped",
+      readAloud: { ...DEFAULT_CLIENT_SETTINGS.readAloud, provider: "system" },
+    });
+    const { visibleTurnItems, historyRunId } = makeStreamingTimelineFixture();
+    const item = projectedTurnItemFactory({ source: visibleTurnItems[0]!, runId: historyRunId });
+    const moment = (i: number) => DateTime.makeUnsafe(Date.parse(CREATED_AT) + i * 1000);
+    const entries = entriesFromVisibleTurnItems(
+      [1, 2, 3, 4].map((i) =>
+        item(i, {
+          id: TurnItemId.make(`grouped-${i}`),
+          startedAt: moment(i),
+          completedAt: moment(i),
+          updatedAt: moment(i),
+          ...(i % 2 === 1
+            ? { type: "command_execution" as const, input: "pwd" }
+            : {
+                type: "assistant_message" as const,
+                text: i === 2 ? "Check the second file" : "Done",
+                phase: i === 2 ? ("commentary" as const) : ("final_answer" as const),
+                streaming: false,
+              }),
+        }),
+      ),
+    );
+    const requests = [1, 2, 3, 4].map((i) =>
+      makeUsageSessionRequest({
+        timestampMs: DateTime.toEpochMillis(moment(i)),
+        totals: { outputTokens: 100 * i },
+      }),
+    );
+    await using screen = await renderElement(
+      <MessagesTimeline {...props} timelineEntries={entries} sessionRequests={requests} />,
+    );
+    await click(screen.container.querySelector<HTMLButtonElement>(".request-turn-fold-bar")!);
+    const commentary = screen.getByText("Check the second file");
+    const usage = screen.container.querySelector<HTMLElement>(
+      "[data-request-turn-group-id] [data-flat-turn-usage]",
+    )!;
+    expect(usage.textContent).toContain("200");
+    await userEvent.hover(commentary);
+    const meta = usage.parentElement!;
+    await Promise.allSettled(meta.getAnimations().map((animation) => animation.finished));
+    expect(getComputedStyle(meta).opacity).toBe("1");
+    await userEvent.dblClick(commentary, { position: { x: 12, y: 8 } });
+    await expect.element(page.getByRole("button", { name: "Read from here" })).toBeVisible();
+  });
+
+  it("preserves manual flat commentary expansion across live updates, folds commentary-only blocks without duplicating prose, and keeps resting disclosures ClearType-safe", async () => {
+    const props = baseProps();
+    const activeRunId = RunId.make("commentary-block-run");
+    const initialEntries: Entry[] = [
+      message("Start work", {}, "cb-user"),
+      work("cb-think-1", {
+        runId: activeRunId,
+        label: "Thought",
+        detail: "Checking files first.\n\nSecond reasoning paragraph",
+        tone: "thinking",
+        itemType: "reasoning",
+        toolLifecycleStatus: "completed",
+      }),
+      work("cb-exit-1", {
+        runId: activeRunId,
+        label: "rg legacy_flag src",
+        tone: "tool",
+        itemType: "command_execution",
+        command: "rg legacy_flag src",
+        toolLifecycleStatus: "completed",
+        structuredPayload: {
+          id: TurnItemId.make("cb-exit-1"),
+          type: "command_execution",
+          status: "completed",
+          input: "rg legacy_flag src",
+          exitCode: 1,
+        } as never,
+        projectedItem: v2Item("command_execution", {
+          id: "cb-exit-1",
+          runId: activeRunId,
+          status: "completed",
+          input: "rg legacy_flag src",
+          exitCode: 1,
+        }),
+      }),
+      message("First commentary", { role: "assistant", runId: activeRunId }, "cb-commentary-1"),
+      work("cb-shell-2", {
+        runId: activeRunId,
+        label: "Build package",
+        tone: "tool",
+        itemType: "command_execution",
+        command: "pnpm build",
+        toolLifecycleStatus: "inProgress",
+      }),
+    ];
+
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      timelineProcessMode: "grouped",
+      timelineRequestCards: false,
+    });
+
+    const latestRun = {
+      runId: activeRunId,
+      status: "running" as const,
+      startedAt: "2026-04-01T10:00:00.000Z",
+      completedAt: null,
+    };
+
+    await using screen = await render(
+      <MessagesTimeline
+        {...props}
+        timelineEntries={initialEntries}
+        isWorking
+        runningRunId={activeRunId}
+        latestRun={latestRun}
+      />,
+      { locale: "en" },
+    );
+
+    const block1Header = screen.container.querySelector<HTMLButtonElement>(
+      '[data-bottom-collapse-header="work-group:cb-think-1"]',
+    )!;
+    expect(block1Header.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.container.querySelector('[data-work-entry-id="cb-exit-1"]')).toBeNull();
+    expect(screen.container.querySelector('[data-work-entry-id="cb-shell-2"]')).not.toBeNull();
+
+    block1Header.click();
+    await vi.waitFor(() => {
+      expect(
+        screen.container
+          .querySelector('[data-work-entry-id="cb-exit-1"] [data-tool-exit-code="1"]')
+          ?.textContent?.trim(),
+      ).toBe("Exit 1");
+    });
+    screen.container
+      .querySelector<HTMLElement>('[data-work-entry-id="cb-think-1"] [role="button"]')
+      ?.click();
+    await expect.element(screen.getByText("Second reasoning paragraph")).toBeInTheDocument();
+
+    const nextEntries: Entry[] = [
+      ...initialEntries.slice(0, 4),
+      work("cb-think-2", {
+        runId: activeRunId,
+        label: "Thought",
+        detail: "Done",
+        tone: "thinking",
+        itemType: "reasoning",
+        toolLifecycleStatus: "completed",
+      }),
+      work("cb-shell-2", {
+        runId: activeRunId,
+        label: "Build package",
+        tone: "tool",
+        itemType: "command_execution",
+        command: "pnpm build",
+        toolLifecycleStatus: "completed",
+      }),
+      message("Second commentary", { role: "assistant", runId: activeRunId }, "cb-commentary-2"),
+    ];
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        timelineEntries={nextEntries}
+        isWorking
+        runningRunId={activeRunId}
+        latestRun={latestRun}
+      />,
+    );
+    expect(
+      screen.container
+        .querySelector('[data-bottom-collapse-header="work-group:cb-think-1"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      screen.container
+        .querySelector('[data-bottom-collapse-header="work-group:cb-think-2"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+
+    // Pure commentary grouping uses a neutral header and reveals once on in-page Find.
+    const prose = "Double-checking the final synthesis before answering.";
+    const pureEntries: Entry[] = [
+      message("Prompt", {}, "fcog-user"),
+      message("Analyzing invariants.", { role: "assistant", runId: activeRunId }, "fcog-comm-1"),
+      message(prose, { role: "assistant", runId: activeRunId }, "fcog-comm-2"),
+      message("Terminal answer.", { role: "assistant", runId: activeRunId }, "fcog-final"),
+    ];
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      timelineProcessMode: "grouped",
+      timelineCommentary: "grouped",
+      timelineRequestCards: false,
+    });
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        timelineEntries={pureEntries}
+        findOpen
+        findExpanded
+        findQuery="final synthesis"
+        activeFindMatch={{ entryId: "entry-fcog-comm-2", runId: activeRunId, occurrence: 0 }}
+        latestRun={{ ...latestRun, status: "completed", completedAt: "2026-04-01T10:00:05.000Z" }}
+      />,
+    );
+    await vi.waitFor(() => {
+      expect((screen.container.textContent ?? "").split(prose).length - 1).toBe(1);
+    });
+    expect(collectThreadFindRanges(screen.container, "final synthesis")).toHaveLength(1);
+  });
+
+  it("resets manually expanded capsule disclosures and V2SubagentGroup on live in-place policy changes with zero duplicate DOM IDs", async () => {
+    const pastRun = RunId.make("live-switch-past");
+    const subRun = RunId.make("live-switch-sub");
+    const iso = (sec: number) => `2026-04-01T10:00:${String(sec).padStart(2, "0")}.000Z`;
+    const now = DateTime.makeUnsafe(iso(10));
+    const props = baseProps();
+    const makeSubagentEvent = (id: string, subagentId: string): Entry =>
+      ({
+        id,
+        kind: "event",
+        createdAt: iso(10),
+        projectedItem: v2Item("subagent", {
+          id,
+          runId: subRun,
+          providerTurnId: "provider-turn-subagents",
+          subagentId: NodeId.make(subagentId),
+          origin: "app_owned",
+          driver: ProviderDriverKind.make("claudeAgent"),
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+          remoteChild: null,
+          childThreadId: ThreadId.make(`child-${subagentId}`),
+          title: `Subagent ${subagentId}`,
+          prompt: "Audit timeline disclosures",
+          result: "Done",
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+        }),
+      }) as Entry;
+
+    const entries: Entry[] = [
+      makeTimelineMessageEntry({
+        id: "past-user",
+        role: "user",
+        text: "Past prompt",
+        createdAt: iso(0),
+      }),
+      makeTimelineWorkEntry({
+        id: "past-thought",
+        createdAt: iso(1),
+        entry: {
+          runId: pastRun,
+          label: "Thought",
+          detail: "Checking previous workspace configuration.",
+          tone: "thinking",
+          itemType: "reasoning",
+          toolLifecycleStatus: "completed",
+        },
+      }),
+      makeTimelineWorkEntry({
+        id: "past-shell",
+        createdAt: iso(2),
+        entry: {
+          runId: pastRun,
+          label: "Run tests",
+          tone: "tool",
+          itemType: "command_execution",
+          command: "vp test run",
+          projectedItem: v2Item("command_execution", {
+            id: "past-shell",
+            runId: pastRun,
+            input: "vp test run",
+            output: "1 passed",
+            exitCode: 0,
+          }),
+          toolLifecycleStatus: "completed",
+        },
+      }),
+      makeTimelineMessageEntry({
+        id: "past-final",
+        text: "Past done.",
+        role: "assistant",
+        runId: pastRun,
+        createdAt: iso(4),
+      }),
+      makeTimelineMessageEntry({
+        id: "sub-user",
+        role: "user",
+        text: "Check subagents",
+        createdAt: iso(9),
+      }),
+      makeSubagentEvent("evt-sub-1", "sub-1"),
+      makeSubagentEvent("evt-sub-2", "sub-2"),
+    ];
+
+    const assertUniqueDomIds = (root: HTMLElement) => {
+      const counts = new Map<string, number>();
+      for (const el of root.querySelectorAll<HTMLElement>("[id]")) {
+        if (el.id) counts.set(el.id, (counts.get(el.id) ?? 0) + 1);
+      }
+      expect([...counts.entries()].filter(([, count]) => count > 1)).toEqual([]);
+    };
+
+    onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      timelineProcessMode: "grouped",
+      timelineRequestCards: true,
+      toolCallVisibility: "showAll",
+    });
+
+    await using screen = await render(
+      <MessagesTimeline
+        {...props}
+        isWorking
+        runningRunId={subRun}
+        latestRun={{
+          runId: subRun,
+          status: "running",
+          startedAt: iso(9),
+          completedAt: null,
+          turnEnded: false,
+        }}
+        sessionRequests={[
+          {
+            timestampMs: Date.parse(iso(2)),
+            model: "claude-opus-4-6",
+            totals: {
+              uncachedInputTokens: 1_200,
+              cachedInputTokens: 4_000,
+              cacheCreationTokens: 0,
+              outputTokens: 320,
+              reasoningTokens: 110,
+            },
+            cacheReadReported: true,
+            costUsd: 0.024,
+            partialCost: false,
+          },
+        ]}
+        timelineEntries={entries}
+      />,
+      { locale: "en" },
+    );
+
+    const pastFold = screen.container.querySelector<HTMLButtonElement>(".request-turn-fold-bar")!;
+    await userEvent.click(pastFold);
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(".request-hop-summary-bar")!,
+    );
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(
+        '[data-bottom-collapse-header^="hop-thought:"]',
+      )!,
+    );
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(
+        '.request-hop-foot-row[data-expandable="true"]',
+      )!,
+    );
+
+    assertUniqueDomIds(screen.container);
+
+    await act(async () => {
+      await persistClientSettingsPatch(
+        {
+          ...selectTimelineProcessModePatch("expanded"),
+        },
+        async () => {},
+      );
+    });
+
+    expect(screen.container.querySelector<HTMLButtonElement>(".request-turn-fold-bar")).toBeNull();
+    expect(
+      screen.container
+        .querySelector<HTMLButtonElement>(".request-hop-summary-bar")
+        ?.getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      screen.container
+        .querySelector<HTMLButtonElement>('[data-bottom-collapse-header^="hop-thought:"]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(
+      screen.container
+        .querySelector<HTMLButtonElement>('[data-work-entry-id="past-shell"] button[aria-expanded]')
+        ?.getAttribute("aria-expanded"),
+    ).toBe("false");
+    assertUniqueDomIds(screen.container);
+  });
+  it("animates flat outer activity blocks and inner tool/reasoning details out via [data-closing], supports mid-close reopen rebound on the same DOM node, preserves ClearType styles, and collapses synchronously under prefers-reduced-motion: reduce", async () => {
+    const props = baseProps();
+    const runId = RunId.make("flat-exit-motion-run");
+    const entries: Entry[] = [
+      message("Verify two-way flat disclosure transitions", {}, "fem-user"),
+      work("fem-think", {
+        runId,
+        label: "Thought",
+        detail: "First reasoning line\n\nExpanded reasoning body paragraph for exit motion check.",
+        tone: "thinking",
+        itemType: "reasoning",
+        toolLifecycleStatus: "completed",
+      }),
+      work("fem-shell", {
+        runId,
+        label: "vp test flatDisclosure",
+        tone: "tool",
+        itemType: "command_execution",
+        command: "vp test flatDisclosure",
+        detail: "PASS flatDisclosureCss.test.ts (3 tests)",
+        toolLifecycleStatus: "completed",
+        projectedItem: v2Item("command_execution", {
+          id: "fem-shell",
+          runId,
+          status: "completed",
+          input: "vp test flatDisclosure",
+          output: "PASS flatDisclosureCss.test.ts (3 tests)",
+          exitCode: 0,
+        }),
+      }),
+      message("Motion check complete.", { role: "assistant", runId }, "fem-answer"),
+    ];
+
+    setTimelineTestSettings({ preset: "compact", overrides: {}, requestCards: false });
+
+    await cdp().send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+    });
+    try {
+      await using screen = await render(
+        <MessagesTimeline
+          {...props}
+          timelineEntries={entries}
+          latestRun={{
+            runId,
+            status: "completed",
+            startedAt: "2026-04-01T10:00:00.000Z",
+            completedAt: "2026-04-01T10:00:05.000Z",
+          }}
+        />,
+        { locale: "en" },
+      );
+
+      const assertClearTypeSafe = (node: HTMLElement) => {
+        const computed = window.getComputedStyle(node);
+        expect(computed.willChange).toBe("auto");
+        expect(computed.translate).toBe("none");
+        expect(computed.transform).toBe("none");
+        expect(computed.filter).toBe("none");
+        expect(computed.backdropFilter).toBe("none");
+      };
+
+      // 1. Expand outer flat activity block and wait for entry transition to settle.
+      const blockHeader = screen.container.querySelector<HTMLButtonElement>(
+        '[data-bottom-collapse-header="work-group:fem-think"]',
+      );
+      expect(blockHeader).not.toBeNull();
+      await click(blockHeader!);
+      const outerBlock = await vi.waitFor(() => {
+        const node = screen.container.querySelector<HTMLElement>(
+          "[data-commentary-activity-block]",
+        );
+        expect(node).not.toBeNull();
+        const grid = node!.closest<HTMLElement>(".timeline-disclosure-grid");
+        const inner = node!.closest<HTMLElement>(".timeline-disclosure-inner");
+        expect(grid?.dataset.open).toBe("true");
+        expect(node!.getBoundingClientRect().height).toBeGreaterThan(24);
+        expect(window.getComputedStyle(inner!).opacity).toBe("1");
+        return node!;
+      });
+      const outerDisclosure = outerBlock.closest<HTMLElement>(".timeline-disclosure-grid")!;
+      const outerInner = outerBlock.closest<HTMLElement>(".timeline-disclosure-inner")!;
+      const outerOpenHeight = outerDisclosure.getBoundingClientRect().height;
+      assertClearTypeSafe(outerDisclosure);
+      assertClearTypeSafe(outerInner);
+      assertClearTypeSafe(outerBlock);
+
+      // 2. Inner reasoning detail (SimpleWorkEntryRow -> WorkLogDetails): collapse -> [data-closing] -> mid-close reopen on same node -> full collapse unmount.
+      const thoughtRow = screen.container.querySelector<HTMLElement>(
+        '[data-work-entry-id="fem-think"]',
+      )!;
+      const thoughtToggle = thoughtRow.querySelector<HTMLElement>('[role="button"]')!;
+      await click(thoughtToggle);
+      const thoughtDisclosure = await vi.waitFor(() => {
+        const node = thoughtRow.querySelector<HTMLElement>(".timeline-disclosure-grid");
+        expect(node).not.toBeNull();
+        expect(node!.dataset.open).toBe("true");
+        expect(node!.getBoundingClientRect().height).toBeGreaterThan(16);
+        const inner = node!.querySelector<HTMLElement>(".timeline-disclosure-inner")!;
+        expect(window.getComputedStyle(inner).opacity).toBe("1");
+        return node!;
+      });
+      const thoughtInner = thoughtDisclosure.querySelector<HTMLElement>(
+        ".timeline-disclosure-inner",
+      )!;
+      assertClearTypeSafe(thoughtDisclosure);
+      assertClearTypeSafe(thoughtInner);
+
+      await click(thoughtToggle);
+      expect(thoughtToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(thoughtDisclosure.isConnected).toBe(true);
+      expect(thoughtDisclosure.hasAttribute("data-closing")).toBe(true);
+      expect(thoughtInner.inert).toBe(true);
+      expect(window.getComputedStyle(thoughtInner).pointerEvents).toBe("none");
+      assertClearTypeSafe(thoughtDisclosure);
+
+      // Interrupt mid-collapse: same DOM node stays mounted, drops [data-closing], and rebounds smoothly.
+      await click(thoughtToggle);
+      expect(thoughtToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(thoughtDisclosure.isConnected).toBe(true);
+      expect(thoughtDisclosure.hasAttribute("data-closing")).toBe(false);
+      expect(thoughtInner.inert).toBe(false);
+      await vi.waitFor(() => {
+        expect(window.getComputedStyle(thoughtInner).opacity).toBe("1");
+        expect(thoughtDisclosure.getBoundingClientRect().height).toBeGreaterThan(16);
+      });
+      assertClearTypeSafe(thoughtDisclosure);
+
+      // Full collapse unmounts after exit transition finishes.
+      await click(thoughtToggle);
+      expect(thoughtDisclosure.hasAttribute("data-closing")).toBe(true);
+      await vi.waitFor(() => {
+        expect(thoughtDisclosure.isConnected).toBe(false);
+      });
+
+      // 3. Inner tool card detail (TimelineToolCard regular density -> WorkLogDetails): collapse -> [data-closing] -> mid-close reopen -> full collapse unmount.
+      const toolRow = screen.container.querySelector<HTMLElement>(
+        '[data-work-entry-id="fem-shell"]',
+      )!;
+      const toolToggle = toolRow.querySelector<HTMLElement>('[role="button"]')!;
+      await click(toolToggle);
+      const toolDisclosure = await vi.waitFor(() => {
+        const node = toolRow.querySelector<HTMLElement>(".timeline-disclosure-grid");
+        expect(node).not.toBeNull();
+        expect(node!.dataset.open).toBe("true");
+        expect(node!.getBoundingClientRect().height).toBeGreaterThan(16);
+        const inner = node!.querySelector<HTMLElement>(".timeline-disclosure-inner")!;
+        expect(window.getComputedStyle(inner).opacity).toBe("1");
+        return node!;
+      });
+      const toolInner = toolDisclosure.querySelector<HTMLElement>(".timeline-disclosure-inner")!;
+      assertClearTypeSafe(toolDisclosure);
+      assertClearTypeSafe(toolInner);
+
+      await click(toolToggle);
+      expect(toolToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toolDisclosure.isConnected).toBe(true);
+      expect(toolDisclosure.hasAttribute("data-closing")).toBe(true);
+      expect(toolInner.inert).toBe(true);
+      assertClearTypeSafe(toolDisclosure);
+
+      await click(toolToggle);
+      expect(toolToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(toolDisclosure.isConnected).toBe(true);
+      expect(toolDisclosure.hasAttribute("data-closing")).toBe(false);
+      expect(toolInner.inert).toBe(false);
+      await vi.waitFor(() => {
+        expect(window.getComputedStyle(toolInner).opacity).toBe("1");
+      });
+
+      await click(toolToggle);
+      expect(toolDisclosure.hasAttribute("data-closing")).toBe(true);
+      await vi.waitFor(() => {
+        expect(toolDisclosure.isConnected).toBe(false);
+      });
+
+      // 4. Outer flat activity block (single-row work-toggle -> TimelineDisclosurePanel): collapse -> [data-closing] -> mid-close reopen on same node -> full collapse unmount.
+      await click(blockHeader!);
+      expect(blockHeader?.getAttribute("aria-expanded")).toBe("false");
+      expect(outerDisclosure.isConnected).toBe(true);
+      expect(outerDisclosure.hasAttribute("data-closing")).toBe(true);
+      expect(outerInner.inert).toBe(true);
+      expect(window.getComputedStyle(outerBlock).pointerEvents).toBe("none");
+      assertClearTypeSafe(outerDisclosure);
+
+      // Interrupt mid-collapse on outer block: exact same DOM element rebounds without remounting.
+      await click(blockHeader!);
+      expect(blockHeader?.getAttribute("aria-expanded")).toBe("true");
+      expect(outerDisclosure.isConnected).toBe(true);
+      expect(outerDisclosure.hasAttribute("data-closing")).toBe(false);
+      expect(outerInner.inert).toBe(false);
+      await vi.waitFor(() => {
+        expect(window.getComputedStyle(outerInner).opacity).toBe("1");
+        expect(outerDisclosure.getBoundingClientRect().height).toBeGreaterThanOrEqual(
+          outerOpenHeight - 1,
+        );
+      });
+      assertClearTypeSafe(outerDisclosure);
+
+      // Full outer collapse transitions to 0fr and unmounts the inner disclosure subtree while keeping the single LegendList row intact.
+      const singleOuterVirtualRow = blockHeader!.closest<HTMLElement>("[data-timeline-row-id]");
+      expect(singleOuterVirtualRow).not.toBeNull();
+      await click(blockHeader!);
+      expect(outerDisclosure.hasAttribute("data-closing")).toBe(true);
+      await vi.waitFor(() => {
+        expect(outerDisclosure.isConnected).toBe(false);
+        expect(screen.container.querySelector("[data-commentary-activity-block]")).toBeNull();
+      });
+      expect(singleOuterVirtualRow!.isConnected).toBe(true);
+
+      // 5. Under prefers-reduced-motion: reduce, both inner and outer disclosures unmount with zero delay.
+      await cdp().send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+      });
+      await click(blockHeader!);
+      const reducedOuter = await vi.waitFor(() => {
+        const node = screen.container.querySelector<HTMLElement>(
+          "[data-commentary-activity-block]",
+        );
+        expect(node).not.toBeNull();
+        return node!;
+      });
+      const reducedToolToggle = screen.container.querySelector<HTMLElement>(
+        '[data-work-entry-id="fem-shell"] [role="button"]',
+      )!;
+      await click(reducedToolToggle);
+      const reducedToolDisclosure = screen.container.querySelector<HTMLElement>(
+        '[data-work-entry-id="fem-shell"] .timeline-disclosure-grid',
+      );
+      expect(reducedToolDisclosure).not.toBeNull();
+
+      await click(reducedToolToggle);
+      expect(reducedToolDisclosure!.isConnected).toBe(false);
+
+      await click(blockHeader!);
+      expect(reducedOuter.isConnected).toBe(false);
+      expect(screen.container.querySelector("[data-commentary-activity-block]")).toBeNull();
+    } finally {
+      await cdp().send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: "" }],
+      });
+    }
+  });
+
+  it("folds commentary-only flat blocks under a neutral header without leaking or duplicating prose, animates collapse cleanly, and reveals folded commentary on in-page find", async () => {
+    const props = baseProps();
+    const runId = RunId.make("flat-commentary-only-grouped-run");
+    const firstProse = "Analyzing boundary invariants with zero visible tools.";
+    const secondProse = "Double-checking the final synthesis before answering.";
+    const entries: Entry[] = [
+      message("Test pure commentary grouping", {}, "fcog-user"),
+      message(firstProse, { role: "assistant", runId }, "fcog-comm-1"),
+      message(secondProse, { role: "assistant", runId }, "fcog-comm-2"),
+      message("Terminal answer stays on canvas.", { role: "assistant", runId }, "fcog-final"),
+    ];
+
+    setTimelineTestSettings({
+      processMode: "grouped",
+      commentary: "grouped",
+      requestCards: false,
+    });
+
+    const countOccurrences = (haystack: string, needle: string) =>
+      haystack.split(needle).length - 1;
+
+    await cdp().send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+    });
+    try {
+      await using screen = await render(
+        <MessagesTimeline
+          {...props}
+          timelineEntries={entries}
+          latestRun={{
+            runId,
+            status: "completed",
+            startedAt: "2026-04-01T10:00:00.000Z",
+            completedAt: "2026-04-01T10:00:04.000Z",
+          }}
+        />,
+        { locale: "en" },
+      );
+
+      // 1. Collapsed state: neutral "Commentary" header + message-circle icon (not brain), zero leaked prose.
+      const header = screen.container.querySelector<HTMLButtonElement>(
+        '[data-bottom-collapse-header="work-group:entry-fcog-comm-1"]',
+      );
+      expect(header).not.toBeNull();
+      expect(header?.getAttribute("aria-expanded")).toBe("false");
+      expect(header?.textContent).toContain("Commentary");
+      expect(header?.textContent).not.toContain(firstProse);
+      expect(header?.querySelector(".lucide-message-circle")).not.toBeNull();
+      expect(header?.querySelector(".lucide-brain")).toBeNull();
+      expect(screen.container.textContent).not.toContain(firstProse);
+      expect(screen.container.textContent).not.toContain(secondProse);
+      expect(screen.getByText("Terminal answer stays on canvas.")).toBeInTheDocument();
+
+      // 2. Expanded state: each commentary sentence renders strictly once in the entire DOM.
+      await click(header!);
+      expect(header?.getAttribute("aria-expanded")).toBe("true");
+      const block = await vi.waitFor(() => {
+        const node = screen.container.querySelector<HTMLElement>(
+          "[data-commentary-activity-block]",
+        );
+        expect(node).not.toBeNull();
+        const inner = node!.closest<HTMLElement>(".timeline-disclosure-inner");
+        expect(window.getComputedStyle(inner!).opacity).toBe("1");
+        return node!;
+      });
+      const blockDisclosure = block.closest<HTMLElement>(".timeline-disclosure-grid")!;
+      expect(block.querySelectorAll('[data-commentary-inline="true"]')).toHaveLength(2);
+      const expandedText = screen.container.textContent ?? "";
+      expect(countOccurrences(expandedText, firstProse)).toBe(1);
+      expect(countOccurrences(expandedText, secondProse)).toBe(1);
+
+      // 3. Collapsing runs the two-way [data-closing] transition and hides the commentary prose again.
+      await click(header!);
+      expect(header?.getAttribute("aria-expanded")).toBe("false");
+      expect(blockDisclosure.hasAttribute("data-closing")).toBe(true);
+      await vi.waitFor(() => {
+        expect(blockDisclosure.isConnected).toBe(false);
+        expect(screen.container.querySelector("[data-commentary-activity-block]")).toBeNull();
+      });
+      expect(screen.container.textContent).not.toContain(firstProse);
+      expect(screen.container.textContent).not.toContain(secondProse);
+
+      // 4. In-page find targeting a folded commentary entry auto-expands the block and highlights it once
+      // (both when text-only promotes hidden tools into the block and on a pure tool-less commentary segment).
+      await screen.rerender(
+        <MessagesTimeline
+          {...props}
+          timelineEntries={entries}
+          findOpen
+          findExpanded
+          findQuery="final synthesis"
+          activeFindMatch={{ entryId: "entry-fcog-comm-2", runId, occurrence: 0 }}
+          latestRun={{
+            runId,
+            status: "completed",
+            startedAt: "2026-04-01T10:00:00.000Z",
+            completedAt: "2026-04-01T10:00:04.000Z",
+          }}
+        />,
+      );
+      await vi.waitFor(() => {
+        expect(countOccurrences(screen.container.textContent ?? "", firstProse)).toBe(1);
+        expect(countOccurrences(screen.container.textContent ?? "", secondProse)).toBe(1);
+      });
+      expect(collectThreadFindRanges(screen.container, "final synthesis")).toHaveLength(1);
+
+      // Pure commentary segment with zero tool items under compact + commentary.grouped=true.
+      const pureEntries: Entry[] = [
+        message("Test tool-less commentary segment", {}, "fcog-pure-user"),
+        message(firstProse, { role: "assistant", runId }, "fcog-pure-comm-1"),
+        message(secondProse, { role: "assistant", runId }, "fcog-pure-comm-2"),
+        message("Pure terminal answer.", { role: "assistant", runId }, "fcog-pure-final"),
+      ];
+      setTimelineTestSettings({
+        preset: "compact",
+        overrides: { commentary: { grouped: true } },
+        requestCards: false,
+      });
+      await screen.rerender(
+        <MessagesTimeline
+          {...props}
+          timelineEntries={pureEntries}
+          latestRun={{
+            runId,
+            status: "completed",
+            startedAt: "2026-04-01T10:00:00.000Z",
+            completedAt: "2026-04-01T10:00:04.000Z",
+          }}
+        />,
+      );
+      const pureHeader = await vi.waitFor(() => {
+        const node = screen.container.querySelector<HTMLButtonElement>(
+          '[data-bottom-collapse-header="work-group:entry-fcog-pure-comm-1"]',
+        );
+        expect(node).not.toBeNull();
+        expect(node?.getAttribute("aria-expanded")).toBe("false");
+        return node!;
+      });
+      expect(pureHeader.textContent).toContain("Commentary");
+      expect(pureHeader.querySelector(".lucide-message-circle")).not.toBeNull();
+      expect(screen.container.textContent).not.toContain(firstProse);
+      expect(screen.container.textContent).not.toContain(secondProse);
+
+      await screen.rerender(
+        <MessagesTimeline
+          {...props}
+          timelineEntries={pureEntries}
+          findOpen
+          findExpanded
+          findQuery="final synthesis"
+          activeFindMatch={{ entryId: "entry-fcog-pure-comm-2", runId, occurrence: 0 }}
+          latestRun={{
+            runId,
+            status: "completed",
+            startedAt: "2026-04-01T10:00:00.000Z",
+            completedAt: "2026-04-01T10:00:04.000Z",
+          }}
+        />,
+      );
+      await vi.waitFor(() => {
+        const expandedPureHeader = screen.container.querySelector<HTMLButtonElement>(
+          '[data-bottom-collapse-header="work-group:entry-fcog-pure-comm-1"]',
+        );
+        expect(expandedPureHeader?.getAttribute("aria-expanded")).toBe("true");
+        expect(countOccurrences(screen.container.textContent ?? "", secondProse)).toBe(1);
+      });
+      expect(collectThreadFindRanges(screen.container, "final synthesis")).toHaveLength(1);
+    } finally {
+      await cdp().send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: "" }],
+      });
+    }
+  });
+
+  it("converges monotonically with 0.00px overshoot and 0.00px rebound across regular and pinned-at-bottom flat collapses, blocks focus via inert, unmounts capsule/compact subtrees on exit, and auto-reveals nested tool cards inside expanded flat blocks", async () => {
+    const runId = RunId.make("phase1-monotonicity-run");
+    const makeActivityEntries = (prefix: string, leadCount = 1): Entry[] => {
+      const filler: Entry[] = [];
+      for (let index = 0; index < leadCount; index += 1) {
+        filler.push(
+          message(
+            `Lead turn ${index + 1}: verifying virtualized layout stability and scroll clamping across tall historical context lines.\nSecond line of lead message ${index + 1}.\nThird line of lead message ${index + 1}.`,
+            { role: index % 2 === 0 ? "user" : "assistant" },
+            `${prefix}-lead-${index}`,
+          ),
+        );
+      }
+      return [
+        ...filler,
+        work(`${prefix}-think`, {
+          runId,
+          label: "Thought",
+          detail:
+            "Auditing single-virtual-row collapse geometry.\n\nChecking outer pb-1 invariant and inner pt-0.5 pb-0 symmetry.",
+          tone: "thinking",
+          itemType: "reasoning",
+          toolLifecycleStatus: "completed",
+        }),
+        message(
+          "Folded intermediate commentary verifying single-row inner stack height.",
+          { role: "assistant", runId },
+          `${prefix}-commentary`,
+        ),
+        work(`${prefix}-shell-1`, {
+          runId,
+          label: "vp test monotonicity",
+          tone: "tool",
+          itemType: "command_execution",
+          command: "vp test monotonicity",
+          detail: "UNIQUE_NESTED_FIND_TOKEN_PHASE1",
+          toolLifecycleStatus: "completed",
+          projectedItem: v2Item("command_execution", {
+            id: `${prefix}-shell-1`,
+            runId,
+            status: "completed",
+            input: "vp test monotonicity",
+            output: "PASS UNIQUE_NESTED_FIND_TOKEN_PHASE1 (0.00px overshoot)",
+            exitCode: 0,
+          }),
+        }),
+        work(`${prefix}-shell-2`, {
+          runId,
+          label: "vp run typecheck",
+          tone: "tool",
+          itemType: "command_execution",
+          command: "vp run typecheck",
+          detail: "tsc --noEmit ok",
+          toolLifecycleStatus: "completed",
+          projectedItem: v2Item("command_execution", {
+            id: `${prefix}-shell-2`,
+            runId,
+            status: "completed",
+            input: "vp run typecheck",
+            output: "tsc --noEmit 0 errors",
+            exitCode: 0,
+          }),
+        }),
+        message(
+          "Final terminal reply anchored directly below the flat activity block.",
+          { role: "assistant", runId },
+          `${prefix}-reply`,
+        ),
+      ];
+    };
+
+    const assertRestingClearTypeSafe = (node: HTMLElement) => {
+      const style = window.getComputedStyle(node);
+      expect(style.willChange).toBe("auto");
+      expect(style.transform).toBe("none");
+      expect(style.translate).toBe("none");
+      expect(style.filter).toBe("none");
+      expect(style.backdropFilter).toBe("none");
+      expect(style.contain).toBe("none");
+      expect(style.opacity).toBe("1");
+    };
+
+    interface CollapseFrameSample {
+      readonly sample: number;
+      readonly replyTop: number;
+      readonly gapHeaderToReply: number;
+      readonly rowHeight: number;
+      readonly scrollTop: number;
+      readonly disclosureConnected: boolean;
+    }
+
+    const measureCollapseTrajectory = async (options: {
+      readonly header: HTMLButtonElement;
+      readonly outerRow: HTMLElement;
+      readonly disclosure: HTMLElement;
+      readonly replyRow: HTMLElement;
+      readonly scroller: HTMLElement;
+      readonly verifyInertFocusBlock?: boolean;
+    }) => {
+      const { header, outerRow, disclosure, replyRow, scroller, verifyInertFocusBlock } = options;
+      const samples: CollapseFrameSample[] = [];
+      const record = () => {
+        const headerRect = header.getBoundingClientRect();
+        const replyRect = replyRow.getBoundingClientRect();
+        const rowRect = outerRow.getBoundingClientRect();
+        samples.push({
+          sample: samples.length,
+          replyTop: Number(replyRect.top.toFixed(3)),
+          gapHeaderToReply: Number((replyRect.top - headerRect.top).toFixed(3)),
+          rowHeight: Number(rowRect.height.toFixed(3)),
+          scrollTop: Number(scroller.scrollTop.toFixed(3)),
+          disclosureConnected: disclosure.isConnected,
+        });
+      };
+
+      record();
+
+      const resizeObserver = new ResizeObserver(() => {
+        record();
+      });
+      resizeObserver.observe(outerRow);
+      resizeObserver.observe(disclosure);
+
+      const mutationObserver = new MutationObserver(() => {
+        record();
+      });
+      mutationObserver.observe(outerRow, {
+        attributes: true,
+        childList: true,
+        subtree: true,
+      });
+
+      const onScroll = () => {
+        record();
+      };
+      scroller.addEventListener("scroll", onScroll, { passive: true });
+
+      try {
+        if (verifyInertFocusBlock) {
+          const innerFocusable = disclosure.querySelector<HTMLElement>('[role="button"], button');
+          expect(innerFocusable).not.toBeNull();
+          await click(header);
+          const inner = disclosure.querySelector<HTMLElement>(".timeline-disclosure-inner")!;
+          expect(disclosure.dataset.open).toBe("false");
+          expect(disclosure.hasAttribute("data-closing")).toBe(true);
+          expect(inner.inert).toBe(true);
+          expect(window.getComputedStyle(inner).pointerEvents).toBe("none");
+          header.focus();
+          expect(document.activeElement).toBe(header);
+          innerFocusable!.focus();
+          expect(disclosure.contains(document.activeElement)).toBe(false);
+        } else {
+          await click(header);
+        }
+
+        await vi.waitFor(() => {
+          record();
+          expect(disclosure.isConnected).toBe(false);
+        });
+        record();
+      } finally {
+        resizeObserver.disconnect();
+        mutationObserver.disconnect();
+        scroller.removeEventListener("scroll", onScroll);
+      }
+
+      expect(samples.length).toBeGreaterThanOrEqual(4);
+      return samples;
+    };
+
+    await cdp().send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "no-preference" }],
+    });
+
+    try {
+      let regSamples: CollapseFrameSample[] = [];
+      let regSettled!: CollapseFrameSample;
+      let regMaxOvershoot = 0;
+      let regMaxRebound = 0;
+
+      {
+        const regularProps = baseProps();
+        setTimelineTestSettings({
+          preset: "compact",
+          overrides: { commentary: { grouped: true } },
+          requestCards: false,
+        });
+        const regularHost = document.createElement("div");
+        regularHost.style.cssText =
+          "height: 720px; width: 880px; display: flex; flex-direction: column;";
+        await using regularScreen = await render(
+          <MessagesTimeline
+            {...regularProps}
+            timelineEntries={makeActivityEntries("mono-reg", 1)}
+            latestRun={{
+              runId,
+              status: "completed",
+              startedAt: "2026-04-01T10:00:00.000Z",
+              completedAt: "2026-04-01T10:00:05.000Z",
+            }}
+          />,
+          { container: regularHost, locale: "en" },
+        );
+
+        const regHeader = await vi.waitFor(() => {
+          const btn = regularHost.querySelector<HTMLButtonElement>(
+            '[data-bottom-collapse-header="work-group:mono-reg-think"]',
+          );
+          expect(btn).not.toBeNull();
+          return btn!;
+        });
+        // Single virtual row invariant before expanding.
+        expect(regularHost.querySelectorAll('[data-timeline-row-kind="work-toggle"]')).toHaveLength(
+          1,
+        );
+        expect(regularHost.querySelector('[data-timeline-row-id$=":details"]')).toBeNull();
+
+        await click(regHeader);
+        const regDisclosure = await vi.waitFor(() => {
+          const grid = regHeader
+            .closest<HTMLElement>("[data-timeline-row-id]")
+            ?.querySelector<HTMLElement>(".timeline-disclosure-grid");
+          expect(grid).not.toBeNull();
+          expect(grid!.dataset.open).toBe("true");
+          expect(grid!.getBoundingClientRect().height).toBeGreaterThan(90);
+          const inner = grid!.querySelector<HTMLElement>(".timeline-disclosure-inner")!;
+          expect(window.getComputedStyle(inner).opacity).toBe("1");
+          return grid!;
+        });
+        await vi.waitFor(() => {
+          expect(regDisclosure.getAnimations({ subtree: false })).toHaveLength(0);
+        });
+
+        // Still strictly 1 virtual row while expanded, with resting ClearType safety.
+        expect(regularHost.querySelectorAll('[data-timeline-row-kind="work-toggle"]')).toHaveLength(
+          1,
+        );
+        expect(regularHost.querySelector('[data-timeline-row-id$=":details"]')).toBeNull();
+        const regInner = regDisclosure.querySelector<HTMLElement>(".timeline-disclosure-inner")!;
+        const regActivityBlock = regDisclosure.querySelector<HTMLElement>(
+          "[data-commentary-activity-block]",
+        )!;
+        assertRestingClearTypeSafe(regDisclosure);
+        assertRestingClearTypeSafe(regInner);
+        assertRestingClearTypeSafe(regActivityBlock);
+
+        // Verify in-page find auto-reveals a collapsed inner tool card inside this already-expanded flat block.
+        const innerShellCard = regularHost.querySelector<HTMLElement>(
+          '[data-work-entry-id="mono-reg-shell-1"]',
+        )!;
+        const innerShellToggle = innerShellCard.querySelector<HTMLElement>('[role="button"]')!;
+        expect(innerShellToggle.getAttribute("aria-expanded")).toBe("false");
+        expect(regularHost.textContent).not.toContain("UNIQUE_NESTED_FIND_TOKEN_PHASE1");
+
+        await regularScreen.rerender(
+          <MessagesTimeline
+            {...regularProps}
+            timelineEntries={makeActivityEntries("mono-reg", 1)}
+            findOpen
+            findExpanded
+            findQuery="UNIQUE_NESTED_FIND_TOKEN_PHASE1"
+            findNavigationId={1}
+            activeFindMatch={{ entryId: "mono-reg-shell-1", runId, occurrence: 0 }}
+            latestRun={{
+              runId,
+              status: "completed",
+              startedAt: "2026-04-01T10:00:00.000Z",
+              completedAt: "2026-04-01T10:00:05.000Z",
+            }}
+          />,
+        );
+        await vi.waitFor(() => {
+          expect(innerShellToggle.getAttribute("aria-expanded")).toBe("true");
+          expect(
+            innerShellCard.querySelector<HTMLElement>(".timeline-disclosure-grid")?.dataset.open,
+          ).toBe("true");
+          expect(regularHost.textContent).toContain("PASS UNIQUE_NESTED_FIND_TOKEN_PHASE1");
+        });
+
+        // Re-collapse inner tool card and clear find before measuring pure outer flat collapse trajectory.
+        await regularScreen.rerender(
+          <MessagesTimeline
+            {...regularProps}
+            timelineEntries={makeActivityEntries("mono-reg", 1)}
+            latestRun={{
+              runId,
+              status: "completed",
+              startedAt: "2026-04-01T10:00:00.000Z",
+              completedAt: "2026-04-01T10:00:05.000Z",
+            }}
+          />,
+        );
+        await click(innerShellToggle);
+        const regOuterRow = regHeader.closest<HTMLElement>("[data-timeline-row-id]")!;
+        const regReplyRow = regularHost
+          .querySelector<HTMLElement>('[data-message-id="mono-reg-reply"]')!
+          .closest<HTMLElement>("[data-timeline-row-id]")!;
+        const regScroller = regularProps.listRef.current!.getScrollableNode()!;
+        await vi.waitFor(() => {
+          expect(innerShellCard.querySelector(".timeline-disclosure-grid")).toBeNull();
+          expect(regDisclosure.getAnimations({ subtree: false })).toHaveLength(0);
+          const gap =
+            regReplyRow.getBoundingClientRect().top - regHeader.getBoundingClientRect().top;
+          expect(gap).toBeGreaterThan(100);
+          expect(gap).toBeCloseTo(regOuterRow.getBoundingClientRect().height, 0);
+        });
+
+        regSamples = await measureCollapseTrajectory({
+          header: regHeader,
+          outerRow: regOuterRow,
+          disclosure: regDisclosure,
+          replyRow: regReplyRow,
+          scroller: regScroller,
+          verifyInertFocusBlock: true,
+        });
+
+        regSettled = regSamples.at(-1)!;
+        expect(regSettled.disclosureConnected).toBe(false);
+        for (let i = 1; i < regSamples.length; i += 1) {
+          const prev = regSamples[i - 1]!;
+          const curr = regSamples[i]!;
+          const stepRebound = Math.max(
+            0,
+            curr.replyTop - prev.replyTop,
+            curr.gapHeaderToReply - prev.gapHeaderToReply,
+          );
+          const stepOvershoot = Math.max(
+            0,
+            regSettled.replyTop - curr.replyTop,
+            regSettled.gapHeaderToReply - curr.gapHeaderToReply,
+          );
+          regMaxRebound = Math.max(regMaxRebound, stepRebound);
+          regMaxOvershoot = Math.max(regMaxOvershoot, stepOvershoot);
+        }
+        expect(regMaxOvershoot).toBeLessThanOrEqual(0.01);
+        expect(regMaxRebound).toBeLessThanOrEqual(0.01);
+        expect(regSettled.gapHeaderToReply).toBeCloseTo(32, 1);
+      }
+
+      {
+        const bottomProps = baseProps();
+        setTimelineTestSettings({
+          preset: "compact",
+          overrides: { commentary: { grouped: true } },
+          requestCards: false,
+        });
+        const bottomHost = document.createElement("div");
+        bottomHost.style.cssText =
+          "height: 560px; width: 880px; display: flex; flex-direction: column;";
+        await using _bottomScreen = await render(
+          <MessagesTimeline
+            {...bottomProps}
+            timelineEntries={makeActivityEntries("mono-btm", 7)}
+            latestRun={{
+              runId,
+              status: "completed",
+              startedAt: "2026-04-01T10:00:00.000Z",
+              completedAt: "2026-04-01T10:00:05.000Z",
+            }}
+          />,
+          { container: bottomHost, locale: "en" },
+        );
+
+        const bottomScroller = await vi.waitFor(() => {
+          const node = bottomProps.listRef.current?.getScrollableNode();
+          expect(node).not.toBeNull();
+          return node!;
+        });
+        const btmHeader = await vi.waitFor(() => {
+          bottomScroller.scrollTop = bottomScroller.scrollHeight;
+          bottomScroller.dispatchEvent(new Event("scroll"));
+          const btn = bottomHost.querySelector<HTMLButtonElement>(
+            '[data-bottom-collapse-header="work-group:mono-btm-think"]',
+          );
+          expect(btn).not.toBeNull();
+          return btn!;
+        });
+        await click(btmHeader);
+        const btmDisclosure = await vi.waitFor(() => {
+          const grid = btmHeader
+            .closest<HTMLElement>("[data-timeline-row-id]")
+            ?.querySelector<HTMLElement>(".timeline-disclosure-grid");
+          expect(grid).not.toBeNull();
+          expect(grid!.dataset.open).toBe("true");
+          expect(grid!.getBoundingClientRect().height).toBeGreaterThan(90);
+          return grid!;
+        });
+        const btmOuterRow = btmHeader.closest<HTMLElement>("[data-timeline-row-id]")!;
+        const btmReplyRow = bottomHost
+          .querySelector<HTMLElement>('[data-message-id="mono-btm-reply"]')!
+          .closest<HTMLElement>("[data-timeline-row-id]")!;
+
+        await vi.waitFor(() => {
+          expect(btmDisclosure.getAnimations({ subtree: false })).toHaveLength(0);
+          const gap =
+            btmReplyRow.getBoundingClientRect().top - btmHeader.getBoundingClientRect().top;
+          expect(gap).toBeGreaterThan(100);
+          expect(gap).toBeCloseTo(btmOuterRow.getBoundingClientRect().height, 0);
+          bottomScroller.scrollTop = bottomScroller.scrollHeight;
+          bottomScroller.dispatchEvent(new Event("scroll"));
+          expect(bottomScroller.scrollTop).toBeGreaterThan(150);
+          expect(bottomProps.listRef.current?.getState().isAtEnd).toBe(true);
+        });
+
+        const btmSamples = await measureCollapseTrajectory({
+          header: btmHeader,
+          outerRow: btmOuterRow,
+          disclosure: btmDisclosure,
+          replyRow: btmReplyRow,
+          scroller: bottomScroller,
+        });
+
+        const btmSettled = btmSamples.at(-1)!;
+        expect(btmSettled.disclosureConnected).toBe(false);
+        let btmMaxGapRebound = 0;
+        let btmMaxGapOvershoot = 0;
+        let btmMaxScrollRebound = 0;
+        for (let i = 1; i < btmSamples.length; i += 1) {
+          const prev = btmSamples[i - 1]!;
+          const curr = btmSamples[i]!;
+          btmMaxGapRebound = Math.max(
+            0,
+            btmMaxGapRebound,
+            curr.gapHeaderToReply - prev.gapHeaderToReply,
+          );
+          btmMaxGapOvershoot = Math.max(
+            0,
+            btmMaxGapOvershoot,
+            btmSettled.gapHeaderToReply - curr.gapHeaderToReply,
+          );
+          btmMaxScrollRebound = Math.max(0, btmMaxScrollRebound, curr.scrollTop - prev.scrollTop);
+        }
+
+        expect(btmMaxGapOvershoot).toBeLessThanOrEqual(0.01);
+        expect(btmMaxGapRebound).toBeLessThanOrEqual(0.01);
+        expect(btmMaxScrollRebound).toBeLessThanOrEqual(0.01);
+        expect(btmSettled.gapHeaderToReply).toBeCloseTo(32, 1);
+      }
+
+      {
+        const capsuleProps = baseProps();
+        setTimelineTestSettings({
+          preset: "compact",
+          overrides: { commentary: { grouped: true } },
+          requestCards: true,
+        });
+        const capsuleHost = document.createElement("div");
+        capsuleHost.style.cssText =
+          "height: 720px; width: 880px; display: flex; flex-direction: column;";
+        await using _capsuleScreen = await render(
+          <MessagesTimeline
+            {...capsuleProps}
+            timelineEntries={makeActivityEntries("mono-cap", 1)}
+            latestRun={{
+              runId,
+              status: "completed",
+              startedAt: "2026-04-01T10:00:00.000Z",
+              completedAt: "2026-04-01T10:00:05.000Z",
+            }}
+          />,
+          { container: capsuleHost, locale: "en" },
+        );
+
+        const turnFoldBtns = await vi.waitFor(() => {
+          const btns = Array.from(
+            capsuleHost.querySelectorAll<HTMLButtonElement>(".request-turn-fold-bar"),
+          );
+          expect(btns.length).toBeGreaterThan(0);
+          return btns;
+        });
+        expect(capsuleHost.querySelector("[data-request-hop-id]")).toBeNull();
+
+        for (const btn of turnFoldBtns) {
+          if (btn.getAttribute("aria-expanded") === "false") {
+            await click(btn);
+          }
+        }
+        const hopSummaryBtns = await vi.waitFor(() => {
+          const btns = Array.from(
+            capsuleHost.querySelectorAll<HTMLButtonElement>(".request-hop-summary-bar"),
+          );
+          expect(btns.length).toBeGreaterThan(0);
+          return btns;
+        });
+        for (const btn of hopSummaryBtns) {
+          if (btn.getAttribute("aria-expanded") === "false") {
+            await click(btn);
+          }
+        }
+        for (const groupBtn of capsuleHost.querySelectorAll<HTMLButtonElement>(
+          '[data-bottom-collapse-header^="hop-tool-group:"]',
+        )) {
+          if (groupBtn.getAttribute("aria-expanded") === "false") {
+            await click(groupBtn);
+          }
+        }
+
+        const compactToolToggle = await vi.waitFor(() => {
+          const toggle = capsuleHost.querySelector<HTMLElement>(
+            '[data-work-entry-id="mono-cap-shell-1"] button[aria-expanded], [data-work-entry-id="mono-cap-shell-1"] [role="button"][aria-expanded]',
+          );
+          expect(toggle).not.toBeNull();
+          return toggle!;
+        });
+        await click(compactToolToggle);
+        const compactToolDisclosure = await vi.waitFor(() => {
+          const grid = capsuleHost.querySelector<HTMLElement>(
+            '[data-work-entry-id="mono-cap-shell-1"] .timeline-disclosure-grid',
+          );
+          expect(grid).not.toBeNull();
+          expect(grid!.dataset.open).toBe("true");
+          const inner = grid!.querySelector<HTMLElement>(".timeline-disclosure-inner")!;
+          expect(window.getComputedStyle(inner).opacity).toBe("1");
+          return grid!;
+        });
+        await vi.waitFor(() => {
+          expect(compactToolDisclosure.getAnimations({ subtree: false })).toHaveLength(0);
+        });
+        assertRestingClearTypeSafe(compactToolDisclosure);
+        expect(capsuleHost.textContent).toContain("UNIQUE_NESTED_FIND_TOKEN_PHASE1");
+
+        await click(compactToolToggle);
+        if (compactToolDisclosure.isConnected) {
+          expect(compactToolDisclosure.dataset.open).toBe("false");
+        }
+        await vi.waitFor(() => {
+          expect(compactToolDisclosure.isConnected).toBe(false);
+          expect(capsuleHost.textContent).not.toContain("UNIQUE_NESTED_FIND_TOKEN_PHASE1");
+        });
+
+        for (const btn of hopSummaryBtns) {
+          if (btn.getAttribute("aria-expanded") === "true") {
+            await click(btn);
+          }
+        }
+        await vi.waitFor(() => {
+          expect(capsuleHost.querySelector('[data-work-entry-id="mono-cap-shell-1"]')).toBeNull();
+        });
+
+        for (const btn of turnFoldBtns) {
+          if (btn.getAttribute("aria-expanded") === "true") {
+            await click(btn);
+          }
+        }
+        await vi.waitFor(() => {
+          expect(capsuleHost.querySelector("[data-request-hop-id]")).toBeNull();
+        });
+      }
+    } finally {
+      await cdp().send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: "" }],
+      });
+    }
+  });
+
+  it("expands historical flat blocks when policy.collapsed is false, preserves manual flat and capsule overrides across thread switches, atomically resets all layers on policy change, and renders >= $ partial cost without resting ClearType promotion", async () => {
+    onTestFinished(() => {
+      clearRememberedThreadDisclosureSnapshots();
+    });
+
+    const pastRunId = RunId.make("run-p2-past");
+    const latestRunId = RunId.make("run-p2-latest");
+
+    const buildTwoTurnEntries = (prefix: string): Entry[] => [
+      {
+        ...message("Inspect historical turn", {}, `${prefix}-user-past`),
+        createdAt: "2026-04-01T09:58:00.000Z",
+      },
+      {
+        ...work(`${prefix}-past-shell`, {
+          runId: pastRunId,
+          label: "vp run lint:past",
+          tone: "tool",
+          itemType: "command_execution",
+          command: "vp run lint:past",
+          detail: "PAST_SHELL_BODY_TOKEN",
+          toolLifecycleStatus: "completed",
+          projectedItem: v2Item("command_execution", {
+            id: `${prefix}-past-shell`,
+            runId: pastRunId,
+            status: "completed",
+            input: "vp run lint:past",
+            output: "PAST_SHELL_BODY_TOKEN",
+            exitCode: 0,
+          }),
+        }),
+        createdAt: "2026-04-01T09:58:01.000Z",
+      },
+      {
+        ...work(`${prefix}-past-shell-2`, {
+          runId: pastRunId,
+          label: "vp run typecheck:past",
+          tone: "tool",
+          itemType: "command_execution",
+          command: "vp run typecheck:past",
+          detail: "PAST_SHELL_SECOND_TOKEN",
+          toolLifecycleStatus: "completed",
+          projectedItem: v2Item("command_execution", {
+            id: `${prefix}-past-shell-2`,
+            runId: pastRunId,
+            status: "completed",
+            input: "vp run typecheck:past",
+            output: "PAST_SHELL_SECOND_TOKEN",
+            exitCode: 0,
+          }),
+        }),
+        createdAt: "2026-04-01T09:58:02.000Z",
+      },
+      {
+        ...message(
+          "Historical turn reply.",
+          {
+            role: "assistant",
+            runId: pastRunId,
+            createdAt: "2026-04-01T09:58:03.000Z",
+            updatedAt: "2026-04-01T09:58:04.000Z",
+          },
+          `${prefix}-reply-past`,
+        ),
+        createdAt: "2026-04-01T09:58:03.000Z",
+      },
+      {
+        ...message("Inspect latest turn", {}, `${prefix}-user-latest`),
+        createdAt: "2026-04-01T10:00:00.000Z",
+      },
+      {
+        ...work(`${prefix}-latest-thought`, {
+          runId: latestRunId,
+          label: "Thought",
+          tone: "thinking",
+          itemType: "reasoning",
+          detail: "**Audit Store**\nLATEST_THOUGHT_BODY_TOKEN",
+          toolLifecycleStatus: "completed",
+          projectedItem: v2Item("reasoning", {
+            id: `${prefix}-latest-thought`,
+            runId: latestRunId,
+            status: "completed",
+            text: "**Audit Store**\nLATEST_THOUGHT_BODY_TOKEN",
+          }),
+        }),
+        createdAt: "2026-04-01T10:00:01.000Z",
+      },
+      {
+        ...work(`${prefix}-latest-shell`, {
+          runId: latestRunId,
+          label: "vp test:latest",
+          tone: "tool",
+          itemType: "command_execution",
+          command: "vp test:latest",
+          detail: "LATEST_SHELL_BODY_TOKEN",
+          toolLifecycleStatus: "completed",
+          projectedItem: v2Item("command_execution", {
+            id: `${prefix}-latest-shell`,
+            runId: latestRunId,
+            status: "completed",
+            input: "vp test:latest",
+            output: "LATEST_SHELL_BODY_TOKEN",
+            exitCode: 0,
+          }),
+        }),
+        createdAt: "2026-04-01T10:00:02.000Z",
+      },
+      {
+        ...message(
+          "Latest turn reply.",
+          {
+            role: "assistant",
+            runId: latestRunId,
+            createdAt: "2026-04-01T10:00:04.000Z",
+            updatedAt: "2026-04-01T10:00:05.000Z",
+          },
+          `${prefix}-reply-latest`,
+        ),
+        createdAt: "2026-04-01T10:00:04.000Z",
+      },
+    ];
+
+    const sessionRequests = [
+      makeUsageSessionRequest({
+        timestampMs: Date.parse("2026-04-01T10:00:01.500Z"),
+        totals: {
+          uncachedInputTokens: 1_200,
+          outputTokens: 100,
+          reasoningTokens: 20,
+        },
+      }),
+      makeUsageSessionRequest({
+        timestampMs: Date.parse("2026-04-01T10:00:04.500Z"),
+        totals: {
+          uncachedInputTokens: 800,
+          cachedInputTokens: 1_200,
+          outputTokens: 150,
+        },
+        costUsd: 0.045,
+      }),
+    ];
+
+    const assertClearTypeSafe = (node: HTMLElement) => {
+      const style = window.getComputedStyle(node);
+      expect(style.willChange).toBe("auto");
+      expect(style.transform).toBe("none");
+      expect(style.filter).toBe("none");
+      expect(style.opacity).toBe("1");
+    };
+
+    const flatProps = {
+      ...baseProps(),
+      routeThreadKey: "environment-local:thread-phase2-flat-a",
+      sessionRequests,
+      latestRun: {
+        runId: latestRunId,
+        status: "completed" as const,
+        startedAt: "2026-04-01T10:00:00.000Z",
+        completedAt: "2026-04-01T10:00:05.000Z",
+      },
+    };
+
+    setTimelineTestSettings({ preset: "compact", overrides: {}, requestCards: false });
+
+    const host = document.createElement("div");
+    host.style.cssText = "height: 860px; width: 880px; display: flex; flex-direction: column;";
+    const entriesA = buildTwoTurnEntries("p2a");
+    const entriesB = buildTwoTurnEntries("p2b");
+
+    await using screen = await render(
+      <MessagesTimeline {...flatProps} timelineEntries={entriesA} />,
+      { container: host, locale: "en" },
+    );
+
+    const pastHeaderCompact = await vi.waitFor(() => {
+      const btn = host.querySelector<HTMLButtonElement>(
+        '[data-bottom-collapse-header="work-group:p2a-past-shell"]',
+      );
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    expect(pastHeaderCompact.getAttribute("aria-expanded")).toBe("false");
+
+    const usagePill = await vi.waitFor(() => {
+      const pill = host.querySelector<HTMLButtonElement>('[data-flat-turn-usage="true"]');
+      expect(pill).not.toBeNull();
+      return pill!;
+    });
+    expect(usagePill.textContent).toContain("≥ $0.045");
+    expect(usagePill.textContent).not.toContain("~$");
+
+    await act(async () => {
+      await persistClientSettingsPatch(
+        {
+          timelineProcessMode: "full",
+          timelineRequestCards: false,
+          toolCallVisibility: "showAll",
+        },
+        async () => {},
+      );
+    });
+
+    const pastToolToggle = await vi.waitFor(() => {
+      const toggle = host.querySelector<HTMLElement>(
+        '[data-work-entry-id="p2a-past-shell"] [role="button"][aria-expanded]',
+      );
+      expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+      return toggle!;
+    });
+    const pastDisclosure = pastToolToggle
+      .closest<HTMLElement>('[data-work-entry-id="p2a-past-shell"]')
+      ?.querySelector<HTMLElement>(".timeline-disclosure-grid");
+    if (pastDisclosure) {
+      await vi.waitFor(() => {
+        expect(pastDisclosure.getAnimations({ subtree: false })).toHaveLength(0);
+      });
+      assertClearTypeSafe(pastDisclosure);
+      assertClearTypeSafe(pastDisclosure.querySelector<HTMLElement>(".timeline-disclosure-inner")!);
+    }
+    expect(host.textContent).toContain("PAST_SHELL_BODY_TOKEN");
+
+    await click(pastToolToggle);
+    await vi.waitFor(() => {
+      expect(pastToolToggle.getAttribute("aria-expanded")).toBe("false");
+    });
+
+    await screen.rerender(
+      <MessagesTimeline
+        {...flatProps}
+        routeThreadKey="environment-local:thread-phase2-flat-b"
+        timelineEntries={entriesB}
+      />,
+    );
+    await vi.waitFor(() => {
+      const bPastTool = host.querySelector<HTMLElement>(
+        '[data-work-entry-id="p2b-past-shell"] [role="button"][aria-expanded]',
+      );
+      expect(bPastTool?.getAttribute("aria-expanded")).toBe("true");
+    });
+
+    await screen.rerender(
+      <MessagesTimeline
+        {...flatProps}
+        routeThreadKey="environment-local:thread-phase2-flat-a"
+        timelineEntries={entriesA}
+      />,
+    );
+    await vi.waitFor(() => {
+      const restoredPastTool = host.querySelector<HTMLElement>(
+        '[data-work-entry-id="p2a-past-shell"] [role="button"][aria-expanded]',
+      );
+      expect(restoredPastTool?.getAttribute("aria-expanded")).toBe("false");
+    });
+
+    setTimelineTestSettings({ preset: "compact", overrides: {}, requestCards: true });
+
+    await screen.rerender(
+      <MessagesTimeline
+        {...flatProps}
+        routeThreadKey="environment-local:thread-phase2-cap-a"
+        timelineEntries={entriesA}
+      />,
+    );
+
+    const foldBars = await vi.waitFor(() => {
+      const btns = Array.from(host.querySelectorAll<HTMLButtonElement>(".request-turn-fold-bar"));
+      expect(btns).toHaveLength(2);
+      return btns;
+    });
+    expect(foldBars[1]!.getAttribute("aria-expanded")).toBe("false");
+    await click(foldBars[1]!);
+
+    const hopBar = await vi.waitFor(() => {
+      const btn = host.querySelector<HTMLButtonElement>(".request-hop-summary-bar");
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    await click(hopBar);
+
+    const thoughtBtn = await vi.waitFor(() => {
+      const btn = host.querySelector<HTMLButtonElement>(".request-hop-item");
+      expect(btn).not.toBeNull();
+      return btn!;
+    });
+    await click(thoughtBtn);
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("LATEST_THOUGHT_BODY_TOKEN");
+    });
+
+    await screen.rerender(
+      <MessagesTimeline
+        {...flatProps}
+        routeThreadKey="environment-local:thread-phase2-cap-b"
+        timelineEntries={entriesB}
+      />,
+    );
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll("[data-request-hop-id]")).toHaveLength(0);
+    });
+
+    await screen.rerender(
+      <MessagesTimeline
+        {...flatProps}
+        routeThreadKey="environment-local:thread-phase2-cap-a"
+        timelineEntries={entriesA}
+      />,
+    );
+    await vi.waitFor(() => {
+      const restoredFolds = host.querySelectorAll<HTMLButtonElement>(".request-turn-fold-bar");
+      expect(restoredFolds[1]?.getAttribute("aria-expanded")).toBe("true");
+      expect(host.textContent).toContain("LATEST_THOUGHT_BODY_TOKEN");
+    });
+
+    await act(async () => {
+      await persistClientSettingsPatch(
+        {
+          timelineProcessMode: "expanded",
+          timelineRequestCards: true,
+          toolCallVisibility: "showAll",
+        },
+        async () => {},
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll(".request-turn-fold-bar")).toHaveLength(0);
+      const hopSummaries = Array.from(
+        host.querySelectorAll<HTMLButtonElement>(".request-hop-summary-bar"),
+      );
+      expect(hopSummaries).toHaveLength(2);
+      expect(hopSummaries.every((btn) => btn.getAttribute("aria-expanded") === "true")).toBe(true);
+      expect(host.textContent).not.toContain("LATEST_THOUGHT_BODY_TOKEN");
+    });
   });
 });

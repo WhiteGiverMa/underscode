@@ -94,7 +94,8 @@ export type T3McpToolSummaryAction =
   | "html-render"
   | "send-to-user"
   | "feedback"
-  | "tool-search";
+  | "tool-search"
+  | "poke-user";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -479,6 +480,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
+  poke_user: tool(["Notify", "Notifying", "Notified", "the user"], "poke-user"),
 } satisfies Record<string, T3McpToolDefinition>;
 
 /** Every T3 MCP tool with row and summary copy; the server type-checks its toolkits against it. */

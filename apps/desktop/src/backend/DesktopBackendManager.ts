@@ -19,6 +19,7 @@ import { msg } from "gt-i18n";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
+  SERVER_EXIT_CODE_IDLE_SHUTDOWN,
   SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE,
   SERVER_EXIT_CODE_MANAGED_POLICY,
   SERVER_EXIT_CODE_STATE_DIR_OWNED,
@@ -279,11 +280,15 @@ export interface DesktopBackendInstance {
 export interface BackendInstanceSpec {
   readonly id: BackendInstanceId;
   readonly label: Effect.Effect<string>;
-  readonly configResolve: Effect.Effect<DesktopBackendStartConfig, PlatformError.PlatformError>;
+  readonly configResolve: Effect.Effect<
+    DesktopBackendStartConfig,
+    PlatformError.PlatformError | NetService.NetError
+  >;
   readonly trackProcess?: TrackBackendProcess;
   /** Receives the ready run's URL and pid; reading current config could race a subsequent restart. */
   readonly onReady?: (httpBaseUrl: URL, pid: number) => Effect.Effect<void>;
   readonly onShutdown?: () => Effect.Effect<void>;
+  readonly onIdleShutdown?: () => Effect.Effect<void>;
   readonly onPreflightFailed?: (failure: PreflightFailure) => Effect.Effect<boolean>;
   readonly onStateDirOwned?: () => Effect.Effect<void>;
   /** Reports refusals immediately, as well as repeated crashes and readiness timeouts. */
@@ -518,7 +523,7 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
   }
   const command = ChildProcess.make(options.executablePath, options.args, {
     cwd: options.cwd,
-    env: options.env,
+    env: { ...options.env, T3CODE_DESKTOP_IDLE_SHUTDOWN_MS: undefined },
     extendEnv: options.extendEnv,
     stdin: options.bootstrapDelivery === "stdin" ? bootstrapStream : "ignore",
     stdout: options.captureOutput ? "pipe" : "inherit",
@@ -984,6 +989,12 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
           ) {
             const stateDirOwned = exitCode === SERVER_EXIT_CODE_STATE_DIR_OWNED;
             const incompatibleDatabase = exitCode === SERVER_EXIT_CODE_INCOMPATIBLE_DATABASE;
+            const onIdleShutdown =
+              spec.id !== PRIMARY_INSTANCE_ID &&
+              exitCode === SERVER_EXIT_CODE_IDLE_SHUTDOWN &&
+              (config.value.bootstrap.desktopIdleShutdownMs ?? 0) > 0
+                ? spec.onIdleShutdown
+                : undefined;
             yield* mutex.withPermits(1)(
               Effect.gen(function* () {
                 const { isCurrentRun, nextState, pid, exitObserved, stopRequested, wasReady } =
@@ -1041,7 +1052,7 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                   yield* spec.onMigrationProgress?.(null) ?? Effect.void;
                   yield* desktopTelemetryPublisher.removeControlSource(spec.id);
                   if (Option.isSome(pid)) {
-                    if (exitObserved && !stopRequested) {
+                    if (exitObserved && !stopRequested && onIdleShutdown === undefined) {
                       yield* backendOutputLog.persistFailure({
                         details: `pid=${pid.value} ${reason}`,
                       });
@@ -1052,6 +1063,17 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
                   if (wasReady) {
                     yield* spec.onShutdown?.() ?? Effect.void;
                   }
+                }
+
+                if (isCurrentRun && onIdleShutdown !== undefined && !stopRequested) {
+                  // Publish suspension before a passive reconcile can observe a stopped instance.
+                  yield* onIdleShutdown();
+                  yield* SubscriptionRef.update(state, (latest) => ({
+                    ...latest,
+                    desiredRunning: false,
+                    restartAttempt: 0,
+                  }));
+                  return;
                 }
 
                 if (isCurrentRun && nextState.desiredRunning) {

@@ -382,6 +382,21 @@ export type EffortDisplay = typeof EffortDisplay.Type;
 export const ToolCallVisibility = Schema.Literals(["showAll", "hideSuccessful", "hideAll", "zen"]);
 export type ToolCallVisibility = typeof ToolCallVisibility.Type;
 
+export const TIMELINE_PROCESS_MODES = ["grouped", "expanded", "full"] as const;
+export const TimelineProcessMode = Schema.Literals(TIMELINE_PROCESS_MODES);
+export type TimelineProcessMode = typeof TimelineProcessMode.Type;
+export const DEFAULT_TIMELINE_PROCESS_MODE: TimelineProcessMode = "grouped";
+
+export const TIMELINE_COMMENTARY_MODES = ["visible", "grouped"] as const;
+export const TimelineCommentaryMode = Schema.Literals(TIMELINE_COMMENTARY_MODES);
+export type TimelineCommentaryMode = typeof TimelineCommentaryMode.Type;
+export const DEFAULT_TIMELINE_COMMENTARY: TimelineCommentaryMode = "visible";
+
+export const TimelineBottomCollapse = Schema.Literals(["off", "overflow", "always"]);
+export type TimelineBottomCollapse = typeof TimelineBottomCollapse.Type;
+export const DEFAULT_TIMELINE_BOTTOM_COLLAPSE: TimelineBottomCollapse = "overflow";
+export const DEFAULT_TIMELINE_REQUEST_CARDS = false;
+
 /** What the open thread reads to a screen reader: turn status, the agent's in-between messages too, or every step. */
 export const ScreenReaderAnnouncements = Schema.Literals(["status", "messages", "everything"]);
 export type ScreenReaderAnnouncements = typeof ScreenReaderAnnouncements.Type;
@@ -432,11 +447,12 @@ export const VoiceTranscriptionDestination = Schema.Union([
 ]);
 export type VoiceTranscriptionDestination = typeof VoiceTranscriptionDestination.Type;
 
-export const ClientSettingsSchema = Schema.Struct({
+const ClientSettingsStruct = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  flashTaskbarOnAttention: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -580,6 +596,18 @@ export const ClientSettingsSchema = Schema.Struct({
   openThreadsAtLastUserMessage: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  timelineProcessMode: TimelineProcessMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMELINE_PROCESS_MODE)),
+  ),
+  timelineCommentary: TimelineCommentaryMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMELINE_COMMENTARY)),
+  ),
+  timelineRequestCards: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMELINE_REQUEST_CARDS)),
+  ),
+  timelineBottomCollapse: TimelineBottomCollapse.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMELINE_BOTTOM_COLLAPSE)),
+  ),
   screenReaderAnnouncements: ScreenReaderAnnouncements.pipe(
     Schema.withDecodingDefault(Effect.succeed("status" as const)),
   ),
@@ -661,6 +689,98 @@ export const ClientSettingsSchema = Schema.Struct({
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
+
+// Old clients persisted only differences from the selected preset. A custom combination
+// keeps that preset's mode unless every visible category matches another preset exactly.
+function migrateTimelineProcessMode(preset: unknown, overrides: unknown): TimelineProcessMode {
+  const mode = (name: unknown) =>
+    name === "everything"
+      ? "full"
+      : name === "detailed"
+        ? "expanded"
+        : DEFAULT_TIMELINE_PROCESS_MODE;
+  if (!isPlainJsonRecord(overrides)) return mode(preset);
+  const categories = [
+    "shell",
+    "edits",
+    "thinking",
+    "notices",
+    "otherTools",
+    "subagents",
+    "commentary",
+  ];
+  const visible = (name: unknown, category: string) =>
+    category === "commentary" ||
+    (name !== "text-only" &&
+      (name !== "quiet" || category === "edits" || category === "subagents"));
+  const grouped = (name: unknown, category: string) =>
+    category !== "commentary" &&
+    category !== "subagents" &&
+    name !== "everything" &&
+    (name !== "detailed" || (category !== "shell" && category !== "edits"));
+  for (const candidate of ["everything", "detailed", "compact", "quiet", "text-only"]) {
+    const matches = categories.every((category) => {
+      const override = overrides[category];
+      const values = isPlainJsonRecord(override) ? override : {};
+      const shown = values["visible"] ?? visible(preset, category);
+      if (shown !== visible(candidate, category)) return false;
+      if (!shown) return true;
+      const base = grouped(preset, category);
+      const expected = grouped(candidate, category);
+      if ((values["grouped"] ?? base) !== expected) return false;
+      return (
+        (category !== "shell" && category !== "edits" && category !== "thinking") ||
+        (values["collapsed"] ?? base) === expected
+      );
+    });
+    if (matches) return mode(candidate);
+  }
+  return mode(preset);
+}
+
+function migrateLegacyClientSettingsRecord(raw: unknown): Record<string, unknown> {
+  if (!isPlainJsonRecord(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  const hasProcessMode = raw["timelineProcessMode"] !== undefined;
+  const hasCommentary = raw["timelineCommentary"] !== undefined;
+  if (hasProcessMode && hasCommentary) {
+    return raw;
+  }
+  const next: Record<string, unknown> = { ...raw };
+  if (!hasProcessMode) {
+    next["timelineProcessMode"] = migrateTimelineProcessMode(
+      raw["timelineDetailPreset"],
+      raw["timelineDetailOverrides"],
+    );
+  }
+  if (!hasCommentary) {
+    const legacyOverrides = raw["timelineDetailOverrides"];
+    const commentaryOverride = isPlainJsonRecord(legacyOverrides)
+      ? legacyOverrides["commentary"]
+      : undefined;
+    if (isPlainJsonRecord(commentaryOverride) && commentaryOverride["grouped"] === true) {
+      next["timelineCommentary"] = "grouped";
+    } else {
+      next["timelineCommentary"] = DEFAULT_TIMELINE_COMMENTARY;
+    }
+  }
+  return next;
+}
+
+type EncodedClientSettingsStruct = typeof ClientSettingsStruct.Encoded;
+export const ClientSettingsSchema = Schema.Record(Schema.String, Schema.Unknown).pipe(
+  Schema.decodeTo(ClientSettingsStruct, {
+    decode: SchemaGetter.transform(
+      (raw: Record<string, unknown>): EncodedClientSettingsStruct =>
+        migrateLegacyClientSettingsRecord(raw) as EncodedClientSettingsStruct,
+    ),
+    encode: SchemaGetter.transform(
+      (encoded: EncodedClientSettingsStruct): Record<string, unknown> =>
+        encoded as unknown as Record<string, unknown>,
+    ),
+  }),
+);
 export type ClientSettings = typeof ClientSettingsSchema.Type;
 export type ClientSettingsPatch = Partial<ClientSettings>;
 
@@ -1575,6 +1695,7 @@ export const ServerSettings = Schema.Struct({
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
   ),
+  agentPokeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Clients hide threads with these tags while `hideTaggedThreads` is on. Bad entries drop alone, so a hand edit cannot reset settings. */
   hiddenThreadTags: Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
@@ -2316,6 +2437,7 @@ export const ServerSettingsPatch = Schema.Struct({
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
+  agentPokeEnabled: Schema.optionalKey(Schema.Boolean),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),

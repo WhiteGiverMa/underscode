@@ -11,6 +11,7 @@ import {
   SETTINGS_SECTION_LABELS,
   type SettingsSearchItem,
 } from "./settingsSearch";
+import { SETTINGS_DEVICE_ONLY_PATHS } from "./SettingsScopeSentence";
 
 const ITEMS: ReadonlyArray<SettingsSearchItem> = [
   {
@@ -204,5 +205,25 @@ describe("searchSettings", () => {
       expect(isSettingsSearchScopeAvailable(scope, "project")).toBe(true);
       expect(isSettingsSearchScopeAvailable(scope, "checkout")).toBe(true);
     }
+  });
+
+  it("registers Extensions at the end of Preferences, as device-only, and in settings search", () => {
+    const preferencesGroup = settingsNavGroups(false, false)[0];
+    expect(preferencesGroup?.paths.at(-1)).toBe("/settings/extensions");
+    expect(SETTINGS_DEVICE_ONLY_PATHS.has("/settings/extensions")).toBe(true);
+    expect(SETTINGS_SECTION_LABELS["/settings/extensions"]).toBeTruthy();
+
+    for (const query of ["extensions", "plugins", "floating dock", "bottom collapse"]) {
+      const matches = searchSettings(query);
+      expect(
+        matches.some((item) => item.to === "/settings/extensions"),
+        query,
+      ).toBe(true);
+    }
+
+    expect(searchSettings("floating dock")[0]).toMatchObject({
+      id: "extension-timeline-floating-dock",
+      to: "/settings/extensions",
+    });
   });
 });

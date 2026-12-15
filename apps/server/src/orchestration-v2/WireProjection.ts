@@ -19,6 +19,12 @@ import {
   dedupeSubagentBodies,
   dedupeTurnItemBodies,
 } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import {
+  boundedSkillName,
+  dynamicToolTitle,
+  extractSkillNameFromOutput,
+  isCodeEngineExecTool,
+} from "@t3tools/shared/toolActivity";
 import { MCP_APP_OUTPUT_KEY, readMcpAppReference } from "@t3tools/shared/mcpApp";
 import {
   commandIndicatesFailure,
@@ -41,7 +47,6 @@ const COMPACT_SUBAGENT_RESULT_PREVIEW_CHARS = 320;
 // Same link shape clients strip from subagent card text.
 const MARKDOWN_LINK = /!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g;
 const TRUNCATION_MARKER = "\n… output truncated for transport";
-const TRUNCATION_MARKER_BYTES = Buffer.byteLength(TRUNCATION_MARKER, "utf8");
 
 interface WireProjectionOptions {
   readonly compactItemBodies?: boolean;
@@ -336,6 +341,7 @@ export function compactThreadStreamItemForWire(
 function truncateDetail(
   value: string | undefined,
   maxBytes = MAX_DETAIL_STRING_BYTES,
+  marker = TRUNCATION_MARKER,
 ): string | undefined {
   if (
     value === undefined ||
@@ -344,14 +350,14 @@ function truncateDetail(
     return value;
   }
   // The marker counts toward the cap, so projecting truncated text again leaves it unchanged.
-  const budget = maxBytes - TRUNCATION_MARKER_BYTES;
+  const budget = maxBytes - Buffer.byteLength(marker, "utf8");
   // UTF-8 needs at least one byte per UTF-16 unit; encode only a potentially fitting prefix.
   // Streaming without a flush drops only a split final sequence, not a literal U+FFFD.
   const prefix = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
     Buffer.from(value.slice(0, budget), "utf8").subarray(0, budget),
     { stream: true },
   );
-  return `${prefix}${TRUNCATION_MARKER}`;
+  return `${prefix}${marker}`;
 }
 
 /** Bound stored diffs to the client wire limit to avoid retaining invisible data in SQLite and heap. */
@@ -369,7 +375,7 @@ export function boundFileChangeForStorage(item: OrchestrationV2TurnItem): Orches
     : bounded;
 }
 
-function summarizeDynamicValue(value: unknown): unknown {
+function summarizeDynamicValue(value: unknown, skillName?: string): unknown {
   let serialized: string;
   try {
     if (typeof value === "string" && value.length > MAX_DYNAMIC_VALUE_BYTES) {
@@ -404,9 +410,45 @@ function summarizeDynamicValue(value: unknown): unknown {
   const last = firstLine.charCodeAt(158);
   const end = last >= 0xd800 && last <= 0xdbff ? 158 : 159;
   return {
+    ...(skillName === undefined ? {} : { name: skillName }),
     summary: firstLine.length <= 160 ? firstLine : `${firstLine.slice(0, end).trimEnd()}…`,
     truncated: true,
   };
+}
+
+function skillTitle(title: string | null): string | null {
+  if (title === null) return null;
+  const bounded = truncateDetail(title, 512, "…");
+  return bounded && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(bounded) ? bounded : null;
+}
+
+function projectSkillInput(input: unknown, output: unknown): unknown {
+  // Historical OpenCode calls can carry the only copy of the name in <skill_content>.
+  const record =
+    typeof input === "object" && input !== null && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : undefined;
+  const skill = boundedSkillName(record?.skill);
+  const name =
+    boundedSkillName(record?.name) ??
+    (skill === undefined ? extractSkillNameFromOutput(output) : undefined);
+  const id = boundedSkillName(record?.id);
+  if (record === undefined) {
+    return summarizeDynamicValue(name !== undefined && input == null ? { name } : input, name);
+  }
+  if (record.skill === skill && record.name === name && record.id === id) {
+    return summarizeDynamicValue(record, skill ?? name ?? id);
+  }
+  const { skill: _skill, name: _name, id: _id, ...rest } = record;
+  return summarizeDynamicValue(
+    {
+      ...rest,
+      ...(skill === undefined ? {} : { skill }),
+      ...(name === undefined ? {} : { name }),
+      ...(id === undefined ? {} : { id }),
+    },
+    skill ?? name ?? id,
+  );
 }
 
 type CheckpointFiles = Pick<OrchestrationV2Checkpoint, "files" | "filesTotal">;
@@ -501,9 +543,29 @@ function projectTurnItemForWireBase(item: OrchestrationV2TurnItem): Orchestratio
     case "dynamic_tool": {
       const { output: rawOutput, ...projected } = item;
       const output = compactDynamicToolOutput(rawOutput, item.toolName);
+      const isSkill = item.toolName === "skill" || item.toolName === "Skill";
+      const input = isSkill
+        ? projectSkillInput(item.input, rawOutput)
+        : summarizeDynamicValue(item.input);
+      // Oversized historical calls lose both input.title and input.code on the wire.
+      const title = isSkill
+        ? skillTitle(item.title)
+        : input !== item.input && isCodeEngineExecTool(item.toolName, item.nativeItemRef?.driver)
+          ? truncateDetail(
+              dynamicToolTitle(
+                item.toolName,
+                item.input,
+                item.title,
+                undefined,
+                item.nativeItemRef?.driver,
+              ),
+              512,
+            )
+          : undefined;
       return {
         ...projected,
-        input: summarizeDynamicValue(item.input),
+        ...(title === undefined ? {} : { title }),
+        input,
         ...(output === undefined ? {} : { output }),
         ...(hasDynamicValue(rawOutput) ? { outputOmitted: true } : {}),
       };
@@ -586,6 +648,9 @@ export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): Orchest
     case "dynamic_tool":
       return {
         ...item,
+        ...(item.toolName === "skill" || item.toolName === "Skill"
+          ? { title: skillTitle(item.title) }
+          : {}),
         input: boundDynamicValue(item.input),
         output: boundToolOutput(item.output),
       };

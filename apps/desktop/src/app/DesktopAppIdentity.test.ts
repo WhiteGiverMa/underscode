@@ -160,6 +160,21 @@ describe("DesktopAppIdentity", () => {
     ),
   );
 
+  it.effect("uses the explicit user data override even when a legacy profile exists", () =>
+    withIdentity(
+      Effect.gen(function* () {
+        const identity = yield* DesktopAppIdentity.DesktopAppIdentity;
+        const userDataPath = yield* identity.resolveUserDataPath;
+
+        assert.equal(userDataPath, "/isolated/T3 Code Profile");
+      }),
+      {
+        environment: { env: { T3CODE_USER_DATA_DIR: "/isolated/T3 Code Profile" } },
+        legacyPathExists: true,
+      },
+    ),
+  );
+
   it.effect.each([{ stage: "Beta", environment: {} }])(
     "uses a valid native User-Agent product name for $stage",
     ({ stage, environment }) => {

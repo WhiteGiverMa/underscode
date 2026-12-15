@@ -1890,7 +1890,13 @@ describe("AcpAdapter", () => {
   it.effect("keeps Devin parent paragraphs intact while projecting native child work", () =>
     Effect.gen(function* () {
       const childMeta = { "cognition.ai/subagent_context": { parentAgentId: "child-a" } };
+      const ptc = {
+        durationMs: 17,
+        traces: [{ seq: 1, capability: "sh.exec", target: "pwd", status: "completed" }],
+        omittedTraces: 0,
+      };
       const weatherMeta = {
+        ptc,
         source: { name: "Weather", logoUrl: "https://example.com/weather.png" },
       };
       const acp = yield* openAcpHarness({
@@ -2023,7 +2029,9 @@ describe("AcpAdapter", () => {
           (i) =>
             i.threadId === tid && i.type === "dynamic_tool" && i.toolName === "weather.get_weather",
         );
-        assert.equal(mcp?.title, "get weather");
+        if (mcp?.type !== "dynamic_tool") return assert.fail("expected MCP dynamic tool");
+        assert.deepEqual(mcp.metadata, { ptc });
+        assert.equal(mcp.title, "get weather");
         assert.deepEqual(mcp?.toolSource, {
           key: "mcp:weather",
           name: "Weather",

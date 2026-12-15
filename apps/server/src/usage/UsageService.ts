@@ -14,6 +14,8 @@ import {
   type UsagePricing,
   UsageSummary,
   type UsageSummaryInput,
+  type UsageSessionSummary,
+  UsageDay,
   UsageReadError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -57,6 +59,10 @@ import {
   UsageAggregator,
   type PreAggregatedFileRollup,
 } from "./usageAggregation.ts";
+import { summarizeSessionUsage, type UsageSessionTarget } from "./sessionUsage.ts";
+import { readAntigravityPromptSnapshot } from "../provider/Drivers/antigravityUsageReader.ts";
+import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
+import * as Digest from "effect/crypto/Digest";
 import {
   createOverrideRateTable,
   isUnlistedModel,
@@ -308,6 +314,9 @@ export class UsageService extends Context.Service<
   UsageService,
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
+    readonly readSession: (
+      target: UsageSessionTarget,
+    ) => Effect.Effect<UsageSessionSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
   }
 >()("t3/usage/UsageService") {}
@@ -760,6 +769,7 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     retentionCutoffMs: number,
     awaitRefresh: boolean,
+    providerFilter?: UsageProviderKind,
   ) {
     const dirs: Array<TranscriptSource> = [];
     const pending: Array<ScannedDir> = [];
@@ -778,44 +788,50 @@ export const make = Effect.gen(function* () {
           );
         }),
       );
-    const sources = yield* Effect.forEach(transcriptReaders, ({ driver, reader }) =>
-      Effect.gen(function* () {
-        const directories = yield* Effect.forEach(
-          yield* usageInstances(driver, settings),
-          (instance) => reader.directories(instance, { awaitRefresh }),
-        );
-        return {
-          provider: reader.provider,
-          format: reader.format,
-          directories: directories.flat(),
-        };
-      }),
-    );
-    // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
-    const grokDirectories = yield* Effect.forEach(
-      Object.values(settings.providerInstances).filter(
-        (instance) =>
-          instance.driver === "grok" &&
-          instance.usageAccess === "allowed" &&
-          grokInstanceEnabled(instance),
+    const sources = yield* Effect.forEach(
+      transcriptReaders.filter(
+        ({ reader }) => providerFilter === undefined || reader.provider === providerFilter,
       ),
-      (instance) =>
+      ({ driver, reader }) =>
         Effect.gen(function* () {
-          const environment = yield* mergeProviderInstanceEnvironment(
-            instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
-            hostEnvironment,
+          const directories = yield* Effect.forEach(
+            yield* usageInstances(driver, settings),
+            (instance) => reader.directories(instance, { awaitRefresh }),
           );
-          const home = yield* HostProcess.HomeDirectory;
           return {
-            dir: path.resolve(
-              expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
-              "sessions",
-            ),
-            fileName: "updates.jsonl",
+            provider: reader.provider,
+            format: reader.format,
+            directories: directories.flat(),
           };
         }),
     );
-    sources.push({ provider: "grok", format: grokUsageFormat, directories: grokDirectories });
+    if (providerFilter === undefined || providerFilter === "grok") {
+      // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
+      const grokDirectories = yield* Effect.forEach(
+        Object.values(settings.providerInstances).filter(
+          (instance) =>
+            instance.driver === "grok" &&
+            instance.usageAccess === "allowed" &&
+            grokInstanceEnabled(instance),
+        ),
+        (instance) =>
+          Effect.gen(function* () {
+            const environment = yield* mergeProviderInstanceEnvironment(
+              instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
+              hostEnvironment,
+            );
+            const home = yield* HostProcess.HomeDirectory;
+            return {
+              dir: path.resolve(
+                expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
+                "sessions",
+              ),
+              fileName: "updates.jsonl",
+            };
+          }),
+      );
+      sources.push({ provider: "grok", format: grokUsageFormat, directories: grokDirectories });
+    }
     for (const { provider, format, directories } of sources) {
       for (const { dir: directory, transcriptDirs, fileName, refreshing } of directories) {
         if (refreshing) {
@@ -1269,14 +1285,10 @@ export const make = Effect.gen(function* () {
     const waiting = persistDebounceFiber;
     persistDebounceFiber = undefined;
     return (waiting !== undefined ? Fiber.interrupt(waiting) : Effect.void).pipe(
-      Effect.andThen(Fiber.awaitAll([...pendingPersists])),
-      Effect.andThen(
-        Effect.suspend(() =>
-          cacheDirty || summaryCacheDirty
-            ? trackPersist(persistCaches).pipe(Effect.flatMap(Fiber.await))
-            : Effect.void,
-        ),
-      ),
+      // A debounce can hand off a writer during interruption. Snapshot afterwards
+      // and take the same permit even if that writer already cleared cacheDirty.
+      Effect.andThen(Effect.suspend(() => Fiber.awaitAll([...pendingPersists]))),
+      Effect.andThen(persistCaches),
       Effect.andThen(
         Effect.forEach(
           scanReaders,
@@ -1562,6 +1574,7 @@ export const make = Effect.gen(function* () {
     scansFromMemory: boolean,
     startedAtMs: number,
     maxStaleMs: number | undefined,
+    providerFilter?: UsageProviderKind,
   ) {
     let oldestReusedScanAtMs = startedAtMs;
     const scanReadersCouldReuse =
@@ -1575,7 +1588,9 @@ export const make = Effect.gen(function* () {
     }
 
     const scans = Effect.forEach(
-      scanReaders,
+      scanReaders.filter(
+        ({ reader }) => providerFilter === undefined || reader.provider === providerFilter,
+      ),
       ({ driver, reader }) =>
         usageInstances(driver, settings).pipe(
           Effect.flatMap((instances) =>
@@ -1704,6 +1719,7 @@ export const make = Effect.gen(function* () {
     input: UsageSummaryInput,
     settings: ServerSettingsValue,
     provisional: boolean,
+    session?: UsageSessionTarget,
   ) {
     if (input.sinceDay > input.untilDay) {
       return yield* new UsageReadError({
@@ -1749,7 +1765,7 @@ export const make = Effect.gen(function* () {
     // On a restarted server before the large scan cache is parsed, answer a provisional daily
     // read straight from the persisted summary snapshot (validated against scan/rates cache stat)
     // and warm the raw caches in the background for the follow-up exact scan.
-    if (provisional && input.resolution !== "hour" && !scanCacheLoaded) {
+    if (session === undefined && provisional && input.resolution !== "hour" && !scanCacheLoaded) {
       yield* ensurePersistedSummariesLoaded;
       const saved = persistedSummaries.get(persistedSummaryKey(input, settings))?.summary;
       if (saved !== undefined && persistedSummaryMeta !== null) {
@@ -1794,6 +1810,7 @@ export const make = Effect.gen(function* () {
                 revision: saved.revision ?? computeUsageSummaryRevision(input, saved.buckets),
               },
               fromMemory: true,
+              sessionSummary: null,
             };
           }
         }
@@ -1802,7 +1819,7 @@ export const make = Effect.gen(function* () {
 
     yield* ensureScanCacheLoaded;
     const maxStaleMs = provisional ? undefined : input.maxStaleMs;
-    if (maxStaleMs !== undefined && maxStaleMs > 0) {
+    if (session === undefined && maxStaleMs !== undefined && maxStaleMs > 0) {
       yield* loadSavedRates;
       const cachedSummary = summaryCache.get(
         summaryCacheKey(input, settings, ratesVersion, fileCacheVersion),
@@ -1811,6 +1828,7 @@ export const make = Effect.gen(function* () {
         return {
           summary: { ...cachedSummary.summary, scanDurationMs: 0 },
           fromMemory: false,
+          sessionSummary: null,
         };
       }
     }
@@ -1837,9 +1855,12 @@ export const make = Effect.gen(function* () {
 
     const awaitRefresh = input.awaitRefresh === true;
     const collect = Effect.gen(function* () {
-      const resolved = yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
-        Effect.provideContext(readerContext),
-      );
+      const resolved = yield* resolveTranscriptDirs(
+        settings,
+        retentionCutoffMs,
+        awaitRefresh,
+        session?.provider,
+      ).pipe(Effect.provideContext(readerContext));
       // A window no complete scan has read would show partial totals, so every directory must cover it.
       // Saved files are keyed by path, so two providers reading one directory keep only one parse.
       const allTranscriptDirs = resolved.dirs.flatMap((source) => source.transcriptDirs);
@@ -1863,6 +1884,7 @@ export const make = Effect.gen(function* () {
             provisional,
             startedAtMs,
             maxStaleMs,
+            session?.provider,
           ),
         ],
         { concurrency: 2 },
@@ -1935,7 +1957,7 @@ export const make = Effect.gen(function* () {
         }
         const kept: DirFileEntry[] = [];
         for (const file of retainedFiles) {
-          if (isDaily && file.cached !== undefined) {
+          if (session === undefined && isDaily && file.cached !== undefined) {
             const meta = getFileMeta(file.cached);
             if (
               !meta.hasDedupeKey &&
@@ -1959,13 +1981,16 @@ export const make = Effect.gen(function* () {
             }
           }
           // A keyed copy outside the window still claims its key, so a later copy is not counted.
-          const records = file.records.filter(
-            (record) => record.dedupeKey !== null || inWindow(record.timestampMs),
-          );
+          const records =
+            session === undefined
+              ? file.records.filter(
+                  (record) => record.dedupeKey !== null || inWindow(record.timestampMs),
+                )
+              : file.records;
           const malformedRecords =
             file.malformedRecords.length === 0 ? [] : file.malformedRecords.filter(inWindow);
           if (records.length > 0 || malformedRecords.length > 0) {
-            kept.push({ ...file, records, malformedRecords, preFiltered: true });
+            kept.push({ ...file, records, malformedRecords, preFiltered: session === undefined });
           }
         }
         return kept;
@@ -1999,6 +2024,21 @@ export const make = Effect.gen(function* () {
       cacheDirty = true;
     }
 
+    // Pi's native reference is a transcript path. The existing reader decodes its session header.
+    const sessionFile =
+      session?.provider === "pi"
+        ? yield* fileSystem
+            .realPath(session.nativeId)
+            .pipe(Effect.orElseSucceed(() => session.nativeId))
+        : undefined;
+    const sessionId =
+      sessionFile === undefined
+        ? session?.nativeId
+        : filesByDir.flat().find((file) => path.relative(file.path, sessionFile) === "")?.records[0]
+            ?.sessionId;
+    let incompleteSessionHistory =
+      session !== undefined && DateTime.toEpochMillis(session.createdAt) < retentionCutoffMs;
+
     // The models priced below, as UsageAggregator resolves them: an alias replaces rateModel.
     const rateModels = new Set<string>();
     const addRateModel = (rawModel: string, rateModel: string | undefined) => {
@@ -2009,6 +2049,14 @@ export const make = Effect.gen(function* () {
     };
     for (const files of filesByDir) {
       for (const file of files) {
+        if (session !== undefined) {
+          for (const record of file.records) {
+            if (record.sessionId !== sessionId || record.inherited) continue;
+            if (!inWindow(record.timestampMs)) incompleteSessionHistory = true;
+            addRateModel(record.model, record.rateModel);
+          }
+          continue;
+        }
         if (
           file.cached !== undefined &&
           !file.preFiltered &&
@@ -2056,6 +2104,7 @@ export const make = Effect.gen(function* () {
       modelAliases,
       rateModel: rateModelResolver,
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
+      ...(session === undefined ? {} : { sessionId: sessionId || null }),
     });
 
     let resolvedAny = false;
@@ -2070,6 +2119,7 @@ export const make = Effect.gen(function* () {
             const record = correctedRecord(raw);
             if (
               record.provider === reader.provider &&
+              (session === undefined || record.sessionId === sessionId) &&
               record.unresolvedServiceTierTurnId !== undefined &&
               record.timestampMs >= windowStartMs &&
               record.timestampMs < windowEndMs
@@ -2211,6 +2261,7 @@ export const make = Effect.gen(function* () {
       for (const file of filesByDir[index] ?? []) {
         const cached = activeCachedFiles.get(file);
         const canUseRollup =
+          session === undefined &&
           isDaily &&
           cached !== undefined &&
           isIsolatedCachedFile(cached) &&
@@ -2394,6 +2445,7 @@ export const make = Effect.gen(function* () {
     } satisfies UsageSummary;
 
     const isSettledSummary =
+      session === undefined &&
       !fromMemory &&
       !staleFileSnapshot &&
       scanFileCacheVersion === fileCacheVersion &&
@@ -2418,7 +2470,23 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    return { summary, fromMemory };
+    return {
+      summary,
+      fromMemory,
+      sessionSummary:
+        session === undefined
+          ? null
+          : summarizeSessionUsage(
+              aggregated,
+              incompleteSessionHistory ||
+                sources.some(
+                  ({ status, refreshing }) =>
+                    status === "partial" || status === "failed" || refreshing === true,
+                ),
+              session.details,
+              session.requests,
+            ),
+    };
   });
 
   const readWindow = Effect.fn("UsageService.readWindow")(function* (
@@ -2496,7 +2564,39 @@ export const make = Effect.gen(function* () {
     return summary;
   });
 
-  return { readSummary, refreshRates, awaitPersisted } as const;
+  const readSession = Effect.fn("UsageService.readSession")(function* (target: UsageSessionTarget) {
+    const settings = yield* readSettings;
+    const now = yield* Clock.currentTimeMillis;
+    const retention = settings.usageHistoryRetentionDays;
+    const since = retention === "unlimited" ? 0 : Math.max(0, now - retention * 86_400_000);
+    const { sessionSummary } = yield* scanSummary(
+      {
+        sinceDay: UsageDay.make(DateTime.formatIsoDateUtc(DateTime.makeUnsafe(since))),
+        untilDay: UsageDay.make(DateTime.formatIsoDateUtc(DateTime.makeUnsafe(now))),
+        timeZone: "UTC",
+        awaitRefresh: true,
+      },
+      settings,
+      false,
+      target,
+    ).pipe(Effect.tap(() => schedulePersist));
+    if (
+      sessionSummary &&
+      target.details &&
+      target.provider === "antigravity" &&
+      target.instanceId
+    ) {
+      const dirs = yield* resolveAntigravityInstanceDirectories(
+        config.stateDir,
+        target.instanceId,
+      ).pipe(Effect.provideService(Path.Path, path), Effect.provide(Digest.layerWebCrypto));
+      const snapshot = yield* readAntigravityPromptSnapshot(dirs.profile, target.nativeId);
+      if (snapshot) return { ...sessionSummary, snapshot };
+    }
+    return sessionSummary;
+  });
+
+  return { readSummary, readSession, refreshRates, awaitPersisted } as const;
 });
 
 const encodeRevisionPayload = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

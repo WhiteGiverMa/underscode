@@ -58,6 +58,8 @@ export interface ConnectionCatalogEntry {
   readonly profile: Option.Option<ConnectionProfile>;
   readonly alternateRoutes?: ReadonlyArray<ConnectionRoute>;
   readonly enabled: boolean;
+  /** Visible in the catalog, but its desktop-owned backend is asleep until an explicit reconnect. */
+  readonly suspended?: boolean;
   readonly pinned?: boolean;
   readonly unsupportedReason?: string;
   readonly serverUpdateRequired?: boolean;
@@ -105,6 +107,7 @@ export class BearerConnectionRegistration extends Schema.TaggedClass<BearerConne
     target: BearerConnectionTarget,
     profile: BearerConnectionProfile,
     credential: ConnectionCredential,
+    suspended: Schema.optionalKey(Schema.Boolean),
   },
 ) {}
 
@@ -154,6 +157,9 @@ export function connectionRegistrationCatalogEntry(
         target: registration.target,
         profile: Option.some(registration.profile),
         enabled: true,
+        ...("suspended" in registration && registration.suspended === true
+          ? { suspended: true }
+          : {}),
       };
   }
 }

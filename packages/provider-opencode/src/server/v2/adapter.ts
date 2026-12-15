@@ -31,6 +31,7 @@ import {
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2PendingBackgroundTask,
   type OrchestrationV2PlanStep,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
@@ -252,7 +253,14 @@ interface ActiveTurn {
   answer: string | undefined;
   /** The completed text no tool has followed yet, which ends the turn unless a steer lands. */
   closingText: OpenBlock | undefined;
-  readonly tools: Map<string, { readonly name: string; input: Record<string, unknown> }>;
+  readonly tools: Map<
+    string,
+    {
+      readonly name: string;
+      input: Record<string, unknown>;
+      executeMetadata?: Readonly<Record<string, unknown>>;
+    }
+  >;
   readonly startedAt: Map<string, DateTime.Utc>;
   readonly ordinals: Map<string, number>;
   nextOrdinal: number;
@@ -443,6 +451,34 @@ interface PendingRequest {
 }
 
 const rule = (action: string, effect: Rule["effect"]): Rule => ({ action, resource: "*", effect });
+
+/** Bind a live shell roster entry to the command row that streams its output. */
+export function openCodeBackgroundShellTask(input: {
+  readonly taskId: string;
+  readonly command: string;
+  readonly driver: OrchestrationV2ProviderThread["driver"];
+  /** The scoped tool id when the shell was launched by a tool; absent for recovered session shells. */
+  readonly nativeToolItemId?: string | undefined;
+  readonly awaited?: boolean | undefined;
+  readonly needsUserAction?: boolean | undefined;
+  readonly parentTaskId?: string | undefined;
+}): OrchestrationV2PendingBackgroundTask {
+  const nativeToolItemId = input.nativeToolItemId ?? input.taskId;
+  return {
+    taskId: input.taskId,
+    kind: "command",
+    command: input.command,
+    description: input.command,
+    itemId: IdAllocator.derive.turnItemFromProviderItem({
+      driver: input.driver,
+      nativeItemId: nativeToolItemId,
+    }),
+    nativeItemId: input.taskId,
+    ...(input.awaited === true ? { awaited: true } : {}),
+    ...(input.needsUserAction === true ? { needsUserAction: true } : {}),
+    ...(input.parentTaskId === undefined ? {} : { parentTaskId: input.parentTaskId }),
+  };
+}
 
 /** OpenCode names tools `<server>_<tool>` and models reject names over 64 chars; a short hashed
  * server name leaves room for the longest T3 tool name. */
@@ -1168,6 +1204,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         toolId?: string;
         tool?: { name: string; input: Record<string, unknown> };
         command: string;
+        shell?: string;
         running: boolean;
         awaited?: boolean;
         needsUserAction?: boolean;
@@ -1691,12 +1728,23 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           input: tool.input,
           output: stripOpenCodeReturnedSentMessage(tool.name, result?.output, seenSentMessages),
           files: result?.files,
+          previousExecuteMetadata: tool.executeMetadata,
           completedMetadata:
-            status === "completed" || result?.nativeTaskId !== undefined
+            status === "completed" ||
+            result?.nativeTaskId !== undefined ||
+            tool.name.toLowerCase() === "execute"
               ? result?.metadata
               : undefined,
+          cwd: state.directory,
         },
       );
+      if (
+        status === "running" &&
+        turnItem.type === "dynamic_tool" &&
+        turnItem.metadata !== undefined
+      ) {
+        tool.executeMetadata = turnItem.metadata;
+      }
       yield* emit({ type: "turn_item.updated", driver, turnItem });
       if (status === "running" || mcpServerName === undefined) return;
       // A script that returns the reference already renders through its own item.
@@ -2006,16 +2054,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }));
       for (const [taskId, shell] of shells) {
         if (shell.running && sessionsOf(state).includes(shell.state)) {
-          roster.push({
-            taskId,
-            kind: "command",
-            description: shell.command,
-            ...(shell.awaited === true ? { awaited: true } : {}),
-            ...(shell.needsUserAction === true ? { needsUserAction: true } : {}),
-            ...(shell.state.subagent === undefined
-              ? {}
-              : { parentTaskId: shell.state.subagent.call.nativeId }),
-          });
+          roster.push(
+            openCodeBackgroundShellTask({
+              taskId,
+              command: shell.command,
+              driver,
+              ...(shell.turn === undefined || shell.toolId === undefined
+                ? {}
+                : { nativeToolItemId: `${shell.turn.scope}${shell.toolId}` }),
+              ...(shell.awaited === true ? { awaited: true } : {}),
+              ...(shell.needsUserAction === true ? { needsUserAction: true } : {}),
+              ...(shell.state.subagent === undefined
+                ? {}
+                : { parentTaskId: shell.state.subagent.call.nativeId }),
+            }),
+          );
         }
       }
       const imageTasks = sessionsOf(state).flatMap((session) =>
@@ -2039,9 +2092,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         current.every(
           (task, index) =>
             task.taskId === allTasks[index]?.taskId &&
+            task.kind === allTasks[index]?.kind &&
             task.description === allTasks[index]?.description &&
+            task.command === allTasks[index]?.command &&
+            task.itemId === allTasks[index]?.itemId &&
+            task.nativeItemId === allTasks[index]?.nativeItemId &&
             task.awaited === allTasks[index]?.awaited &&
             task.needsUserAction === allTasks[index]?.needsUserAction &&
+            task.parentTaskId === allTasks[index]?.parentTaskId &&
             (task.kind === "subagent" ? task.childThreadId : undefined) ===
               (allTasks[index]?.kind === "subagent" ? allTasks[index]?.childThreadId : undefined),
         )
@@ -2174,6 +2232,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       if (shell.turn === undefined || shell.toolId === undefined || shell.tool === undefined) {
         const updatedAt = yield* DateTime.now;
         const { threadId, itemId } = shellOutputTarget(id, shell);
+        const shellName = shell.shell ?? stringField(shellInfo.get(id), "shell");
         yield* emit({
           type: "turn_item.updated",
           driver,
@@ -2195,6 +2254,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             updatedAt,
             type: "command_execution",
             input: shell.command,
+            ...(shellName === undefined ? {} : { shell: shellName }),
+            cwd: shell.state.directory,
             ...(output === undefined ? {} : { output }),
             ...(exit === undefined ? {} : { exitCode: exit }),
           },
@@ -2203,10 +2264,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         return;
       }
       shell.turn.tools.set(shell.toolId, shell.tool);
+      const shellName = shell.shell ?? stringField(shellInfo.get(id), "shell");
       yield* emitTool(shell.state, shell.turn, shell.toolId, status, {
         output,
         nativeTaskId: id,
-        metadata: { shellID: id, exit },
+        metadata: { shellID: id, exit, ...(shellName === undefined ? {} : { shell: shellName }) },
       });
       shell.turn.tools.delete(shell.toolId);
       shell.published = true;
@@ -2277,6 +2339,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               (task) => task.taskId === info.id,
             );
             const held = wakeLaunchingShell(state, info.id);
+            const shellName = stringField(info, "shell");
             shells.set(info.id, {
               state: owner,
               ...(target === undefined
@@ -2295,6 +2358,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                     tool: { name: "shell", input: { command: info.command } },
                   }),
               command: info.command,
+              ...(shellName === undefined ? {} : { shell: shellName }),
               awaited: marked?.awaited === true || held?.awaited.has(info.id) === true,
               ...(marked?.needsUserAction === true || held?.needsUserAction.has(info.id) === true
                 ? { needsUserAction: true }
@@ -2321,6 +2385,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               return;
             }
             const info = found.data;
+            shellInfo.set(id, info);
+            if (shellInfo.size > 128) shellInfo.delete(shellInfo.keys().next().value!);
             shell.startedAt = DateTime.makeUnsafe(info.time.started);
             const fromStart = shell.cursor === 0;
             const delta = yield* readShellDelta(id, info.status !== "running");
@@ -3173,6 +3239,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const call = state.calls.get(event.data.id);
           const childId = stringField(event.data.metadata, "sessionID");
           if (call !== undefined && childId !== undefined) yield* attachChild(call, childId);
+          const tool = turn.tools.get(event.data.id);
+          if (tool?.name.toLowerCase() === "execute" && event.data.metadata !== undefined) {
+            yield* emitTool(state, turn, event.data.id, "running", {
+              output: undefined,
+              metadata: event.data.metadata,
+            });
+          }
           return;
         }
         case "session.tool.success": {
@@ -3197,12 +3270,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             event.data.metadata?.["signal"] === undefined &&
             event.data.metadata?.["timeout"] !== true
           ) {
+            const shellName =
+              stringField(event.data.metadata, "shell") ??
+              stringField(tool.input, "shell") ??
+              stringField(shellInfo.get(shellId), "shell");
             shells.set(shellId, {
               state,
               turn,
               toolId: event.data.id,
               tool,
               command: stringField(tool.input, "command") ?? "Shell command",
+              ...(shellName === undefined ? {} : { shell: shellName }),
               ...(replaying?.awaited.has(shellId) === true ? { awaited: true } : {}),
               ...(replaying?.needsUserAction.has(shellId) === true
                 ? { needsUserAction: true }
@@ -4034,7 +4112,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                 });
                 turn.tools.delete(part.id);
               } else {
-                yield* emitTool(state, turn, part.id, "running");
+                yield* emitTool(state, turn, part.id, "running", {
+                  output: undefined,
+                  metadata: part.state.status === "running" ? part.state.metadata : undefined,
+                });
               }
             }
           }

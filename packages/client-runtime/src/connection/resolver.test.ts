@@ -14,6 +14,7 @@ import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import {
   BearerConnectionCredential,
+  BearerConnectionProfile,
   type ConnectionCatalogEntry,
   SshConnectionProfile,
   type ConnectionCredential,
@@ -21,6 +22,7 @@ import {
 } from "./catalog.ts";
 import * as ConnectionCredentialStore from "./credentialStore.ts";
 import {
+  BearerConnectionTarget,
   ConnectionTransientError,
   PrimaryConnectionTarget,
   SshConnectionTarget,
@@ -61,6 +63,7 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
   readonly authorizeDpop?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeDpop"];
   readonly primaryBearerToken?: string;
   readonly prepareSsh?: ClientCapabilities.SshEnvironmentGateway["Service"]["prepare"];
+  readonly prepareLocal?: typeof ClientCapabilities.LocalEnvironmentGateway.Service.prepare;
   readonly descriptorProtocolVersion?: number | null | undefined;
 }) => {
   const profiles = new Map(
@@ -164,6 +167,9 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
       }),
     ),
     Layer.succeed(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization, remote),
+    Layer.succeed(ClientCapabilities.LocalEnvironmentGateway, {
+      prepare: options?.prepareLocal ?? (() => Effect.succeedNone),
+    }),
     Layer.succeed(ClientCapabilities.SshEnvironmentGateway, ssh),
   );
 
@@ -171,6 +177,50 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
 });
 
 describe("ConnectionResolver", () => {
+  it.effect(
+    "authorizes the first wake on the replacement HTTP and WS ports with the fresh credential",
+    () =>
+      Effect.gen(function* () {
+        const target = new BearerConnectionTarget({
+          connectionId: "local:wsl:Ubuntu",
+          environmentId: ENVIRONMENT_ID,
+          label: "Ubuntu",
+        });
+        const profile = (port: number) =>
+          new BearerConnectionProfile({
+            connectionId: target.connectionId,
+            environmentId: target.environmentId,
+            label: target.label,
+            httpBaseUrl: `http://127.0.0.1:${port}/`,
+            wsBaseUrl: `ws://127.0.0.1:${port}/`,
+          });
+        const layer = yield* makeDependencies({
+          credentials: [[target.connectionId, new BearerConnectionCredential({ token: "stale" })]],
+          prepareLocal: () =>
+            Effect.succeedSome({
+              profile: profile(3886),
+              credential: new BearerConnectionCredential({ token: "fresh" }),
+            }),
+          authorizeBearer: (input) =>
+            Effect.succeed({
+              environmentId: input.expectedEnvironmentId,
+              label: target.label,
+              httpBaseUrl: input.httpBaseUrl,
+              socketUrl: new URL("ws", input.wsBaseUrl).href,
+              httpAuthorization: { _tag: "Bearer" as const, token: input.bearerToken },
+            }),
+        });
+        const resolver = yield* ConnectionResolver.ConnectionResolver.pipe(Effect.provide(layer));
+        const prepared = yield* resolver.prepare({
+          ...catalogEntry(target, Option.some(profile(3885))),
+          suspended: true,
+        });
+        expect(prepared.httpBaseUrl).toBe("http://127.0.0.1:3886/");
+        expect(new URL(prepared.socketUrl).origin).toBe("ws://127.0.0.1:3886");
+        expect(prepared.httpAuthorization).toMatchObject({ token: "fresh" });
+      }),
+  );
+
   it.effect("blocks an old host during discovery before opening orchestration RPC", () =>
     Effect.gen(function* () {
       const layerBroker = yield* makeDependencies({ descriptorProtocolVersion: null });

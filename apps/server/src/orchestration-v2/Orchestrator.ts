@@ -1104,12 +1104,47 @@ function legacyPullRequestLink(
 
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
 
+function delegatedCompletionFollowUpNote(
+  childThreadId: ThreadId,
+  child: Pick<OrchestrationV2ThreadProjection, "runs" | "subagents" | "providerThreads">,
+): string | undefined {
+  const activeFollowUpRuns = child.runs.filter(isLiveRun).length;
+  const runningSubagents = child.subagents.filter((task) =>
+    isOrchestrationV2WorkActive(task.status),
+  ).length;
+  const backgroundTasks = child.providerThreads.reduce(
+    (count, thread) =>
+      count +
+      (thread.pendingBackgroundTasks ?? []).filter((task) => task.kind !== "subagent").length,
+    0,
+  );
+  const activity: string[] = [];
+  if (activeFollowUpRuns > 0) {
+    activity.push(
+      `${activeFollowUpRuns} active follow-up run${activeFollowUpRuns === 1 ? "" : "s"}`,
+    );
+  }
+  if (runningSubagents > 0) {
+    activity.push(`${runningSubagents} running subagent${runningSubagents === 1 ? "" : "s"}`);
+  }
+  if (backgroundTasks > 0) {
+    activity.push(`${backgroundTasks} background task${backgroundTasks === 1 ? "" : "s"}`);
+  }
+  if (activity.length === 0) return undefined;
+  const summary =
+    activity.length === 3
+      ? `${activity[0]}, ${activity[1]}, and ${activity[2]}`
+      : activity.join(" and ");
+  return `Note: Child thread ${childThreadId} still has ${summary}; it will report back again when settled.`;
+}
+
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
+  followUpNotes: ReadonlyArray<string> = [],
 ): string {
   let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
-  return taskIds
+  const detail = taskIds
     .map((taskId) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
       // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
@@ -1126,6 +1161,7 @@ function delegatedCompletionWakeDetail(
       return `${label}. Use task_status with taskId ${taskId} to read the result.`;
     })
     .join("\n\n");
+  return [detail, ...followUpNotes].join("\n\n");
 }
 
 // Startup recovery settles whatever is still missed after this window.
@@ -2010,6 +2046,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     );
+
+  const delegatedCompletionWakeDetailWithFollowUps = Effect.fn(
+    "Orchestrator.delegatedCompletionWakeDetailWithFollowUps",
+  )(function* (taskIds: ReadonlyArray<string>, tasks: ReadonlyArray<OrchestrationV2Subagent>) {
+    const deliveredTaskIds = new Set(taskIds);
+    const childThreadIds = [
+      ...new Set(
+        tasks.flatMap((task) =>
+          deliveredTaskIds.has(task.id) && task.childThreadId != null ? [task.childThreadId] : [],
+        ),
+      ),
+    ];
+    const notes = yield* Effect.forEach(childThreadIds, (childThreadId) =>
+      projectionStore
+        .getDelegatedChildControls(childThreadId, {
+          taskIds: [],
+          windowSize: DELEGATED_CHILD_RUN_WINDOW,
+        })
+        .pipe(
+          Effect.map((child) => delegatedCompletionFollowUpNote(childThreadId, child)),
+          Effect.catchTags({
+            ProjectionStoreThreadNotFoundError: () => Effect.undefined,
+          }),
+        ),
+    );
+    return delegatedCompletionWakeDetail(
+      taskIds,
+      tasks,
+      notes.flatMap((note) => (note === undefined ? [] : [note])),
+    );
+  });
 
   const providerSessionIdFor = (input: {
     readonly adapter: ProviderAdapter.ProviderAdapter["Service"];
@@ -4368,7 +4435,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           occurredAt: now,
           payload: {
             ...message,
-            text: delegatedCompletionWakeDetail(remainingTaskIds, remainingTasks),
+            text: yield* delegatedCompletionWakeDetailWithFollowUps(
+              remainingTaskIds,
+              remainingTasks,
+            ).pipe(mapDispatchError(command)),
             delegatedCompletion: {
               parentRunId: parentRun.id,
               generation: delivery.generation,
@@ -8854,7 +8924,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? ""
         : delegatedCompletion === undefined
           ? command.text
-          : delegatedCompletionWakeDetail(delegatedCompletion.taskIds, projection.subagents);
+          : yield* delegatedCompletionWakeDetailWithFollowUps(
+              delegatedCompletion.taskIds,
+              projection.subagents,
+            ).pipe(mapDispatchError(command));
     const sourcePlanProjection =
       command.sourcePlanRef === undefined
         ? null
@@ -16938,12 +17011,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ? undefined
               : {
                   ...message,
-                  text: delegatedCompletionWakeDetail(
+                  text: yield* delegatedCompletionWakeDetailWithFollowUps(
                     taskIds,
                     input.parentProjection.subagents.map((task) =>
                       task.id === input.updatedTask.id ? input.updatedTask : task,
                     ),
-                  ),
+                  ).pipe(mapDelegatedCompletionError),
                   delegatedCompletion: {
                     parentRunId: input.parentRun.id,
                     generation: delivery.generation,

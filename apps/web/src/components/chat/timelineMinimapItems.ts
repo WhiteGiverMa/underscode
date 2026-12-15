@@ -50,6 +50,16 @@ function resolveFinalAssistantTextForTurn(
   let finalAssistantText: string | null = null;
   for (let index = userRowIndex + 1; index < rows.length; index += 1) {
     const row = rows[index];
+    if (row?.kind === "request-hop") {
+      if (row.reply) finalAssistantText = row.reply.message.text ?? null;
+      continue;
+    }
+    if (row?.kind === "request-turn-group") {
+      for (const hop of row.hops) {
+        if (hop.reply) finalAssistantText = hop.reply.message.text ?? null;
+      }
+      continue;
+    }
     if (row?.kind !== "message") {
       continue;
     }

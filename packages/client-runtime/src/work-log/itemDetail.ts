@@ -9,6 +9,7 @@ import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import {
   collectToolFilePaths,
+  isCodeEngineExecTool,
   isJavaScriptReplTool,
   truncatedCommandNotificationPrefix,
 } from "@t3tools/shared/toolActivity";
@@ -156,8 +157,8 @@ export function toolArgumentLanguage(
   if (key === "html") return "html";
   if (
     key === "code" &&
-    (isJavaScriptReplTool(tool?.toolName) ||
-      (tool?.toolName === "execute" && tool.nativeItemRef?.driver === "opencode"))
+    (isCodeEngineExecTool(tool?.toolName, tool?.nativeItemRef?.driver) ||
+      isJavaScriptReplTool(tool?.toolName))
   ) {
     return "typescript";
   }

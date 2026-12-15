@@ -419,7 +419,7 @@ export const make = Effect.gen(function* () {
   const desktopSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const policy = yield* DesktopUpdatePolicy.DesktopUpdatePolicy;
   // Any user can set the mock flag, so it never replaces an administrator's update source.
-  const mockUpdates = config.mockUpdates && policy.message === null;
+  const mockUpdates = !environment.underscode && config.mockUpdates && policy.message === null;
 
   const activeUpdateActionRef = yield* Ref.make<Option.Option<UpdateAction>>(Option.none());
   const installRunningBackendsRef = yield* Ref.make<
@@ -527,7 +527,7 @@ export const make = Effect.gen(function* () {
         appImage: Option.getOrUndefined(config.appImagePath),
         isDebPackage,
         manualInstall,
-        disabledByEnv: config.disableAutoUpdate,
+        disabledByEnv: !!environment.underscode || config.disableAutoUpdate,
         hasUpdateFeedConfig:
           Option.isSome(appUpdateYmlConfig) || mockUpdates || policy.feedUrl !== undefined,
       }),

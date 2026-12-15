@@ -18,6 +18,8 @@ const buttonVariants = cva(
           "h-7 gap-1.5 rounded-md px-[calc(--spacing(2)-1px)] text-xs before:rounded-[calc(var(--radius-md)-1px)] [&_svg:not([class*='size-'])]:size-3.5",
         default: "h-9 px-[calc(--spacing(3)-1px)] sm:h-8",
         icon: "size-9 sm:size-8",
+        "icon-compact":
+          "h-7 w-8 rounded-lg px-2 py-1.5 before:rounded-lg [&_svg]:mx-0 [&_svg:not([class*='size-'])]:size-4",
         "icon-lg": "size-10 sm:size-9",
         "icon-micro":
           "size-5 rounded-sm p-0 before:rounded-[calc(var(--radius-sm)-1px)] [&_svg:not([class*='size-'])]:size-3",
@@ -63,7 +65,9 @@ const buttonVariants = cva(
         "ghost-warning":
           "[--control-icon-color:currentColor] border-transparent text-warning-foreground/64 [:hover,[data-pressed]]:bg-warning/24 [:hover,[data-pressed]]:text-warning-foreground",
         glass:
-          "surface-glass [--control-icon-color:var(--contrast-muted-foreground)] rounded-full border-border/60 text-foreground shadow-sm before:rounded-full [:hover,[data-pressed]]:border-border",
+          "surface-glass [--control-icon-color:var(--contrast-muted-foreground)] rounded-full border-border/60 text-foreground shadow-sm transition-[background-color,border-color,box-shadow,scale] duration-150 before:rounded-full [:hover,[data-pressed],[data-popup-open]]:border-border [:hover,[data-popup-open]]:bg-[color-mix(in_srgb,color-mix(in_srgb,var(--foreground)_8%,var(--background))_95%,transparent)] dark:[:hover,[data-popup-open]]:bg-[color-mix(in_srgb,color-mix(in_srgb,var(--foreground)_11%,var(--background))_95%,transparent)] [&:not(:disabled):is(:active,[data-pressed])]:bg-[color-mix(in_srgb,color-mix(in_srgb,var(--foreground)_12%,var(--background))_96%,transparent)] dark:[&:not(:disabled):is(:active,[data-pressed])]:bg-[color-mix(in_srgb,color-mix(in_srgb,var(--foreground)_16%,var(--background))_96%,transparent)]",
+        "glass-compact":
+          "rounded-lg border-0 bg-[color-mix(in_srgb,var(--background)_92%,transparent)] text-foreground shadow-[0_0_0_0.5px_rgb(0_0_0/12%),0_1px_2px_-1px_rgb(0_0_0/8%),0_2px_4px_0_rgb(0_0_0/4%),0_2px_8px_var(--background)] backdrop-blur-[2px] transition-[background-color,box-shadow,scale] duration-150 before:rounded-lg not-supports-[((backdrop-filter:blur(1px))_or_(-webkit-backdrop-filter:blur(1px)))]:bg-background dark:shadow-[0_-0.5px_0_0_rgb(255_255_255/6%),0_0_0_0.5px_rgb(255_255_255/16%),0_1px_2px_0_rgb(0_0_0/30%),0_2px_4px_0_rgb(0_0_0/30%),0_2px_8px_var(--background)] [:hover,[data-popup-open]]:bg-[color-mix(in_srgb,color-mix(in_srgb,var(--foreground)_8%,var(--background))_95%,transparent)] [:hover,[data-popup-open]]:shadow-[0_0_0_0.5px_rgb(0_0_0/18%),0_1px_2px_-1px_rgb(0_0_0/10%),0_2px_4px_0_rgb(0_0_0/6%),0_2px_8px_var(--background)] dark:[:hover,[data-popup-open]]:bg-[color-mix(in_srgb,color-mix(in_srgb,var(--foreground)_11%,var(--background))_95%,transparent)] dark:[:hover,[data-popup-open]]:shadow-[0_-0.5px_0_0_rgb(255_255_255/10%),0_0_0_0.5px_rgb(255_255_255/24%),0_1px_2px_0_rgb(0_0_0/36%),0_2px_4px_0_rgb(0_0_0/36%),0_2px_8px_var(--background)] [&:not(:disabled):is(:active,[data-pressed])]:bg-[color-mix(in_srgb,color-mix(in_srgb,var(--foreground)_12%,var(--background))_96%,transparent)] dark:[&:not(:disabled):is(:active,[data-pressed])]:bg-[color-mix(in_srgb,color-mix(in_srgb,var(--foreground)_16%,var(--background))_96%,transparent)]",
         link: "border-transparent underline-offset-4 [:hover,[data-pressed]]:underline",
         "media-close":
           "[--control-icon-color:currentColor] border-transparent bg-black/65 text-white shadow-sm ring-1 ring-white/20 [:hover,[data-pressed]]:bg-black/80 focus-visible:ring-white",

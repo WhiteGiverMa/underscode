@@ -287,6 +287,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
           t3Home: "/tmp/t3-bootstrap-home",
           noBrowser: false,
           desktopBootstrapToken: "desktop-token",
+          desktopIdleShutdownMs: 600_000,
           tailscaleServeEnabled: false,
           tailscaleServePort: 443,
         }),
@@ -325,6 +326,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
                   T3CODE_NO_BROWSER: "true",
                   T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true",
                   T3CODE_LOG_WS_EVENTS: "true",
+                  T3CODE_DESKTOP_IDLE_SHUTDOWN_MS: "120000",
                 },
               }),
             ),
@@ -347,6 +349,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         noBrowser: true,
         startupPresentation: "browser",
         desktopBootstrapToken: "desktop-token",
+        desktopIdleShutdownMs: 0,
         autoBootstrapProjectFromCwd: true,
         logWebSocketEvents: true,
         tailscaleServeEnabled: false,
@@ -447,6 +450,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         noBrowser: true,
         startupPresentation: "headless",
         desktopBootstrapToken: undefined,
+        desktopIdleShutdownMs: 0,
         autoBootstrapProjectFromCwd: false,
         logWebSocketEvents: false,
         tailscaleServeEnabled: false,
@@ -470,6 +474,40 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     tailscaleServePort: Option.none<number>(),
     lan: Option.none<boolean>(),
   });
+
+  it.effect("takes the desktop port and idle policy from bootstrap over inherited settings", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-idle-" });
+      for (const bootstrap of [
+        makeDesktopBootstrap(),
+        makeDesktopBootstrap({ desktopIdleShutdownMs: 600_000 }),
+      ]) {
+        const config = yield* resolveServerConfig(
+          {
+            ...minimalWebFlags(baseDir),
+            mode: Option.some("desktop"),
+            port: Option.none(),
+            bootstrapFd: Option.some(yield* openBootstrapFd(bootstrap)),
+          },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: { T3CODE_PORT: "3885", T3CODE_DESKTOP_IDLE_SHUTDOWN_MS: "120000" },
+                }),
+              ),
+              NetService.layer,
+            ),
+          ),
+        );
+        expect(config.port).toBe(bootstrap.port);
+        expect(config.desktopIdleShutdownMs).toBe(bootstrap.desktopIdleShutdownMs ?? 0);
+      }
+    }),
+  );
 
   it.effect("binds, selects a port for and announces 127.0.0.1 when the host is localhost", () =>
     Effect.gen(function* () {

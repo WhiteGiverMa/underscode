@@ -8,12 +8,17 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type {
+  AgentPokeStreamEvent,
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ThreadId,
+} from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
-import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
+  BellRingIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   MessageCircleQuestionIcon,
@@ -23,9 +28,11 @@ import {
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
+import { serverEnvironment } from "../state/server";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
+  flashWindowAttention,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
@@ -71,6 +78,13 @@ interface WatchedEnvironment {
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
+interface WatchedPokeEnvironment {
+  enabled: boolean;
+  unsubscribe: () => void;
+}
+
+const MAX_REMEMBERED_POKE_IDS = 256;
+
 /**
  * Turns thread status transitions in every connected environment into sounds, in-app toasts,
  * and desktop notifications, and keeps the dock badge in step with the unread ones.
@@ -89,16 +103,28 @@ export function startThreadNotifications(
     }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
+  const pokeWatchers = new Map<EnvironmentId, WatchedPokeEnvironment>();
+  const seenPokeIds = new Set<string>();
   let notificationSequence = 0;
   let scopedProjectKeys: ReadonlySet<string> | null = null;
   const inProjectScope = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) =>
     scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${thread.projectId}`);
 
-  const visitedAtMs = (thread: EnvironmentThreadShell) =>
+  const rememberPokeId = (pokeId: string): boolean => {
+    if (seenPokeIds.has(pokeId)) return false;
+    seenPokeIds.add(pokeId);
+    if (seenPokeIds.size > MAX_REMEMBERED_POKE_IDS) {
+      const oldest = seenPokeIds.values().next().value;
+      if (oldest !== undefined) seenPokeIds.delete(oldest);
+    }
+    return true;
+  };
+
+  const visitedAtMs = (thread: Pick<EnvironmentThreadShell, "lastVisitedAt">) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
   const trackNotification = (
     environmentId: EnvironmentId,
-    thread: EnvironmentThreadShell,
+    thread: Pick<EnvironmentThreadShell, "id" | "lastVisitedAt">,
     notification: Notification,
   ) => {
     const tag = threadNotificationTag(environmentId, thread.id);
@@ -176,6 +202,44 @@ export function startThreadNotifications(
     setNotificationBadge(0);
   };
 
+  const showDesktopNotification = (input: {
+    environmentId: EnvironmentId;
+    thread: Pick<EnvironmentThreadShell, "id" | "lastVisitedAt">;
+    title: string;
+    body: string;
+    requireWindowsInteraction: boolean;
+  }) => {
+    if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+    const { environmentId, thread, title, body, requireWindowsInteraction } = input;
+    const threadRef = { environmentId, threadId: thread.id };
+    const windows = isWindowsPlatform(navigator.platform);
+    const tag = threadNotificationTag(environmentId, thread.id);
+    try {
+      const notification = new Notification(title, {
+        body,
+        // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
+        // trackNotification closes the thread's previous one instead.
+        tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
+        silent: true,
+        // Windows drops clicks after a toast moves into Notification Center.
+        requireInteraction: requireWindowsInteraction && windows,
+      });
+      trackNotification(environmentId, thread, notification);
+      notification.addEventListener("click", () => {
+        notification.close();
+        if (revealThreadPopout(threadRef)) return;
+        window.focus();
+        void window.desktopBridge?.revealWindow().catch(() => undefined);
+        void router.navigate({
+          to: "/$environmentId/$threadId",
+          params: { environmentId, threadId: thread.id },
+        });
+      });
+    } catch {
+      // Some browsers expose Notification but reject desktop presentation.
+    }
+  };
+
   const present = (
     environmentId: EnvironmentId,
     state: NotificationState,
@@ -190,7 +254,11 @@ export function startThreadNotifications(
         .has(threadKey({ environmentId, threadId: thread.id }))
     )
       return;
-    const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
+    const {
+      notificationMode: mode,
+      inAppNotificationsEnabled,
+      flashTaskbarOnAttention,
+    } = getClientSettings();
     const active = activeThread();
     const title =
       kind === "completion"
@@ -204,18 +272,28 @@ export function startThreadNotifications(
               : status === "request"
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
-    if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
-      );
-    }
     const threadRef = { environmentId, threadId: thread.id };
+    const windowFocused = document.visibilityState === "visible" && document.hasFocus();
+    const popoutFocused = isThreadPopoutFocused(threadRef);
+    const unfocusedAttention = Boolean(flashTaskbarOnAttention) && !windowFocused && !popoutFocused;
+    if (unfocusedAttention) {
+      flashWindowAttention();
+    }
+    if (hasNotificationSound(mode) || unfocusedAttention) {
+      void playNotificationSound(kind, () => {
+        const current = getClientSettings();
+        return (
+          hasNotificationSound(current.notificationMode) ||
+          (Boolean(current.flashTaskbarOnAttention) &&
+            !(document.visibilityState === "visible" && document.hasFocus()))
+        );
+      });
+    }
     // A thread watched in its own focused window needs no toast or OS notification.
-    if (isThreadPopoutFocused(threadRef)) return;
+    if (popoutFocused) return;
     if (
       inAppNotificationsEnabled &&
-      document.visibilityState === "visible" &&
-      document.hasFocus() &&
+      windowFocused &&
       // The main window has only a placeholder for a popped-out thread.
       (active.environmentId !== environmentId ||
         active.threadId !== thread.id ||
@@ -257,39 +335,98 @@ export function startThreadNotifications(
       openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
       return;
     }
-    if (
-      !hasDesktopNotifications(mode) ||
-      (document.visibilityState === "visible" && document.hasFocus()) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
-    )
+    if (!(hasDesktopNotifications(mode) || unfocusedAttention) || windowFocused) return;
+    showDesktopNotification({
+      environmentId,
+      thread,
+      title,
+      body: thread.title,
+      requireWindowsInteraction: kind === "completion",
+    });
+  };
+
+  const presentPoke = (environmentId: EnvironmentId, event: AgentPokeStreamEvent) => {
+    if (!rememberPokeId(event.pokeId)) return;
+    if (registry.get(serverEnvironment.settingsValueAtom(environmentId))?.agentPokeEnabled !== true)
       return;
-    const windows = isWindowsPlatform(navigator.platform);
-    const tag = threadNotificationTag(environmentId, thread.id);
-    try {
-      const notification = new Notification(title, {
-        body: thread.title,
-        // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
-        // trackNotification closes the thread's previous one instead.
-        tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,
-        silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: kind === "completion" && windows,
-      });
-      trackNotification(environmentId, thread, notification);
-      notification.addEventListener("click", () => {
-        notification.close();
-        if (revealThreadPopout(threadRef)) return;
-        window.focus();
-        void window.desktopBridge?.revealWindow().catch(() => undefined);
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: thread.id },
-        });
-      });
-    } catch {
-      // Some browsers expose Notification but reject desktop presentation.
+    const threadRef = { environmentId, threadId: event.threadId };
+    const toastKey = threadKey(threadRef);
+    if (registry.get(environmentThreadShells.hiddenThreadKeysAtom).has(toastKey)) return;
+
+    const soundKind = event.urgency === "normal" ? "completion" : "input";
+    void playNotificationSound(
+      soundKind,
+      () =>
+        registry.get(serverEnvironment.settingsValueAtom(environmentId))?.agentPokeEnabled === true,
+    );
+
+    const windowFocused = document.visibilityState === "visible" && document.hasFocus();
+    const popoutFocused = isThreadPopoutFocused(threadRef);
+    if (!windowFocused && !popoutFocused) {
+      flashWindowAttention();
     }
+    if (popoutFocused) return;
+
+    void getMessages().then((m) => {
+      if (
+        !pokeWatchers.get(environmentId)?.enabled ||
+        registry.get(serverEnvironment.settingsValueAtom(environmentId))?.agentPokeEnabled !==
+          true ||
+        registry.get(environmentThreadShells.hiddenThreadKeysAtom).has(toastKey) ||
+        isThreadPopoutFocused(threadRef)
+      )
+        return;
+      const trimmedTitle = event.threadTitle.trim();
+      const title = trimmedTitle.length > 0 ? trimmedTitle : m(msg("Agent notification"));
+      if (document.visibilityState === "visible" && document.hasFocus()) {
+        const active = activeThread();
+        const onAnotherThread =
+          active.environmentId !== environmentId ||
+          active.threadId !== event.threadId ||
+          isThreadPoppedOut(threadRef);
+        const toastId: ToastId = toastManager.add({
+          ...(onAnotherThread ? { onRemove: (): void => forgetToast(toastKey, toastId) } : {}),
+          type: event.urgency === "attention" ? "warning" : "info",
+          title,
+          description: event.message,
+          data: {
+            hideCopyButton: true,
+            leadingIcon: <BellRingIcon aria-hidden className="size-4 text-warning-foreground" />,
+          },
+          ...(onAnotherThread
+            ? {
+                actionProps: {
+                  children: m(msg("Open thread")),
+                  onClick: () => {
+                    toastManager.close(toastId);
+                    if (revealThreadPopout(threadRef)) return;
+                    void router.navigate({
+                      to: "/$environmentId/$threadId",
+                      params: { environmentId, threadId: event.threadId },
+                    });
+                  },
+                },
+              }
+            : {}),
+        });
+        if (onAnotherThread) {
+          openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
+        }
+        return;
+      }
+
+      const thread = watched.get(environmentId)?.previous.get(event.threadId)?.thread ?? {
+        id: event.threadId,
+        lastVisitedAt: null,
+      };
+      showDesktopNotification({
+        environmentId,
+        thread,
+        title,
+        body: event.message,
+        requireWindowsInteraction: event.urgency === "attention",
+      });
+    });
   };
 
   const observeThreads = (
@@ -432,9 +569,114 @@ export function startThreadNotifications(
     return entry;
   };
 
+  // Listeners that only exist while desktop alerts or sounds are active.
+  let appliedDesktopNotifications: boolean | null = null;
+  let appliedSound: boolean | null = null;
+  let stopModeListeners = () => {};
+  const applyMode = () => {
+    const { notificationMode, flashTaskbarOnAttention } = getClientSettings();
+    const anyPokeEnabled = [...pokeWatchers.values()].some((watcher) => watcher.enabled);
+    const wantsDesktopNotifications =
+      hasDesktopNotifications(notificationMode) ||
+      Boolean(flashTaskbarOnAttention) ||
+      anyPokeEnabled;
+    const wantsSound =
+      hasNotificationSound(notificationMode) || Boolean(flashTaskbarOnAttention) || anyPokeEnabled;
+    if (wantsDesktopNotifications === appliedDesktopNotifications && wantsSound === appliedSound) {
+      return;
+    }
+    appliedDesktopNotifications = wantsDesktopNotifications;
+    appliedSound = wantsSound;
+    stopModeListeners();
+    const stops: Array<() => void> = [];
+    if (wantsDesktopNotifications) {
+      const unsubscribeBadgeClear = window.desktopBridge?.onNotificationBadgeClear(clearPending);
+      window.addEventListener("focus", clearPending);
+      stops.push(() => {
+        unsubscribeBadgeClear?.();
+        window.removeEventListener("focus", clearPending);
+        if (!appliedDesktopNotifications) clearPending();
+      });
+    }
+    if (wantsSound) {
+      // Electron's default autoplay policy needs no gesture, unlike browsers.
+      if (window.desktopBridge) unlockNotificationAudio();
+      document.addEventListener("pointerdown", unlockNotificationAudio);
+      document.addEventListener("keydown", unlockNotificationAudio);
+      stops.push(() => {
+        document.removeEventListener("pointerdown", unlockNotificationAudio);
+        document.removeEventListener("keydown", unlockNotificationAudio);
+      });
+    }
+    stopModeListeners = () => {
+      for (const stop of stops) stop();
+    };
+  };
+
+  // Subscribe to the poke stream only on environments where the user turned pokes on, so default
+  // connections open zero extra RPC subscriptions.
+  const watchEnvironmentPokes = (environmentId: EnvironmentId): WatchedPokeEnvironment => {
+    let unsubscribeStream: (() => void) | null = null;
+    const stopStream = () => {
+      unsubscribeStream?.();
+      unsubscribeStream = null;
+    };
+    const entry: WatchedPokeEnvironment = {
+      enabled: false,
+      unsubscribe: () => {},
+    };
+    const unsubscribeSettings = registry.subscribe(
+      serverEnvironment.settingsValueAtom(environmentId),
+      (settings) => {
+        const nextEnabled = settings?.agentPokeEnabled === true;
+        if (nextEnabled === entry.enabled) return;
+        entry.enabled = nextEnabled;
+        if (nextEnabled) {
+          unsubscribeStream = registry.subscribe(
+            serverEnvironment.agentPokes({ environmentId, input: {} }),
+            (result) => {
+              if (AsyncResult.isSuccess(result)) {
+                presentPoke(environmentId, result.value);
+              }
+            },
+            { immediate: true },
+          );
+        } else {
+          stopStream();
+        }
+        applyMode();
+      },
+      { immediate: true },
+    );
+    entry.unsubscribe = () => {
+      unsubscribeSettings();
+      stopStream();
+    };
+    return entry;
+  };
+
+  const syncPokeWatchers = () => {
+    const activeIds = new Set(registry.get(environmentSummaries.environmentIdsAtom));
+    let changed = false;
+    for (const [environmentId, entry] of pokeWatchers) {
+      if (activeIds.has(environmentId)) continue;
+      entry.unsubscribe();
+      pokeWatchers.delete(environmentId);
+      changed = true;
+    }
+    for (const environmentId of activeIds) {
+      if (!pokeWatchers.has(environmentId)) {
+        pokeWatchers.set(environmentId, watchEnvironmentPokes(environmentId));
+      }
+    }
+    if (changed) applyMode();
+  };
+
   const syncEnvironments = () => {
-    const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
-    const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
+    const { notificationMode, inAppNotificationsEnabled, flashTaskbarOnAttention } =
+      getClientSettings();
+    const enabled =
+      notificationMode !== "off" || inAppNotificationsEnabled || Boolean(flashTaskbarOnAttention);
     if (!enabled) closeToasts(() => true);
     const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
     const activeIds = new Set(environmentIds);
@@ -458,40 +700,6 @@ export function startThreadNotifications(
       pending.delete(tag);
     }
     if (count !== pending.size) setNotificationBadge(pending.size);
-  };
-
-  // Listeners that only exist for some notification modes, rebuilt when the mode changes.
-  let appliedMode: ClientSettings["notificationMode"] | null = null;
-  let stopModeListeners = () => {};
-  const applyMode = () => {
-    const nextMode = getClientSettings().notificationMode;
-    if (nextMode === appliedMode) return;
-    appliedMode = nextMode;
-    stopModeListeners();
-    clearPending();
-    const stops: Array<() => void> = [];
-    if (hasDesktopNotifications(nextMode)) {
-      const unsubscribeBadgeClear = window.desktopBridge?.onNotificationBadgeClear(clearPending);
-      window.addEventListener("focus", clearPending);
-      stops.push(() => {
-        unsubscribeBadgeClear?.();
-        window.removeEventListener("focus", clearPending);
-        clearPending();
-      });
-    }
-    if (hasNotificationSound(nextMode)) {
-      // Electron's default autoplay policy needs no gesture, unlike browsers.
-      if (window.desktopBridge) unlockNotificationAudio();
-      document.addEventListener("pointerdown", unlockNotificationAudio);
-      document.addEventListener("keydown", unlockNotificationAudio);
-      stops.push(() => {
-        document.removeEventListener("pointerdown", unlockNotificationAudio);
-        document.removeEventListener("keydown", unlockNotificationAudio);
-      });
-    }
-    stopModeListeners = () => {
-      for (const stop of stops) stop();
-    };
   };
 
   const syncProjectScope = () => {
@@ -523,6 +731,7 @@ export function startThreadNotifications(
   ];
   const onSettings = () => {
     syncProjectScope();
+    syncPokeWatchers();
     applyMode();
     syncEnvironments();
   };
@@ -531,6 +740,7 @@ export function startThreadNotifications(
     environmentSummaries.environmentIdsAtom,
     () => {
       pruneRemovedEnvironments();
+      syncPokeWatchers();
       syncEnvironments();
     },
   );
@@ -551,6 +761,9 @@ export function startThreadNotifications(
     unsubscribeRoute();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
+    for (const entry of pokeWatchers.values()) entry.unsubscribe();
+    pokeWatchers.clear();
+    appliedDesktopNotifications = false;
     stopModeListeners();
     closeToasts(() => true);
   };

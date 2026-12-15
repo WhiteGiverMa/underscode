@@ -1,3 +1,6 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- WSL home paths are POSIX on every desktop host.
+import * as NodePath from "node:path";
+
 import type {
   DesktopAppBranding,
   DesktopAppStageLabel,
@@ -10,15 +13,19 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
+import type { UnderscodePaths } from "./Underscode.ts";
+import distribution from "../../package.json" with { type: "json" };
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
 import type { OtlpProtocol } from "@t3tools/shared/observability";
 
 export interface MakeDesktopEnvironmentInput {
+  readonly underscode?: UnderscodePaths | undefined;
   readonly dirname: string;
   readonly homeDirectory: string;
   readonly platform: NodeJS.Platform;
@@ -30,10 +37,22 @@ export interface MakeDesktopEnvironmentInput {
   readonly runningUnderArm64Translation: boolean;
 }
 
+export class DesktopWslHomeOverrideError extends Schema.TaggedError<DesktopWslHomeOverrideError>()(
+  "DesktopWslHomeOverrideError",
+  {
+    reason: Schema.Literals(["not-absolute", "root-directory", "contains-control-character"]),
+  },
+) {
+  override get message(): string {
+    return `Invalid T3CODE_WSL_HOME: ${this.reason}.`;
+  }
+}
+
 export class DesktopEnvironment extends Context.Service<
   DesktopEnvironment,
   {
     readonly path: Path.Path;
+    readonly underscode?: UnderscodePaths | undefined;
     readonly dirname: string;
     readonly platform: NodeJS.Platform;
     readonly processArch: string;
@@ -43,7 +62,12 @@ export class DesktopEnvironment extends Context.Service<
     readonly appPath: string;
     readonly resourcesPath: string;
     readonly homeDirectory: string;
+    readonly wslHomeOverride: Option.Option<string>;
+    readonly wslIdleShutdownMs: number;
+    readonly wslHomeOverrideInvalid?: boolean;
+    readonly wslEnvironmentLabelOverride: Option.Option<string>;
     readonly appDataDirectory: string;
+    readonly userDataDirectoryOverride: Option.Option<string>;
     readonly baseDir: string;
     readonly stateDir: string;
     readonly desktopSettingsPath: string;
@@ -65,6 +89,10 @@ export class DesktopEnvironment extends Context.Service<
     readonly devServerUrl: Option.Option<URL>;
     readonly devRemoteT3ServerEntryPath: Option.Option<string>;
     readonly configuredBackendPort: Option.Option<number>;
+    readonly desktopBackendPortRaw: Option.Option<string>;
+    readonly preferredBackendPort: Option.Option<number>;
+    readonly wslBackendPortRaw: Option.Option<string>;
+    readonly preferredWslBackendPort: Option.Option<number>;
     readonly commitHashOverride: Option.Option<string>;
     readonly otlpTracesUrl: Option.Option<string>;
     readonly otlpMetricsUrl: Option.Option<string>;
@@ -74,6 +102,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly otlpProtocol: OtlpProtocol;
     readonly branding: DesktopAppBranding;
     readonly displayName: string;
+    readonly disableCliInstall?: boolean;
     readonly appUserModelId: string;
     readonly linuxDesktopEntryName: string;
     readonly linuxApplicationsDir: string;
@@ -102,12 +131,14 @@ function resolveDesktopAppStageLabel(input: {
 export function resolveDesktopAppBranding(input: {
   readonly isDevelopment: boolean;
   readonly appVersion: string;
+  readonly baseNameOverride?: string | undefined;
 }): DesktopAppBranding {
   const stageLabel = resolveDesktopAppStageLabel(input);
+  const baseName = input.baseNameOverride?.trim() || APP_BASE_NAME;
   return {
-    baseName: APP_BASE_NAME,
+    baseName,
     stageLabel,
-    displayName: `${APP_BASE_NAME} (${stageLabel})`,
+    displayName: `${baseName} (${stageLabel})`,
   };
 }
 
@@ -141,13 +172,61 @@ function resolveDesktopRuntimeInfo(input: {
   };
 }
 
+const resolveWslHomeOverride = Effect.fn("desktop.environment.resolveWslHomeOverride")(function* (
+  override: Option.Option<string>,
+  rawOverride: Option.Option<string>,
+): Effect.fn.Return<Option.Option<string>, DesktopWslHomeOverrideError> {
+  if (
+    Option.isSome(rawOverride) &&
+    rawOverride.value.trim().length > 0 &&
+    /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(rawOverride.value)
+  ) {
+    return yield* new DesktopWslHomeOverrideError({ reason: "contains-control-character" });
+  }
+  if (Option.isNone(override)) return Option.none();
+  const value = override.value;
+  if (!value.startsWith("/")) {
+    return yield* new DesktopWslHomeOverrideError({ reason: "not-absolute" });
+  }
+  const normalized = NodePath.posix.normalize(value);
+  if (normalized === "/") {
+    return yield* new DesktopWslHomeOverrideError({ reason: "root-directory" });
+  }
+  return Option.some(normalized.replace(/\/+$/, ""));
+});
+
 const make = Effect.fn("desktop.environment.make")(function* (
   input: MakeDesktopEnvironmentInput,
-): Effect.fn.Return<DesktopEnvironment["Service"], Config.ConfigError, Path.Path> {
+): Effect.fn.Return<
+  DesktopEnvironment["Service"],
+  Config.ConfigError | DesktopWslHomeOverrideError,
+  Path.Path
+> {
   const path = yield* Path.Path;
   const config = yield* DesktopConfig.DesktopConfig;
+  // A bad secondary configuration must not prevent the Windows primary from starting.
+  const hasExplicitWslHomeOverride = Option.exists(
+    config.wslHomeOverrideRaw,
+    (value) => value.trim().length > 0,
+  );
+  const wslHomeOverride = input.underscode
+    ? Option.filter(
+        config.wslHomeOverrideRaw,
+        (value) =>
+          /^\/(?:[^/\s\x00-\x1f\x7f-\x9f]+\/)+\.underscode$/u.test(value) &&
+          NodePath.posix.normalize(value) === value,
+      )
+    : yield* resolveWslHomeOverride(config.wslHomeOverride, config.wslHomeOverrideRaw);
+  const wslHomeOverrideInvalid =
+    Boolean(input.underscode) && hasExplicitWslHomeOverride && Option.isNone(wslHomeOverride);
+  const preferredBackendPort = DesktopConfig.parseOptionalTcpPort(
+    Option.getOrUndefined(config.desktopBackendPortRaw),
+  ).port;
+  const preferredWslBackendPort = DesktopConfig.parseOptionalTcpPort(
+    Option.getOrUndefined(config.wslBackendPortRaw),
+  ).port;
   const homeDirectory = input.homeDirectory;
-  const devServerUrl = config.devServerUrl;
+  const devServerUrl = input.underscode ? Option.none<URL>() : config.devServerUrl;
   const isDevelopment = Option.isSome(devServerUrl);
   const appDataDirectory =
     input.platform === "win32"
@@ -157,11 +236,13 @@ const make = Effect.fn("desktop.environment.make")(function* (
       : input.platform === "darwin"
         ? path.join(homeDirectory, "Library", "Application Support")
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
-  const baseDir = resolveDesktopBaseDir({
-    homeDirectory,
-    joinPath: path.join,
-    t3Home: config.t3Home,
-  });
+  const baseDir =
+    input.underscode?.baseDir ??
+    resolveDesktopBaseDir({
+      homeDirectory,
+      joinPath: path.join,
+      t3Home: config.t3Home,
+    });
   const rootDir = path.resolve(input.dirname, "../../..");
   const appRoot = input.isPackaged ? input.appPath : rootDir;
   const serverRoot =
@@ -171,6 +252,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const branding = resolveDesktopAppBranding({
     isDevelopment,
     appVersion: input.appVersion,
+    baseNameOverride: input.underscode
+      ? distribution.productName
+      : Option.getOrUndefined(config.appNameOverride),
   });
   const displayName = branding.displayName;
   const stateDir = resolveDesktopStateDir({
@@ -186,6 +270,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const resourcesPath = input.resourcesPath;
 
   return DesktopEnvironment.of({
+    underscode: input.underscode,
     path,
     dirname: input.dirname,
     platform: input.platform,
@@ -196,7 +281,12 @@ const make = Effect.fn("desktop.environment.make")(function* (
     appPath: input.appPath,
     resourcesPath,
     homeDirectory,
+    wslHomeOverride,
+    wslIdleShutdownMs: config.wslIdleShutdownMs,
+    wslHomeOverrideInvalid,
+    wslEnvironmentLabelOverride: config.wslEnvironmentLabelOverride,
     appDataDirectory,
+    userDataDirectoryOverride: config.userDataDirectoryOverride,
     baseDir,
     stateDir,
     desktopSettingsPath: path.join(stateDir, "desktop-settings.json"),
@@ -220,6 +310,10 @@ const make = Effect.fn("desktop.environment.make")(function* (
     devServerUrl,
     devRemoteT3ServerEntryPath: config.devRemoteT3ServerEntryPath,
     configuredBackendPort: config.configuredBackendPort,
+    desktopBackendPortRaw: config.desktopBackendPortRaw,
+    preferredBackendPort,
+    wslBackendPortRaw: config.wslBackendPortRaw,
+    preferredWslBackendPort,
     commitHashOverride: config.commitHashOverride,
     otlpTracesUrl: config.otlpTracesUrl,
     otlpMetricsUrl: config.otlpMetricsUrl,
@@ -229,10 +323,13 @@ const make = Effect.fn("desktop.environment.make")(function* (
     otlpProtocol: config.otlpProtocol,
     branding,
     displayName,
-    appUserModelId: Option.getOrElse(config.appUserModelIdOverride, () =>
-      isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
-    ),
-    linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment),
+    disableCliInstall: !!input.underscode || config.disableCliInstall,
+    appUserModelId: input.underscode
+      ? distribution.appId
+      : Option.getOrElse(config.appUserModelIdOverride, () =>
+          isDevelopment ? "com.t3tools.t3code.dev" : "com.t3tools.t3code",
+        ),
+    linuxDesktopEntryName: resolveLinuxDesktopEntryName(isDevelopment, !!input.underscode),
     linuxApplicationsDir,
     desktopLauncherPath: config.desktopLauncherPath,
     appImagePath: config.appImagePath,

@@ -8413,7 +8413,11 @@
           [
             "term",
             "select",
-            { "cr": "solicitação de alteração", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "solicitação de alteração",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8422,7 +8426,11 @@
           [
             "term",
             "select",
-            { "cr": "solicitações de alteração", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "solicitações de alteração",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -13627,7 +13635,17 @@
   "ec4bf0bce12d6b9c": "Vinculando...",
   "3e42814d5a07cf27": "Vincular",
   "2fa87a620c5db1e0": "Vincular pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " quer mesclar em ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " quer mesclar em ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Não foi possível salvar o acesso dos mantenedores",
   "0132728080519974": [
     "Falha ao copiar o link ",
@@ -15279,7 +15297,14 @@
   "90084d8fffa782d8": "Vinculado por você",
   "d7ed527e069220cf": "Criado a partir desta thread",
   "8f6d43742110dd63": "Vinculado pelo agente",
-  "a3d03da7c8b9912e": ["vinculado", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "vinculado",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Encontrado na pilha",
   "edd5611a96a67013": "Dispensado",
   "3d6039f3e56f6448": "Aguardando o estado do host",
@@ -15312,10 +15337,24 @@
   "5f029a6440de2840": "Itens vinculados indisponíveis",
   "f4c3f09d10b451b3": "O ambiente da thread não está disponível.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " vinculado"], "other": [["count"], " vinculados"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " vinculado"],
+        "other": [["count"], " vinculados"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " aberto"], "other": [["count"], " abertos"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aberto"],
+        "other": [["count"], " abertos"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Acompanhando: o agente é ativado quando as verificações terminam, alguém comenta ou o branch entra em conflito",
   "15a560968264b0ed": "Abrir",
@@ -16004,7 +16043,16 @@
   "e05df18a60c4310e": "Política compartilhada",
   "1a242d5421628927": "Controla se o trabalho em segundo plano pode rodar depois que um intervalo inscrito dispara.",
   "77fdf9a4e5c0285d": "Atualiza o status dos branches remotos em segundo plano.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "segundo", "other": "segundos" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "segundo",
+        "other": "segundos"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervalo de saúde dos provedores",
   "bae66b38e31db722": "Atualiza a disponibilidade, as versões e o estado de autenticação dos provedores. As atualizações do catálogo de modelos seguem as verificações de atualização dos provedores.",
   "4105164e21ea3baf": "Monitor de energia do host",
@@ -19052,9 +19100,6 @@
   "f636a06002e8be68": "Imediato",
   "3f661cf6f276edfa": "Manter pressionado",
   "555bc7814e684f24": "Pressionar duas vezes",
-  "99143ca58211f28b": "Ocultar bem-sucedidas",
-  "729aee320c60dae6": "Ocultar todas",
-  "4163cfa6a394f351": "Zen",
   "85ac30df7483e3fa": "Só status",
   "f3941fb9826ff5bc": "Status e mensagens",
   "a6256e93c82bea1a": "Tudo",
@@ -19116,7 +19161,6 @@
   "707775b217e0ff0b": "Atalho de envio",
   "606a5e428d8689d7": "Comportamento de mensagens de acompanhamento",
   "a31a6194d7041928": "Abrir subagentes e chats paralelos em",
-  "9ef3a733ac26bb62": "Chamadas de ferramentas no chat",
   "a9790e6e86fd66cb": "Anúncios do leitor de tela",
   "b885cead8901c361": "Título da janela para leitor de tela",
   "6e01051c277edcf0": "Streaming de respostas",
@@ -19204,8 +19248,6 @@
   "8467ff4782eb3d00": "Painel lateral",
   "2843b5e02c1d158e": "Visualização principal",
   "67ade6d93560c517": "Leitor de tela",
-  "f81a46ae2bdf1781": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
-  "d9507e2ba61f5d8a": "Redefinir as chamadas de ferramentas no chat para o padrão",
   "c805c04e419a7bda": "O que o leitor de tela ouve da thread aberta: um turno começando, precisando de você e terminando. \"Status e mensagens\" adiciona o que o agente escreve antes da última mensagem. \"Tudo\" adiciona cada etapa.",
   "968e6c674606ef15": "Redefinir os anúncios do leitor de tela para o padrão",
   "e105b889a58b66db": "Começa o título da janela com o status da thread, como Precisa de aprovação, e o nome dela, para que leitores de tela os leiam primeiro quando você troca de app. Barras de tarefas, telas compartilhadas e rastreadores de tempo também o veem.",
@@ -21202,7 +21244,6 @@
   "cac7d70a0cd22347": "ocultar agrupar em execução monitoramento threads caixa de entrada barra lateral prateleira",
   "743dda5e37bdd614": "beta pastas projeto árvore barra lateral clássica",
   "43eeee8c6cc810b8": "beta barra lateral sem graça pasta linhas várias linhas branch pull request detalhes",
-  "87826b0c9c56666e": "ocultar chamadas de ferramentas comandos edições pesquisas registro de trabalho atividade chat silencioso zen só respostas finais",
   "c5fe746ec731243f": "acessibilidade a11y leitor de tela nvda jaws voiceover orca narrador fala anunciar ler em voz alta mensagens atividade etapas",
   "6a6e92b79568d715": "acessibilidade a11y leitor de tela nvda jaws voiceover orca narrador título da janela título da aba alt tab barra de tarefas status da thread ordem trabalhando aprovação",
   "88a0f175a2ee5030": "beta compartilhar convidado convite link colega acompanhar t3 connect túnel",
@@ -23568,6 +23609,180 @@
       {
         "one": ["Tentou pesquisar ferramentas do T3 ", ["count"], " vez"],
         "other": ["Tentou pesquisar ferramentas do T3 ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "77cfcdf0c342b880": "Uso da sessão",
+  "c76b30341f69d1a5": "Entrada / saída",
+  "7f3aee19a8eec228": [["input"], " tokens de entrada / ", ["output"], " de saída"],
+  "1adfdd96198cbffa": "Taxa de acertos do cache",
+  "397d5702cad3a3dd": "Custo",
+  "d0491cae0d477a73": "Thinking process",
+  "4baa19527f1fa2b9": "Think",
+  "24bd099886d7c66c": "Context",
+  "b2489e89336d3ac5": "Uncached",
+  "fba909f7151ca475": "Request in progress",
+  "8778fefa9886ef9e": "Total context input (uncached + read + write)",
+  "d8e463c59c12556f": "Prefix cache miss (0% hit)",
+  "36b98f7dba1cb684": "Cache read tokens and hit rate",
+  "318afdde6b153798": "Cache write tokens",
+  "f58fc3ead6fca690": "Output tokens (includes thinking)",
+  "0f4cb377f30536f8": "Request cost",
+  "9c49f3af6981fcdf": "Output throughput (tokens/s)",
+  "0ba9100ac25a75c3": "Request duration",
+  "31933c632b9fa56e": ["Worked ", ["duration"]],
+  "cb49673b45947296": "Completed",
+  "78f3f23a9f167c99": [["count"], " requests"],
+  "6d9e35f578d63286": "User",
+  "9e7efc7aa9e65225": "Assistant",
+  "d6ce7733a9f95c94": "Tool result",
+  "af8cf253663d2106": "System prompt",
+  "b9fbaa66e0d4cfe7": "System and tools",
+  "db32187778ba0cf4": ["Turn ", ["number"]],
+  "29f58b1010eb245a": "Unattributed",
+  "3e38a1728bc3bed7": "Raciocínio",
+  "82e3356ebdc2bca0": "Reconstructed history",
+  "eca07286affcc8d6": "Session details",
+  "25c6ecec7736869e": ["Detalhes da linha do tempo: ", ["preset"]],
+  "5a4988e07833fe75": "Cartões de solicitação: Ativados",
+  "3724b203c6fd41c1": "Cartões de solicitação: Desativados",
+  "afe68f77181062a0": "Detalhes da linha do tempo",
+  "e90a5d84eaf5045d": "Alternar cartões de solicitação",
+  "b447d6cc43e835b5": "Ativado",
+  "241603ef5e500e0e": "Comentários",
+  "ce7e66def2e69f2d": "Desativado",
+  "23246965362dfb72": "Transbordamento",
+  "fa9792ed49a32fc5": "Linha do tempo: Alternar nível de detalhes",
+  "e64ee6acfd18470d": "Linha do tempo: Alternar cartões de solicitação",
+  "809ffc98cbba4fcb": "Cartões de solicitação",
+  "08596098da1a7f14": "Recolher na parte inferior",
+  "7f40d688f4953228": "Escolha o nível de detalhes exibido na linha do tempo da sessão. Aprovações, perguntas e erros são sempre exibidos.",
+  "798baf010bfc580e": "Redefinir detalhes da linha do tempo para o padrão",
+  "91472e663033e920": [["preset"], ":"],
+  "ea7b3496edb9b3bb": "Agrupe o raciocínio, as chamadas de ferramentas e o uso de tokens de cada solicitação em um cartão.",
+  "fa04bd1bb1236aa4": "Redefinir cartões de solicitação para o padrão",
+  "b70161807d1d8e4f": "Mostrar um botão rápido de recolher na parte inferior quando um bloco expandido ultrapassar a borda inferior.",
+  "6a02178bd4e17abb": "Redefinir recolher na parte inferior para o padrão",
+  "2418e32afde270c2": "Recolher",
+  "b6ea4a10ee70ff5d": "linha do tempo cartões de solicitação uso registro de trabalho",
+  "d54573db30385026": "linha do tempo recolher inferior desativado transbordamento sempre",
+  "6017d3dd6cbd239f": "Segure para parar",
+  "d5e4a9aa183b9e3f": "Localizar na linha do tempo",
+  "e8c8cb88b1b5598b": "Parar interrompe o turno atual e seu trabalho em segundo plano.",
+  "2c7a1c1033e31709": "Mostrar em:",
+  "ff5854aa02574f5e": "Esquerda",
+  "211ff80603fc2216": "Centro",
+  "1489d709f5d74bca": "Direita",
+  "155057f66b03160d": "Estilo:",
+  "4c44b3387b645081": "Compacto",
+  "0a885c392172b070": "Cápsula",
+  "17b875b68b15c9d7": "Rolar até o fim",
+  "fc2d0ff1ecbcc05e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Notificou o usuário ", ["count"], " vez"],
+        "other": ["Notificou o usuário ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "270535ede02d5a14": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentou notificar o usuário ", ["count"], " vez"],
+        "other": ["Tentou notificar o usuário ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "d98137e526dfbb4d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Notificou o usuário",
+        "declined": "Recusou notificar o usuário",
+        "failed": "Falha ao notificar o usuário",
+        "inProgress": "Notificando o usuário",
+        "other": "Notificando o usuário",
+        "stopped": "Interrompeu a notificação ao usuário"
+      }
+    ]
+  ],
+  "fa1acaf626433c37": "Notificação do agente",
+  "817dfe5975e5d1c8": "Redefinir alertas de atenção na barra de tarefas para o padrão",
+  "7fd63f7217834352": "Alertas de atenção na barra de tarefas",
+  "0ca780eb2b54bb2c": "Redefinir notificações de cutucada do agente para o padrão",
+  "2834547fc102d448": "Notificações de cutucada do agente",
+  "f58f621806f960f6": "Piscar o ícone da barra de tarefas e tocar um alerta do sistema quando uma conversa terminar, falhar ou aguardar aprovação ou resposta enquanto esta janela estiver sem foco.",
+  "e772f98ac8e28673": "Permitir que os agentes enviem um alerta explícito com som, notificação e piscar na barra de tarefas quando precisarem da sua atenção.",
+  "f40e83209cb4c1f0": "piscar barra de tarefas dock sino som sem foco conclusão resposta aprovação falha atenção",
+  "7c7b8381e411e437": "cutucar poke notificar atenção alerta agente ferramenta som barra de tarefas",
+  "7c2996d9d5b368c2": [["count"], " operações"],
+  "420d636ca848b841": ["Onda ", ["wave"]],
+  "315a5a9d757eb279": "Código-fonte do Code Engine",
+  "735a55c3c72f005f": "Saída do Code Engine",
+  "659daa565f6092db": "Copiar saída",
+  "781a540523f29026": "(sem saída)",
+  "ff10f1d74de2e57d": "Recolher rastros",
+  "968c5d9dcb42d444": ["Expandir outros ", ["count"], " rastros"],
+  "318f19986a2c177b": [["count"], " rastros anteriores omitidos"],
+  "c6f40dc8fb84f5f5": ["Código de saída ", ["code"]],
+  "0452027d25cecd99": "Saída do comando",
+  "2a114c4f5385d50d": "Carregando a saída…",
+  "5d3da5cb08b16c80": ["Não foi possível carregar a saída: ", ["error"]],
+  "31d0ce6c2ab239dd": ["(sem saída, código de saída ", ["code"], ")"],
+  "24656ba7ebeeb843": "A API da área de transferência não está disponível ao copiar a saída.",
+  "a0545b5a7915aa9c": "Falha ao copiar a saída para a área de transferência.",
+  "14374bf4b44ea64c": "A API da área de transferência não está disponível ao copiar o código.",
+  "5f5cb4cbeefe67a0": "Falha ao copiar o código para a área de transferência.",
+  "754941db1678adf8": "Executar",
+  "808fcfd88b6b94c3": "Ver código",
+  "b80e9713e39ec97d": ["Saída ", ["count"], " linhas"],
+  "12116081ceccc778": ["Leu a skill ", ["path"], " e mais ", ["count"]],
+  "0d6a8b3e56a20c4e": ["Leu a skill ", ["path"]],
+  "a8741f5db9d12e7a": "Agrupado",
+  "dbb9037afdecdce9": "Completo",
+  "a55c8d86c4596364": "Agrupar o raciocínio e as chamadas de ferramentas em blocos de atividade recolhíveis.",
+  "c8cc7f5029f84ef0": "Mostrar o raciocínio e as chamadas de ferramentas em linha com as saídas recolhidas.",
+  "eb87e2c1962cf8d9": "Mostrar toda a atividade em linha com saída do shell, edições e raciocínio expandidos.",
+  "9bd8769988bcc967": "Visível",
+  "452e5c893507735f": "Manter os comentários intermediários do assistente na tela ou agrupá-los com a atividade quando agrupada.",
+  "951cf9bd66b5d708": "Redefinir o posicionamento dos comentários para o padrão",
+  "e762c9ce840ac08b": "chamadas de ferramentas no chat comandos edições buscas registro de trabalho atividade agrupado expandido completo grupo recolher",
+  "20cebf648e96bf67": "linha do tempo comentários visível agrupado atualizações do assistente",
+  "fe5a2e3b10fd8f07": "Core capabilities packaged as built-in extensions. They stay installed and expose extension points to the workspace.",
+  "a2a625a7573906f7": "Built-in",
+  "59f8d9dbdf8d6215": "Always on",
+  "c45308ac76639e7d": "Provides:",
+  "f41fbfb47a1f29c7": "Uses:",
+  "7d5e182467672d61": "Extensions",
+  "55f4fdf478dbcfc9": "extensions plugins built-in floating dock bottom collapse extension points",
+  "4022ef902af0bf61": "Timeline Floating Dock",
+  "c80e5dce419ce602": "extensions plugins floating dock pills slots layout direction reset",
+  "a687551b95a91cbc": "Bottom Boundary Collapse",
+  "81867eb8da70ca5a": "extensions plugins bottom boundary collapse off overflow always dock",
+  "2c3185562a414aea": "Shows a quick collapse pill in the floating dock when an expanded activity block spans past the bottom edge of the viewport.",
+  "648bedd723ded339": "Reset bottom boundary collapse to default",
+  "a4a1227ce75cebfa": "Manages the left, center, and right floating pill slots, stacking direction, and persisted layout at the bottom of the timeline.",
+  "8d072963b1de2e35": "Reset layout",
+  "2f9e285dc2241665": "Vertical",
+  "c5a6f76617c40874": "Horizontal",
+  "8c7c5f0051b11d9b": "Empty",
+  "16ee678ffb16c960": "Horizontal",
+  "1d6bcc11f9e5ed16": "Mover para depois",
+  "87d6061182df8bb4": "Vertical",
+  "8beffd98c6abbfdf": "Mover para antes",
+  "a1b8c4e5f0b9502a": "Layout:",
+  "e5c95e2f9535f66e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " chamada de ferramenta"],
+        "other": [["count"], " chamadas de ferramenta"]
       }
     ]
   ],

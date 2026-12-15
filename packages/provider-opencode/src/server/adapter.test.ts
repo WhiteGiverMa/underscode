@@ -1208,10 +1208,10 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           },
           {
             status: "completed",
-            input: { command: "pwd" },
+            input: { command: "pwd", shell: "bash", workdir: "/repo" },
             output: "/repo\n",
             title: "Working dir",
-            metadata: {},
+            metadata: { shell: "pwsh" },
             time: { start: 1, end: 2 },
           },
           errSt("pwd", "Command failed", 3),
@@ -1285,6 +1285,8 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           ["pwd", "pwd", "pwd", "pwd", "sleep 60", "sleep 90", "vp test"],
         );
         assert.equal(cmds[2]?.output, "/repo\n");
+        assert.equal(cmds[2]?.shell, "pwsh");
+        assert.equal(cmds[2]?.cwd, "/repo");
         assert.equal(cmds[3]?.output, "Command failed");
         assert.equal(cmds[6]?.exitCode, 1);
         assert.equal(

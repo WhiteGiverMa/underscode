@@ -1,13 +1,16 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import type { DesktopEnvironment } from "./DesktopEnvironment.ts";
+
 export class DesktopUserDataInitializationError extends Schema.TaggedError<DesktopUserDataInitializationError>()(
   "DesktopUserDataInitializationError",
   {
-    operation: Schema.Literals(["inspect", "read", "create-directory", "write"]),
+    operation: Schema.Literals(["validate", "inspect", "read", "create-directory", "write"]),
     resourcePath: Schema.String,
     category: Schema.String,
     cause: Schema.Defect(),
@@ -31,14 +34,44 @@ export class DesktopUserDataInitializationError extends Schema.TaggedError<Deskt
   }
 }
 
+export const resolveDesktopProfile = (environment: DesktopEnvironment["Service"]) =>
+  environment.underscode
+    ? Effect.succeed(environment.underscode.userDataDir)
+    : resolveUserDataPath(environment);
+
 export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPath")(
   function* (input: {
     readonly appDataDirectory: string;
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
+    readonly userDataDirectoryOverride: Option.Option<string>;
   }) {
-    const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    if (Option.isSome(input.userDataDirectoryOverride)) {
+      const overridePath = input.userDataDirectoryOverride.value;
+      const normalizedPath = path.normalize(overridePath);
+      const isAbsoluteOverride =
+        input.platform === "win32"
+          ? /^[A-Za-z]:[\\/]/u.test(normalizedPath) || normalizedPath.startsWith("\\\\")
+          : path.isAbsolute(normalizedPath);
+      const parsedRoot = path.parse(normalizedPath).root;
+      const category = !isAbsoluteOverride
+        ? "not-absolute"
+        : parsedRoot === normalizedPath
+          ? "filesystem-root"
+          : null;
+      if (category !== null) {
+        return yield* new DesktopUserDataInitializationError({
+          operation: "validate",
+          resourcePath: overridePath,
+          category,
+          cause: new Error(category),
+        });
+      }
+      return normalizedPath;
+    }
+
+    const fs = yield* FileSystem.FileSystem;
     const names = input.isDevelopment
       ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
       : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };

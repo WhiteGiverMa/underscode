@@ -8111,7 +8111,13 @@
   "82aeb2358dc16045": ["En attente de ", ["groups"]],
   "1bd9dfcadea4c554": ["Exécution de ", ["groups"]],
   "5caab9cd43475707": ["En attente de toi · ", ["kind"]],
-  "ece450a743ee54dc": ["En attente de toi · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "En attente de toi · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Attend ton action",
   "94d9357656f20c22": ["En attente de toi · ", ["tasks"]],
   "d0a56145cb89b208": "En attente d’un sous-agent",
@@ -13663,7 +13669,14 @@
   "9f93cd2411723c4a": "Appuyez longuement sur un fil. Choisissez « Plus » → « Ajouter au groupe » ou, s’il est déjà groupé, « Plus » → « Groupe ». Les forks et les fils lancés par l’agent rejoignent automatiquement le groupe. Les sous-agents restent à part.",
   "3842b7c563d94e76": "Appuyez longuement sur un fil. Dans « Plus » puis « Organiser » si présent, choisissez « Ajouter au groupe » ou « Déplacer vers le groupe ». Les forks et les fils lancés par l’agent rejoignent automatiquement le groupe. Les sous-agents restent à part.",
   "47cd1f3aafc890ef": [
-    ["count", "plural", { "one": [["shown"], " fil"], "other": [["shown"], " fils"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " fil"],
+        "other": [["shown"], " fils"]
+      }
+    ]
   ],
   "5ca008b1629ffacb": ["Pull requests : ", ["count"]],
   "3e9a8eef15d24479": "Affiche les fils du groupe.",
@@ -14317,6 +14330,42 @@
       }
     ]
   ],
+  "fc2d0ff1ecbcc05e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Utilisateur notifié ", ["count"], " fois"],
+        "other": ["Utilisateur notifié ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "270535ede02d5a14": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de notifier l’utilisateur ", ["count"], " fois"],
+        "other": ["Tentative de notifier l’utilisateur ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "d98137e526dfbb4d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Utilisateur notifié",
+        "declined": "Notification de l’utilisateur refusée",
+        "failed": "Échec de la notification de l’utilisateur",
+        "inProgress": "Notification de l’utilisateur",
+        "other": "Notification de l’utilisateur",
+        "stopped": "Notification de l’utilisateur arrêtée"
+      }
+    ]
+  ],
+  "12116081ceccc778": ["Lecture de la skill ", ["path"], " +", ["count"], " autres"],
+  "0d6a8b3e56a20c4e": ["Lecture de la skill ", ["path"]],
   "0bbbf11cb77ddc50": [
     [
       "status",

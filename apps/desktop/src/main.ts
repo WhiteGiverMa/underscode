@@ -50,6 +50,7 @@ import * as DesktopBackendPool from "./backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "./backend/DesktopLocalEnvironmentAuth.ts";
 import * as DesktopNetworkInterfaces from "./backend/DesktopNetworkInterfaces.ts";
 import * as DesktopEnvironment from "./app/DesktopEnvironment.ts";
+import { lockUnderscodePaths } from "./app/Underscode.ts";
 import * as DesktopManagedPolicy from "./app/DesktopManagedPolicy.ts";
 import * as DesktopLifecycle from "./app/DesktopLifecycle.ts";
 import * as DesktopLinuxUrlHandler from "./app/DesktopLinuxUrlHandler.ts";
@@ -93,6 +94,20 @@ if (process.argv.includes("--version")) {
   Electron.app.exit(0);
 }
 
+// The packaged entry point owns the distribution identity, even without the launcher.
+const underscode = Electron.app.isPackaged
+  ? lockUnderscodePaths({
+      home: Electron.app.getPath("home"),
+      appData: Electron.app.getPath("appData"),
+      env: process.env,
+    })
+  : undefined;
+if (underscode) {
+  NodeFS.mkdirSync(underscode.userDataDir, { recursive: true });
+  Electron.app.setPath("userData", underscode.userDataDir);
+  Electron.app.setPath("sessionData", underscode.userDataDir);
+}
+
 const layerDesktopEnvironment = Layer.unwrap(
   Effect.gen(function* () {
     const metadata = yield* Effect.service(ElectronApp.ElectronApp).pipe(
@@ -102,6 +117,7 @@ const layerDesktopEnvironment = Layer.unwrap(
     const processArch = yield* HostProcess.Architecture;
     return DesktopEnvironment.layer({
       dirname: __dirname,
+      underscode,
       homeDirectory: NodeOS.homedir(),
       platform,
       processArch,

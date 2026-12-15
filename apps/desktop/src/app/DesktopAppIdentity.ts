@@ -85,7 +85,7 @@ export const make = Effect.gen(function* () {
     return commitHash;
   });
 
-  const userDataPath = DesktopUserData.resolveUserDataPath(environment).pipe(
+  const userDataPath = DesktopUserData.resolveDesktopProfile(environment).pipe(
     Effect.provide(userDataContext),
   );
 

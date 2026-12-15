@@ -1497,6 +1497,20 @@ export const ServerLifecycleStreamEvent = Schema.Union([
 ]);
 export type ServerLifecycleStreamEvent = typeof ServerLifecycleStreamEvent.Type;
 
+export const AgentPokeUrgency = Schema.Literals(["normal", "attention"]);
+export type AgentPokeUrgency = typeof AgentPokeUrgency.Type;
+
+export const AgentPokeStreamEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  pokeId: TrimmedNonEmptyString,
+  threadId: ThreadId,
+  threadTitle: Schema.String,
+  message: TrimmedNonEmptyString,
+  urgency: AgentPokeUrgency,
+  occurredAt: IsoDateTime,
+});
+export type AgentPokeStreamEvent = typeof AgentPokeStreamEvent.Type;
+
 export const ServerProviderUpdatedPayload = Schema.Struct({
   providers: ServerProviders,
 });

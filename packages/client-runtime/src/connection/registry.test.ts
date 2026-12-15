@@ -1559,6 +1559,35 @@ describe("EnvironmentRegistry", () => {
     }),
   );
 
+  it.effect("parks a suspended platform bearer until an explicit reconnect", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness([]);
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        yield* registry.reconcilePlatform([
+          new BearerConnectionRegistration({
+            target: BEARER_TARGET,
+            profile: BEARER_PROFILE,
+            credential: new BearerConnectionCredential({ token: "old-bearer" }),
+            suspended: true,
+          }),
+        ]);
+
+        const parked = yield* registry.state(BEARER_TARGET.environmentId);
+        expect(parked.desired).toBe(false);
+        expect(parked.phase).toBe("available");
+        expect(yield* Ref.get(harness.sessions)).toHaveLength(0);
+
+        yield* registry.retryNow(BEARER_TARGET.environmentId);
+        yield* awaitConnectionState(
+          registry,
+          BEARER_TARGET.environmentId,
+          (state) => state.phase === "connected",
+        );
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
   it.effect("a replaced platform bearer reaches a connected session's HTTP requests", () =>
     Effect.gen(function* () {
       let failCredentialWrites = false;

@@ -144,4 +144,39 @@ describe("antigravityEditPatch", () => {
       /^@@ -1,300 \+1,300 @@/m,
     );
   });
+
+  it("normalizes single-chunk aliases and multi-chunk Edits into placed or snippet patches", () => {
+    const expected = `${header}@@ -10,1 +10,1 @@\n-const target = 10;\n+const target = 100;\n`;
+    const snippet = `${header}@@ -1,1 +1,1 @@ snippet, line unknown\n-const target = 10;\n+const target = 100;\n`;
+    for (const rawInput of [
+      { Path: path, Target: replace.TargetContent, Replacement: replace.ReplacementContent },
+      { path, old_str: replace.TargetContent, new_str: replace.ReplacementContent },
+      { Path: path, OldString: replace.TargetContent, NewString: replace.ReplacementContent },
+    ]) {
+      expect(antigravityEditPatch({ path, rawInput, readPreEditFile: () => file })).toBe(expected);
+      expect(antigravityEditPatch({ path, rawInput })).toBe(snippet);
+    }
+
+    const multiEdits = {
+      Path: path,
+      Edits: [
+        { Target: "const other = 15;\n", Replacement: "const other = 150;\n" },
+        { Target: "const target = 10;\n", Replacement: "const target = 100;\nconst added = 1;\n" },
+      ],
+    };
+    expect(antigravityEditPatch({ path, rawInput: multiEdits, readPreEditFile: () => file })).toBe(
+      [
+        header.trimEnd(),
+        "@@ -10,1 +10,2 @@",
+        "-const target = 10;",
+        "+const target = 100;",
+        "+const added = 1;",
+        "@@ -15,1 +16,1 @@",
+        "-const other = 15;",
+        "+const other = 150;",
+        "",
+      ].join("\n"),
+    );
+    expect(antigravityEditPatch({ path, rawInput: multiEdits })).toContain("snippet, line unknown");
+  });
 });

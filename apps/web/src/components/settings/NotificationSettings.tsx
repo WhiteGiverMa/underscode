@@ -1,5 +1,6 @@
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
-import { useGT, useMessages } from "gt-react";
+import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import { T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import {
@@ -9,9 +10,22 @@ import {
   unlockNotificationAudio,
 } from "../../threadNotifications";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
-import { SettingsRow } from "./settingsLayout";
+import { Switch } from "../ui/switch";
+import { ScopedSwitch } from "./ScopedSwitch";
+import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+
+function prepareAttentionAlertPermissions() {
+  unlockNotificationAudio();
+  if (
+    typeof Notification !== "undefined" &&
+    window.isSecureContext &&
+    Notification.permission === "default"
+  ) {
+    void settlePromise(() => Notification.requestPermission());
+  }
+}
 
 export function NotificationSettings() {
   const searchableSetting = useSearchableSetting();
@@ -82,5 +96,82 @@ export function NotificationSettings() {
         </Select>
       }
     />
+  );
+}
+
+export function NotificationAttentionSettings() {
+  const searchableSetting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+
+  return (
+    <>
+      <SettingsRow
+        {...searchableSetting("flash-taskbar-on-attention")}
+        description={
+          <T>
+            Flash the taskbar icon and ring a system alert when a thread finishes, fails, or waits
+            for approval or input while this window is unfocused.
+          </T>
+        }
+        resetAction={
+          settings.flashTaskbarOnAttention !== DEFAULT_UNIFIED_SETTINGS.flashTaskbarOnAttention ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset taskbar attention alerts to default`}
+              onClick={() =>
+                updateSettings({
+                  flashTaskbarOnAttention: DEFAULT_UNIFIED_SETTINGS.flashTaskbarOnAttention,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <Switch
+            checked={settings.flashTaskbarOnAttention}
+            onCheckedChange={(checked) => {
+              const enabled = Boolean(checked);
+              if (enabled) prepareAttentionAlertPermissions();
+              updateSettings({ flashTaskbarOnAttention: enabled });
+            }}
+            aria-label={gt`Taskbar attention alerts`}
+          />
+        }
+      />
+      <SettingsRow
+        {...searchableSetting("agent-poke-notifications")}
+        description={
+          <T>
+            Allow agents to send an explicit poke alert with a sound, notification, and taskbar
+            flash when they need your attention.
+          </T>
+        }
+        resetAction={
+          settings.agentPokeEnabled !== DEFAULT_UNIFIED_SETTINGS.agentPokeEnabled ? (
+            <SettingResetButton
+              ariaLabel={gt`Reset agent poke notifications to default`}
+              onClick={() =>
+                updateSettings({
+                  agentPokeEnabled: DEFAULT_UNIFIED_SETTINGS.agentPokeEnabled,
+                })
+              }
+            />
+          ) : null
+        }
+        control={
+          <ScopedSwitch
+            settingKeys={["agentPokeEnabled"]}
+            checked={settings.agentPokeEnabled}
+            onCheckedChange={(checked) => {
+              const enabled = Boolean(checked);
+              if (enabled) prepareAttentionAlertPermissions();
+              updateSettings({ agentPokeEnabled: enabled });
+            }}
+            aria-label={gt`Agent poke notifications`}
+          />
+        }
+      />
+    </>
   );
 }

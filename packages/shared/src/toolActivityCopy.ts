@@ -1,7 +1,7 @@
 import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-import { describeDynamicToolTitle, searchToolLabelParts } from "./toolActivity.ts";
+import { describeDynamicToolTitle, isSkillFilePath, searchToolLabelParts } from "./toolActivity.ts";
 
 /** @public */
 export function dynamicToolTitle(
@@ -9,8 +9,10 @@ export function dynamicToolTitle(
   input: unknown,
   retainedTitle?: string | null,
   resolve: M = mSource,
+  output?: unknown,
+  driver?: string | null,
 ): string | undefined {
-  const title = describeDynamicToolTitle(toolName, input, retainedTitle);
+  const title = describeDynamicToolTitle(toolName, input, retainedTitle, output, driver);
   switch (title?.kind) {
     case undefined:
       return undefined;
@@ -46,6 +48,11 @@ export function formatReadToolLabel(path: string, extraCount = 0, resolve: M = m
     return extraCount > 0
       ? resolve(msg`Read file +${{ count: extraCount }} more`)
       : resolve(msg("Read file"));
+  }
+  if (isSkillFilePath(trimmed)) {
+    return extraCount > 0
+      ? resolve(msg`Read skill ${{ path: trimmed }} +${{ count: extraCount }} more`)
+      : resolve(msg`Read skill ${{ path: trimmed }}`);
   }
   return extraCount > 0
     ? resolve(msg`Read ${{ path: trimmed }} +${{ count: extraCount }} more`)

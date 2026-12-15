@@ -166,6 +166,14 @@ describe("persistClientSettingsPatch", () => {
 });
 
 describe("mergeEnvironmentSettings", () => {
+  it("uses the connected environment's poke switch even with stale client settings", () => {
+    for (const agentPokeEnabled of [true, false]) {
+      const client = { ...DEFAULT_CLIENT_SETTINGS, agentPokeEnabled: !agentPokeEnabled };
+      const server = { ...DEFAULT_SERVER_SETTINGS, agentPokeEnabled };
+      expect(mergeEnvironmentSettings(server, client).agentPokeEnabled).toBe(agentPokeEnabled);
+    }
+  });
+
   it("keeps server settlement settings when legacy client data contains retired keys", () => {
     const serverSettings = {
       ...DEFAULT_SERVER_SETTINGS,
@@ -237,4 +245,29 @@ it("uses the environment's model preferences after migration, including empty li
   );
   expect(merged.favorites).toEqual([]);
   expect(merged.providerModelPreferences).toEqual({});
+});
+
+it("persists timeline process mode, commentary, request cards, and bottom collapse", async () => {
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  await persistClientSettingsPatch({
+    timelineProcessMode: "expanded",
+    timelineCommentary: "grouped",
+    timelineRequestCards: false,
+    timelineBottomCollapse: "always",
+  });
+
+  expect(getClientSettings()).toMatchObject({
+    timelineProcessMode: "expanded",
+    timelineCommentary: "grouped",
+    timelineRequestCards: false,
+    timelineBottomCollapse: "always",
+  });
+  expect(persistenceMocks.setClientSettings).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      timelineProcessMode: "expanded",
+      timelineCommentary: "grouped",
+      timelineRequestCards: false,
+      timelineBottomCollapse: "always",
+    }),
+  );
 });

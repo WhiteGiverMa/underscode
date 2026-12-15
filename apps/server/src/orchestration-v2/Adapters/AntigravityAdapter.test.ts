@@ -609,6 +609,7 @@ const openRunningCommand = Effect.fn("openRunningCommand")(function* (
     command,
     prompts,
     awaitPromptSettled,
+    releaseFirstPrompt: Deferred.succeed(steered, undefined),
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
   };
 });
@@ -1618,6 +1619,153 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "keeps a held prompt alive past 30 minutes only while the native task log advances",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("agy-progress-");
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 5000, NotificationTimeoutSeconds: 600 },
+          { profileDirectory: profile.dir, agentVersion: "1.5.26", holdsFirstPrompt: true },
+        );
+        const turn = yield* agy.thread.startTurn("Run the long check");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        const terminal = yield* turn
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        for (const minute of [15, 30, 45]) {
+          yield* profile.writeFile(SESSION_ID, "tasks", "task-1914.log", "x".repeat(minute));
+          yield* TestClock.adjust("15 minutes");
+          assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
+          assert.isUndefined(terminal.pollUnsafe());
+        }
+        yield* agy.send(u.cmdDone(agy.command));
+        yield* agy.send(u.msg("Verification finished."));
+        yield* agy.send(AGY_USAGE);
+        yield* agy.releaseFirstPrompt;
+        assert.equal((yield* Fiber.join(terminal)).status, "completed");
+        assert.include(agy.harness.assistantText(turn), "Verification finished.");
+        assert.equal(agy.spawnCount(), 1);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "releases a silent open prompt without terminating a background command or its wake",
+    () =>
+      Effect.gen(function* () {
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 5000, NotificationTimeoutSeconds: 600 },
+          { agentVersion: "1.5.26", holdsFirstPrompt: true },
+        );
+        const turn = yield* agy.thread.startTurn("Run the long check");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        const terminal = yield* turn
+          .awaitTerminal()
+          .pipe(Effect.forkScoped({ startImmediately: true }));
+        yield* TestClock.adjust("15 minutes");
+        assert.equal(yield* Queue.take(agy.inactivityChecks), "rearm");
+        assert.isUndefined(terminal.pollUnsafe());
+        yield* TestClock.adjust("15 minutes");
+        assert.equal(yield* Queue.take(agy.inactivityChecks), "retired");
+        const released = yield* Fiber.join(terminal);
+        assert.equal(released.status, "failed");
+        assert.include(released.failure?.message ?? "", "leaving background commands running");
+        assert.isTrue(yield* Deferred.isDone(agy.prompts[0]!.released!));
+        assert.isTrue(yield* agy.harness.session.hasPendingBackgroundWork!);
+        yield* agy.send(u.cmdDone(agy.command));
+        assert.lengthOf(agy.offers, 1);
+        assert.equal(agy.spawnCount(), 1);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "backfills immediate and delayed edit_file diffs across a steer and a kindless terminal update",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile("agy-edit-");
+        const single = "call_17139873369131314407";
+        const multi = "call_17139873369131314584";
+        const step = (index: number, file: string, edits: Record<string, unknown>) =>
+          tStep(index, "PLANNER_RESPONSE", undefined, {
+            source: "MODEL",
+            tool_calls: [{ name: "edit_file", args: { Path: "G:\\workspace\\" + file, ...edits } }],
+          });
+        const first = step(41, "bridge.mjs", { Target: "port = 1", Replacement: "port = 2" });
+        const second = step(42, "provider.ts", {
+          Edits: [
+            { Target: "retry = 1", Replacement: "retry = 3" },
+            { Target: "delay = 500", Replacement: "delay = 700" },
+          ],
+        });
+        const write = (...steps: ReadonlyArray<unknown>) =>
+          profile.writeFile(
+            SESSION_ID,
+            "logs",
+            "transcript_full.jsonl",
+            steps.map((entry) => encodeJson(entry)).join("\n") + "\n",
+          );
+        yield* write(first);
+        const edit = (
+          id: string,
+          file: string,
+          status: "completed" | "in_progress",
+        ): EffectAcpSchema.SessionUpdate => ({
+          sessionUpdate: "tool_call",
+          toolCallId: id,
+          kind: "edit",
+          status,
+          title: "Running edit_file",
+          locations: [{ path: "/G:/workspace/" + file }],
+          rawInput: { file_path: "/G:/workspace/" + file },
+        });
+        const agy = yield* openRunningCommand(
+          {},
+          {
+            profileDirectory: profile.dir,
+            agentVersion: "1.5.25",
+            holdsFirstPrompt: true,
+            initialToolCalls: [
+              edit(single, "bridge.mjs", "completed"),
+              edit(multi, "provider.ts", "in_progress"),
+            ],
+            onFollowUpPrompt: ({ send }) =>
+              send({
+                sessionUpdate: "tool_call_update",
+                toolCallId: multi,
+                status: "completed",
+                rawOutput: "Tool execution",
+              }).pipe(Effect.as(END_TURN)),
+          },
+        );
+        const turn = yield* agy.thread.startTurn("Apply edits");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        yield* write(first, second);
+        yield* turn.steer("Continue");
+        yield* turn.awaitTerminal();
+        const diff = (id: string) =>
+          agy.harness.turnItems(turn).findLast((item) => item.nativeItemRef?.nativeId === id);
+        assert.include(diff(single), {
+          type: "file_change",
+          oldStr: "port = 1",
+          newStr: "port = 2",
+        });
+        assert.include(diff(multi), {
+          type: "file_change",
+          oldStr: "retry = 1\n...\ndelay = 500\n",
+          newStr: "retry = 3\n...\ndelay = 700\n",
+        });
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect("handles two parallel background commands finishing 500 ms apart", () =>
     Effect.gen(function* () {
       const profile = yield* makeAgyProfile("t3-agy-race-");
@@ -2081,6 +2229,81 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           assert.isBelow(firstReplyItem!.ordinal, persistedSteer!.ordinal);
           assert.isBelow(persistedSteer!.ordinal, secondReplyItem!.ordinal);
         }).pipe(Effect.provide(layerIngest)),
+    );
+
+    it.effect(
+      "releases the read steer prefix without splitting a named reply on receipt changes",
+      () =>
+        Effect.gen(function* () {
+          const profile = yield* makeAgyProfile("agy-receipt-");
+          yield* profile.writeJson(SESSION_ID, "messages", "read.json", {});
+          const agy = yield* openRunningCommand(
+            {},
+            {
+              profileDirectory: profile.dir,
+              agentVersion: "1.5.26",
+              holdsFirstPrompt: true,
+              initialToolCalls: [],
+              skipInitialReply: true,
+              skipInitialUsage: true,
+            },
+          );
+          const turn = yield* agy.thread.startTurn("Plan");
+          yield* agy.send(u.thought("Planning"));
+          yield* agy.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) => e.turnItem.type === "reasoning",
+          );
+          for (const id of ["a", "b"]) {
+            const content = "Steer " + id;
+            yield* turn.steer(content, { messageId: MessageId.make(id) });
+            yield* profile.writeJson(SESSION_ID, "messages", "native-" + id + ".json", {
+              id: "native-" + id,
+              sender: "user",
+              priority: "MESSAGE_PRIORITY_HIGH",
+              content,
+            });
+          }
+          const read = (value: string) =>
+            profile.writeFile(SESSION_ID, "messages", "read.json", value);
+          const answer = (messageId: string, text: string) =>
+            agy.send({
+              sessionUpdate: "agent_message_chunk",
+              messageId,
+              content: { type: "text", text },
+            });
+          yield* agy.send(AGY_USAGE);
+          yield* read('{"native-a":true}');
+          yield* answer("reply-a", "A");
+          yield* agy.harness.awaitEventOf(
+            "steer.updated",
+            (e) => e.messageId === "a" && e.status === "completed",
+          );
+          yield* read("{broken");
+          yield* answer("reply-a", " still");
+          yield* read('{"native-a":true,"native-b":true}');
+          yield* answer("reply-a", " answering");
+          yield* agy.send({ ...AGY_USAGE, used: 11_000 });
+          assert.isFalse(
+            steerEvents(agy.harness.events()).some(
+              ([id, status]) => id === "b" && status === "completed",
+            ),
+          );
+          yield* answer("reply-b", "B");
+          yield* agy.send({ ...AGY_USAGE, used: 12_000 });
+          yield* agy.releaseSteer;
+          yield* turn.awaitTerminal();
+          assert.deepEqual(steerEvents(agy.harness.events()), [
+            [MessageId.make("a"), "pending", false],
+            [MessageId.make("b"), "pending", false],
+            [MessageId.make("a"), "completed", true],
+            [MessageId.make("b"), "completed", true],
+          ]);
+          assert.includeMembers(finalAssistantTexts(agy.harness.events()), [
+            "A still answering",
+            "B",
+          ]);
+        }).pipe(Effect.provide(layerSession)),
     );
 
     it.effect("keeps the answer to a steer final when the wakeup runs a tool before replying", () =>

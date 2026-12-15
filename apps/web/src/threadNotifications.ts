@@ -81,6 +81,10 @@ export function setNotificationBadge(count: number) {
   void bridge?.setNotificationBadge({ count, image }).catch(() => undefined);
 }
 
+export function flashWindowAttention() {
+  void window.desktopBridge?.flashAttention?.().catch(() => undefined);
+}
+
 let audioContext: AudioContext | undefined;
 const buffers = new Map<string, Promise<AudioBuffer>>();
 /** When each sound's current playback ends, on the audio context's clock. */

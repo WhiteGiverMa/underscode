@@ -2,12 +2,14 @@ import {
   AuthStandardClientScopes,
   EnvironmentId,
   type DesktopBridge,
+  type DesktopEnvironmentBootstrap,
   type DesktopSshEnvironmentBootstrap,
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import { afterEach, vi } from "vite-plus/test";
 import {
   ConnectionBlockedError,
@@ -19,10 +21,14 @@ import {
   canReuseCachedPlatformRegistration,
   isRejectedSecondaryBootstrap,
   nextRejectedSecondaryBootstrap,
+  prepareDesktopLocalEnvironment,
   prepareDesktopSshEnvironment,
   provisionDesktopSshEnvironment,
   secondaryRegistrationsToRetainAfterTopologyRead,
+  storedSuspendedSecondaryRegistration,
+  suspendedSecondaryRegistration,
 } from "./platform.ts";
+import { rememberDesktopLocalEnvironment } from "./desktopLocal.ts";
 import { APP_VERSION } from "../branding.ts";
 
 const TARGET: DesktopSshEnvironmentTarget = {
@@ -121,6 +127,134 @@ function makeBridge(
     },
   } as unknown as DesktopBridge;
 }
+
+describe("desktop local suspension", () => {
+  it.effect("does not fall back to a stale WSL profile when waking is unavailable", () =>
+    Effect.gen(function* () {
+      vi.stubGlobal("window", {});
+      const error = yield* Effect.flip(
+        prepareDesktopLocalEnvironment({
+          connectionId: "local:wsl:Ubuntu",
+          expectedEnvironmentId: EnvironmentId.make("environment-wsl"),
+        }),
+      );
+      expect(error).toMatchObject({ reason: "endpoint-unavailable" });
+    }),
+  );
+
+  it.effect("checks the woken environment before exchanging its bootstrap at the new address", () =>
+    Effect.gen(function* () {
+      const expectedEnvironmentId = EnvironmentId.make("environment-wsl");
+      const httpBaseUrl = "http://127.0.0.1:3886/";
+      const wsBaseUrl = "ws://127.0.0.1:3886/";
+      const values = new Map<string, string>();
+      const bootstrap = {
+        id: "wsl:Ubuntu",
+        runningDistro: "Ubuntu",
+        label: "Ubuntu",
+        httpBaseUrl,
+        wsBaseUrl,
+      };
+      vi.stubGlobal("window", {
+        desktopBridge: {
+          getClientPlatform: () => "win32",
+          ensureLocalEnvironmentRunning: async () => {},
+          getLocalEnvironmentBootstraps: () => [{ ...bootstrap, bootstrapToken: "new-bootstrap" }],
+        },
+        localStorage: {
+          getItem: (key: string) => values.get(key) ?? null,
+          setItem: (key: string, value: string) => values.set(key, value),
+        },
+      });
+      const calls: string[] = [];
+      let actual = EnvironmentId.make("different-environment");
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        calls.push(url.href);
+        return url.pathname === "/oauth/token"
+          ? Response.json({
+              access_token: "fresh",
+              issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              token_type: "Bearer",
+              expires_in: 3600,
+              scope: AuthStandardClientScopes.join(" "),
+            })
+          : Response.json({
+              environmentId: actual,
+              label: "Ubuntu",
+              platform: { os: "linux", arch: "x64" },
+              serverVersion: "0.0.0-test",
+              capabilities: { repositoryIdentity: true },
+            });
+      });
+      const wake = prepareDesktopLocalEnvironment({
+        connectionId: "local:wsl:Ubuntu",
+        expectedEnvironmentId,
+      });
+      expect(yield* Effect.flip(wake)).toMatchObject({ reason: "configuration" });
+      expect(calls).toEqual([`${httpBaseUrl}.well-known/t3/environment`]);
+      expect(storedSuspendedSecondaryRegistration(bootstrap)).toBeNull();
+      actual = expectedEnvironmentId;
+      const prepared = Option.getOrThrow(yield* wake);
+      expect(prepared.profile).toMatchObject({ httpBaseUrl, wsBaseUrl, environmentId: actual });
+      expect(prepared.credential).toMatchObject({ token: "fresh" });
+      expect(calls.at(-1)).toBe(`${httpBaseUrl}oauth/token`);
+      expect(storedSuspendedSecondaryRegistration(bootstrap)?.profile).toEqual(prepared.profile);
+    }),
+  );
+
+  it("restores suspended WSL registrations across reloads and keeps cached registrations asleep until a fresh token arrives", () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (key: string) => values.get(key) ?? null,
+        setItem: (key: string, value: string) => values.set(key, value),
+      },
+    });
+    const environmentId = EnvironmentId.make("environment-wsl");
+    const bootstrap: DesktopEnvironmentBootstrap = {
+      id: "wsl:Ubuntu",
+      label: "WSL (Ubuntu)",
+      runningDistro: "Ubuntu",
+      httpBaseUrl: "http://127.0.0.1:3774/",
+      wsBaseUrl: "ws://127.0.0.1:3774/",
+    };
+    rememberDesktopLocalEnvironment({
+      bootstrap: { ...bootstrap, bootstrapToken: "tok" },
+      environmentId,
+      label: bootstrap.label,
+    });
+    const restored = storedSuspendedSecondaryRegistration(bootstrap)!;
+    expect(restored).toMatchObject({
+      _tag: "BearerConnectionRegistration",
+      suspended: true,
+      target: { environmentId },
+    });
+    expect(
+      storedSuspendedSecondaryRegistration({
+        ...bootstrap,
+        httpBaseUrl: "http://127.0.0.1:3775/",
+        wsBaseUrl: "ws://127.0.0.1:3775/",
+      })?.suspended,
+    ).toBe(true);
+
+    const sig = "http://127.0.0.1:3774/|ws://127.0.0.1:3774/";
+    expect(
+      suspendedSecondaryRegistration({
+        cached: { signature: sig, registration: restored },
+        bootstrap,
+        endpointSignature: sig,
+      })?.suspended,
+    ).toBe(true);
+    expect(
+      suspendedSecondaryRegistration({
+        cached: { signature: sig, registration: restored },
+        bootstrap: { ...bootstrap, bootstrapToken: "fresh" },
+        endpointSignature: sig,
+      }),
+    ).toBeNull();
+  });
+});
 
 describe("desktop SSH pairing", () => {
   it.effect(

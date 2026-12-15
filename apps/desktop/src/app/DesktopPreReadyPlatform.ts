@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as Electron from "electron";
+import distribution from "../../package.json" with { type: "json" };
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
@@ -43,6 +44,7 @@ export const resolveEarlyLinuxElectronOptionsFromProcess = (
   homeDirectory: string,
 ): DesktopEarlyElectronStartup.EarlyLinuxElectronOptions =>
   DesktopEarlyElectronStartup.resolveEarlyLinuxElectronOptions({
+    isPackaged: Electron.app.isPackaged,
     env: process.env,
     homeDirectory,
     joinPath: NodePath.posix.join,
@@ -168,11 +170,12 @@ export const make = Effect.gen(function* () {
           desktopEntryPath,
           renderUrlHandlerDesktopEntry({
             displayName: resolveDesktopAppBranding({
+              baseNameOverride: Electron.app.isPackaged ? distribution.productName : undefined,
               isDevelopment: linux.isDevelopment,
               appVersion: Electron.app.getVersion(),
             }).displayName,
             execTarget,
-            scheme: ElectronProtocol.getDesktopScheme(linux.isDevelopment),
+            scheme: ElectronProtocol.getDesktopScheme(linux.isDevelopment, Electron.app.isPackaged),
             ...(iconPath === undefined ? {} : { iconPath }),
           }),
           "utf8",

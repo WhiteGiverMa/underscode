@@ -16,6 +16,7 @@ interface RevealInputs {
   readonly listReady: boolean;
   readonly historyLoading: boolean;
   readonly historyError: string | null;
+  readonly animated: boolean;
   readonly contentInsetEndAdjustment: number;
   readonly container: HTMLElement | null;
 }
@@ -51,6 +52,7 @@ function revealThreadFindMatch(
     listReady,
     historyLoading,
     historyError,
+    animated,
     contentInsetEndAdjustment,
     container,
   } = inputs;
@@ -80,7 +82,7 @@ function revealThreadFindMatch(
       const delta = currentRange.getBoundingClientRect().top - pinned.top;
       const scroll = listRef.current?.getState?.().scroll;
       if (Math.abs(delta) >= 1 && typeof scroll === "number")
-        listRef.current?.scrollToOffset({ offset: scroll + delta, animated: false });
+        listRef.current?.scrollToOffset({ offset: scroll + delta, animated });
     };
     pagingPosition.entries = entries;
     restore();
@@ -96,6 +98,7 @@ function revealThreadFindMatch(
   if (historyError) state.pagingPosition = null;
   if (state.revealedMatch === matchKey) return;
   if (!listReady || rowIndex < 0) return;
+  const rowOnly = range === null;
   const materialize = () => {
     const previous = state.positioning;
     if (
@@ -110,7 +113,7 @@ function revealThreadFindMatch(
     void list
       .scrollToIndex({
         index: rowIndex,
-        animated: false,
+        animated,
         viewOffset: FIND_MATCH_VIEW_MARGIN,
       })
       .then(() => {
@@ -118,6 +121,7 @@ function revealThreadFindMatch(
 
         state.positionedEntries = entries;
         state.settledMatch = matchKey;
+        if (rowOnly) state.revealedMatch = matchKey;
         revealAgain();
       });
   };
@@ -173,7 +177,7 @@ function revealThreadFindMatch(
   state.revealedMatch = matchKey;
   if (historyLoading) state.pagingPosition = { key: matchKey, entries, top: rect.top - delta };
   if (Math.abs(delta) >= 1 && typeof scroll === "number") {
-    list?.scrollToOffset({ offset: scroll + delta, animated: false });
+    list?.scrollToOffset({ offset: scroll + delta, animated });
     requestAnimationFrame(() => {
       if (!stillCurrent()) return;
       if (
@@ -197,6 +201,7 @@ export function useThreadFindNavigation({
   listRef,
   contentInsetEndAdjustment,
   listReady,
+  animated = false,
   historyControls,
   deferredTurnKey = null,
 }: {
@@ -209,6 +214,7 @@ export function useThreadFindNavigation({
   listRef: RefObject<LegendListRef | null>;
   contentInsetEndAdjustment: number;
   listReady: boolean;
+  animated?: boolean;
   historyControls?:
     | {
         readonly hasMoreHistory: boolean;
@@ -238,6 +244,7 @@ export function useThreadFindNavigation({
     listReady,
     historyLoading,
     historyError,
+    animated,
     contentInsetEndAdjustment,
     container,
   }));
@@ -318,10 +325,12 @@ export function useThreadFindNavigation({
       listReady,
       historyLoading,
       historyError,
+      animated,
       contentInsetEndAdjustment,
       container,
     });
   }, [
+    animated,
     container,
     matchKey,
     rowIndex,

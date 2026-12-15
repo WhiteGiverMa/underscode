@@ -1,6 +1,7 @@
 import { cn } from "../../lib/utils";
 
-export const fileToolResultFrameClassName = "rounded-md border border-border/70 bg-muted/45";
+export const fileToolResultFrameClassName =
+  "rounded-md border border-border/70 bg-muted/45 group-data-[density=compact]/tool-card:rounded-none group-data-[density=compact]/tool-card:border-0 group-data-[density=compact]/tool-card:bg-transparent";
 
 export const fileToolResultTextClassName =
   "font-mono text-(length:--font-size-code,var(--text-2xs)) leading-relaxed select-text";

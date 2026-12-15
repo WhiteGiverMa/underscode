@@ -11,6 +11,7 @@ import {
   type DesktopServerExposureState,
 } from "@t3tools/contracts";
 import { isTailscaleIpv4Address, readTailscaleStatus } from "@t3tools/tailscale";
+import * as NetService from "@t3tools/shared/Net";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -24,6 +25,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
+import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopNetworkInterfaces from "./DesktopNetworkInterfaces.ts";
@@ -33,6 +35,104 @@ const TAILSCALE_STATUS_CACHE_TTL = Duration.seconds(60);
 
 const DESKTOP_LOOPBACK_HOST = "127.0.0.1";
 const DESKTOP_LAN_BIND_HOST = "0.0.0.0";
+export const DEFAULT_DESKTOP_BACKEND_PORT = 3773;
+export const UNDERSCODE_DEFAULT_DESKTOP_BACKEND_PORT = 3873;
+const MAX_TCP_PORT = 65_535;
+export const DESKTOP_BACKEND_PORT_PROBE_HOSTS = ["127.0.0.1", "0.0.0.0", "::"] as const;
+
+const { logWarning: logBackendPortWarning } =
+  DesktopObservability.makeComponentLogger("desktop-bootstrap");
+
+export class DesktopBackendPortUnavailableError extends Schema.TaggedError<DesktopBackendPortUnavailableError>()(
+  "DesktopBackendPortUnavailableError",
+  {
+    startPort: Schema.Int,
+    maxPort: Schema.Int,
+    hosts: Schema.Array(Schema.String),
+  },
+) {
+  override get message(): string {
+    return `No desktop backend port is available on hosts ${this.hosts.join(", ")} between ${this.startPort} and ${this.maxPort}.`;
+  }
+}
+
+export interface ResolveDesktopBackendPortInput {
+  readonly configuredPort: Option.Option<number>;
+  readonly preferredPortRaw?: Option.Option<string>;
+  readonly defaultStartPort?: number;
+}
+
+export interface ResolvedDesktopBackendPort {
+  readonly port: number;
+  readonly selectedByScan: boolean;
+  readonly startPort: number;
+}
+
+export const resolveDesktopBackendPort = Effect.fn("resolveDesktopBackendPort")(function* (
+  input: ResolveDesktopBackendPortInput,
+): Effect.fn.Return<
+  ResolvedDesktopBackendPort,
+  DesktopBackendPortUnavailableError,
+  NetService.NetService
+> {
+  if (Option.isSome(input.configuredPort)) {
+    return {
+      port: input.configuredPort.value,
+      selectedByScan: false,
+      startPort: input.configuredPort.value,
+    } as const;
+  }
+
+  const parsedPreferredPort = DesktopConfig.parseOptionalTcpPort(
+    input.preferredPortRaw ? Option.getOrUndefined(input.preferredPortRaw) : undefined,
+  );
+  const defaultStartPort = input.defaultStartPort ?? DEFAULT_DESKTOP_BACKEND_PORT;
+  if (Option.isSome(parsedPreferredPort.invalidRaw)) {
+    yield* logBackendPortWarning(
+      "ignoring invalid T3CODE_DESKTOP_PORT; falling back to default port scan",
+      {
+        value: parsedPreferredPort.invalidRaw.value,
+        defaultStartPort,
+      },
+    );
+  }
+
+  const startPort = Option.getOrElse(parsedPreferredPort.port, () => defaultStartPort);
+  const net = yield* NetService.NetService;
+  for (let port = startPort; port <= MAX_TCP_PORT; port += 1) {
+    let availableOnEveryHost = true;
+
+    for (const host of DESKTOP_BACKEND_PORT_PROBE_HOSTS) {
+      if (!(yield* net.canListenOnHost(port, host))) {
+        availableOnEveryHost = false;
+        break;
+      }
+    }
+
+    if (availableOnEveryHost) {
+      if (Option.isSome(parsedPreferredPort.port) && port !== parsedPreferredPort.port.value) {
+        yield* logBackendPortWarning(
+          "configured T3CODE_DESKTOP_PORT is unavailable; falling back to next available port",
+          {
+            preferredPort: parsedPreferredPort.port.value,
+            port,
+          },
+        );
+      }
+      return {
+        port,
+        selectedByScan: true,
+        startPort,
+      } as const;
+    }
+  }
+
+  return yield* new DesktopBackendPortUnavailableError({
+    startPort,
+    maxPort: MAX_TCP_PORT,
+    hosts: DESKTOP_BACKEND_PORT_PROBE_HOSTS,
+  });
+});
 
 interface ResolvedDesktopServerExposure {
   readonly mode: DesktopServerExposureMode;

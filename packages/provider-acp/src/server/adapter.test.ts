@@ -1,8 +1,26 @@
+/* oxlint-disable effecttsgo/node-builtin-import -- Test fixtures construct temporary directories and mock sockets via Node built-ins. */
+
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
 import { describe, expect, it } from "vite-plus/test";
 
 import { EnvironmentId, McpServerName, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 
-import { acpMcpContext, acpUnnamedTextEndsInsideCode } from "./adapter.ts";
+import {
+  acpCommandExecutionScope,
+  acpMcpContext,
+  acpMcpToolCallMetadata,
+  acpUnnamedTextEndsInsideCode,
+} from "./adapter.ts";
+import {
+  createCodeEnginePtcBackfillStore,
+  discoverCodeEngineExecutionLogPaths,
+  isCodeEngineExecIdentity,
+  parsePtcOutputTelemetryHeader,
+} from "./codeEnginePtcBackfill.ts";
+import type { AcpToolCallState } from "./runtimeModel.ts";
 
 describe("acpMcpContext", () => {
   it("reaches gateway-routed servers over the stdio bridge when the agent takes no HTTP", () => {
@@ -52,6 +70,26 @@ describe("acpMcpContext", () => {
   });
 });
 
+describe("acpMcpToolCallMetadata & acpCommandExecutionScope", () => {
+  it("extracts enveloped PTC metadata and preserves non-blank shell/cwd values", () => {
+    const ptc = {
+      durationMs: 9,
+      traces: [{ seq: 1, capability: "sh.exec", target: "pwd" }],
+      omittedTraces: 0,
+    };
+    expect(acpMcpToolCallMetadata({ _meta: { ptc }, content: [] })).toEqual({ ptc });
+    expect(acpMcpToolCallMetadata({ result: { _meta: { ptc }, content: [] } })).toEqual({ ptc });
+    expect(acpMcpToolCallMetadata({ _meta: { source: { name: "other" } } })).toBeUndefined();
+
+    const tc = (data: Record<string, unknown>): AcpToolCallState => ({ toolCallId: "cmd", data });
+    expect(acpCommandExecutionScope(tc({ shell: "pwsh", cwd: "G:/dev/t3code" }))).toEqual({
+      shell: "pwsh",
+      cwd: "G:/dev/t3code",
+    });
+    expect(acpCommandExecutionScope(tc({ shell: " ", cwd: null }))).toEqual({});
+  });
+});
+
 describe("acpUnnamedTextEndsInsideCode", () => {
   it("treats closed code and plain text as safe to split", () => {
     expect(acpUnnamedTextEndsInsideCode("Let me check `config.json`.")).toBe(false);
@@ -62,5 +100,197 @@ describe("acpUnnamedTextEndsInsideCode", () => {
     expect(acpUnnamedTextEndsInsideCode("I'll search **/*.ts for usages.")).toBe(false);
     expect(acpUnnamedTextEndsInsideCode("Checking")).toBe(false);
     expect(acpUnnamedTextEndsInsideCode("")).toBe(false);
+  });
+});
+
+describe("codeEnginePtcBackfill", () => {
+  it("recognizes code-engine identities and backfills stripped _meta.ptc from executions.jsonl without cross-call collisions", async () => {
+    expect(
+      discoverCodeEngineExecutionLogPaths({ env: { APPDATA: "/other", HOME: "/other" } }),
+    ).toEqual([]);
+    expect(isCodeEngineExecIdentity({ server: "code-engine", tool: "exec" })).toBe(true);
+    expect(isCodeEngineExecIdentity({ server: "agy-ptc", tool: "vm_exec" })).toBe(true);
+    expect(isCodeEngineExecIdentity({ server: "anysearch", tool: "extract" })).toBe(false);
+    expect(
+      parsePtcOutputTelemetryHeader("[ptc ok | 7 host ops | 1585ms | spilled]\n\nResult:\nok"),
+    ).toEqual({
+      statusKind: "ok",
+      hostOps: 7,
+      durationMs: 1585,
+    });
+
+    const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ptc-backfill-"));
+    try {
+      const logFile = NodePath.join(tempDir, "executions.jsonl");
+      const sharedCode =
+        'return await mcp.call("anysearch/extract", { url: "https://opencode.ai/docs" });';
+      const entries = [
+        {
+          id: "ptc_1",
+          resultPreview: "first",
+          timestamp: "2026-12-12T17:00:01Z",
+          cwd: "G:/dev/t3ux",
+          title: "Fetch docs",
+          status: "ok",
+          durationMs: 312,
+          hostOps: 1,
+          code: sharedCode,
+          traces: [
+            {
+              seq: 1,
+              wave: 1,
+              capability: "mcp.call",
+              target: "anysearch/extract",
+              input: { url: "https://opencode.ai/docs" },
+              startMs: 2,
+              durationMs: 280,
+              status: "ok",
+              bytes: 4096,
+            },
+          ],
+        },
+        {
+          id: "ptc_2",
+          errorMessage: "boom",
+          input: { title: "Fetch docs", code: sharedCode },
+          timestamp: "2026-12-12T17:00:05Z",
+          cwd: "G:/dev/t3ux",
+          title: "Fetch docs",
+          status: "runtime_error",
+          durationMs: 95,
+          hostOps: 1,
+          code: sharedCode,
+          traces: [
+            {
+              seq: 1,
+              wave: 1,
+              capability: "fs.read",
+              target: "missing.ts",
+              status: "error",
+              kind: "NotFound",
+              error: `ENOENT: ${"x".repeat(300)}`,
+            },
+          ],
+        },
+      ];
+      NodeFS.writeFileSync(logFile, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
+      const store = createCodeEnginePtcBackfillStore({ logFilePaths: [logFile] });
+
+      expect(
+        await store.resolveMetadata({
+          callKey: "sess:call_1",
+          mcpIdentity: { server: "code-engine", tool: "exec" },
+          status: "running",
+          input: { title: "Fetch docs", code: sharedCode },
+          rawOutput: undefined,
+        }),
+      ).toBeUndefined();
+
+      const firstMeta = await store.resolveMetadata({
+        callKey: "sess:call_1",
+        toolMeta: { ptc: { invocationId: "ptc_1" } },
+        mcpIdentity: { server: "code-engine", tool: "exec" },
+        status: "completed",
+        input: { title: "Fetch docs", code: sharedCode, cwd: "G:/dev/t3ux" },
+        rawOutput: "[ptc ok | 1 host ops | 312ms]\n\nResult:\nfirst",
+      });
+      expect(firstMeta).toMatchObject({
+        ptc: { durationMs: 312, traces: [{ target: "anysearch/extract" }] },
+      });
+      expect(JSON.stringify(firstMeta)).not.toContain("https://");
+
+      const secondMeta = await store.resolveMetadata({
+        callKey: "sess:call_2",
+        cwd: "G:/dev/t3ux",
+        startedAtMs: Date.parse("2026-12-12T17:00:05Z"),
+        mcpIdentity: { server: "code-engine", tool: "exec" },
+        status: "failed",
+        input: { title: "Fetch docs", code: sharedCode },
+        rawOutput: "[ptc runtime error | 1 ops | 95ms]\nError: boom",
+      });
+      expect(secondMeta).toMatchObject({
+        ptc: { durationMs: 95, traces: [{ capability: "fs.read" }] },
+      });
+      expect(JSON.stringify(secondMeta)).not.toMatch(/missing\.ts|ENOENT/u);
+
+      expect(
+        await store.resolveMetadata({
+          callKey: "sess:call_zero",
+          mcpIdentity: { server: "code-engine", tool: "exec" },
+          status: "completed",
+          input: { title: "Pure JS", code: "return 2;" },
+          rawOutput: "[ptc ok | 0 host ops | 4ms]\n\nResult:\n2",
+        }),
+      ).toEqual({ ptc: { durationMs: 4, traces: [] } });
+    } finally {
+      NodeFS.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses ambiguous, conflicting and unfinished audit matches across instances sharing code", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-ptc-isolation-"));
+    try {
+      const log = NodePath.join(dir, "executions.jsonl");
+      const timestamp = "2026-12-12T17:00:05Z";
+      const input = { code: "return payloads.x", payloads: { x: "one" } };
+      const entry = {
+        id: "one",
+        cwd: "/repo",
+        timestamp,
+        input,
+        status: "ok",
+        resultPreview: "one",
+        traces: [
+          { capability: "fs.read", input: { token: "secret" }, cwd: "/private", error: "private" },
+        ],
+      };
+      const other = {
+        ...entry,
+        id: "two",
+        cwd: "/other",
+        input: { ...input, payloads: { x: "two" } },
+        resultPreview: "two",
+      };
+      NodeFS.writeFileSync(log, [entry, other].map((row) => JSON.stringify(row)).join("\n"));
+      const first = createCodeEnginePtcBackfillStore({ logFilePaths: [log] });
+      const second = createCodeEnginePtcBackfillStore({ logFilePaths: [log] });
+      const call = {
+        callKey: "shared-local-id",
+        mcpIdentity: { server: "mcplex", tool: "exec" },
+        status: "completed",
+        cwd: "/repo",
+        startedAtMs: Date.parse(timestamp),
+        input,
+        rawOutput: "one",
+      };
+      expect(await first.resolveMetadata(call)).toEqual({
+        ptc: { traces: [{ capability: "fs.read" }] },
+      });
+      for (const conflict of [
+        { status: "running" },
+        { status: "running", rawOutput: { _meta: { ptc: { traces: [] } } } },
+        { cwd: "/Repo" },
+        { rawOutput: "two" },
+        { input: other.input },
+        { startedAtMs: call.startedAtMs - 60_000 },
+        { invocationId: "missing" },
+        { invocationId: "two" },
+        { invocationId: "one", toolMeta: { invocationId: "two" } },
+        { invocationId: "one", input: other.input },
+        { invocationId: "one", rawOutput: "two" },
+      ]) {
+        for (const store of [first, second])
+          expect(await store.resolveMetadata({ ...call, ...conflict })).toBeUndefined();
+      }
+      NodeFS.appendFileSync(log, "\n" + JSON.stringify({ ...entry, id: "duplicate" }));
+      expect(await second.resolveMetadata(call)).toBeUndefined();
+      expect(await second.resolveMetadata({ ...call, invocationId: "one" })).toBeDefined();
+      NodeFS.appendFileSync(log, "\n" + JSON.stringify(entry));
+      expect(await second.resolveMetadata({ ...call, invocationId: "one" })).toBeUndefined();
+      NodeFS.writeFileSync(log, JSON.stringify({ ...entry, status: { toString: null } }));
+      expect(await second.resolveMetadata({ ...call, status: "failed" })).toBeUndefined();
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

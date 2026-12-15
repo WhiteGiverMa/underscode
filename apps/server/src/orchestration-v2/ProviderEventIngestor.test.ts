@@ -2,6 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  MessageId,
+  type OrchestrationV2TurnItem,
   NodeId,
   PlanId,
   ProjectId,
@@ -12,6 +14,7 @@ import {
   ThreadId,
   type OrchestrationV2PlanArtifact,
 } from "@t3tools/contracts";
+import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -121,7 +124,105 @@ const createThread = Effect.gen(function* () {
   });
 });
 
-describe("ProviderEventIngestor plan updates", () => {
+describe("ProviderEventIngestor updates", () => {
+  it.effect("keeps epoch-scoped replies distinct around an at-prompt-start steer", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      yield* createThread;
+      const driver = ProviderDriverKind.make("acp");
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: instanceId,
+        threadId,
+      });
+      const runId = RunId.make("run:steer-reply-epoch");
+      const steerMessageId = MessageId.make("message:steer-reply-epoch");
+      const baseFields = {
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        parentItemId: null,
+        status: "completed" as const,
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+      };
+      const mkReply = (
+        nativeId: string,
+        text: string,
+        ordinal: number,
+      ): OrchestrationV2TurnItem => ({
+        ...baseFields,
+        id: idAllocator.derive.turnItemFromProviderItem({
+          driver,
+          nativeItemId: nativeId,
+        }),
+        nativeItemRef: { driver, nativeId, strength: "weak" },
+        ordinal,
+        type: "assistant_message",
+        messageId: MessageId.make(`message:${nativeId}`),
+        text,
+        streaming: false,
+        phase: "final_answer",
+      });
+      const first = mkReply("native-turn:1:assistant:message:reply-1", "First reply.", 0);
+      const second = mkReply("native-turn:1:assistant:message:reply-1:steer:1", "Second reply.", 2);
+      const steer: OrchestrationV2TurnItem = {
+        ...baseFields,
+        id: idAllocator.derive.userTurnItem({ messageId: steerMessageId }),
+        nativeItemRef: null,
+        ordinal: 1,
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        messageId: steerMessageId,
+        inputIntent: "steer",
+        text: "Steer",
+        attachments: [],
+      };
+      const ingest = (event: ProviderAdapter.ProviderAdapterEvent) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: instanceId,
+          threadId,
+          event,
+        });
+      yield* ingest({ type: "turn_item.updated", driver, turnItem: first });
+      yield* ingest({ type: "turn_item.updated", driver, turnItem: steer });
+      yield* ingest({
+        type: "steer.updated",
+        driver,
+        threadId,
+        runId,
+        messageId: steerMessageId,
+        status: "pending",
+      });
+      yield* ingest({
+        type: "steer.updated",
+        driver,
+        threadId,
+        runId,
+        messageId: steerMessageId,
+        status: "completed",
+        atPromptStart: true,
+      });
+      yield* ingest({ type: "turn_item.updated", driver, turnItem: second });
+
+      const items = [...(yield* projectionStore.getThreadSnapshot(threadId)).projection.turnItems]
+        .filter((i) => i.id === first.id || i.id === steer.id || i.id === second.id)
+        .toSorted((a, b) => a.ordinal - b.ordinal);
+      assert.deepEqual(
+        items.map((i) => i.id),
+        [first.id, steer.id, second.id],
+      );
+    }).pipe(Effect.provide(layer)),
+  );
+
   it.effect("records the run that reported each todo list update", () =>
     Effect.gen(function* () {
       yield* createThread;

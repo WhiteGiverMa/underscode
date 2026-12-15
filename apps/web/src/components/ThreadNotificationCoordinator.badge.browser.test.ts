@@ -1,8 +1,15 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import {
+  type AgentPokeStreamEvent,
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  type ServerSettings,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { getLocale, getMessages, setLocale } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
@@ -11,13 +18,17 @@ import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.lo
 const state = vi.hoisted(() => ({
   mode: "notifications",
   inApp: false,
+  flashTaskbarOnAttention: false,
   toast: vi.fn(),
   closeToast: vi.fn(),
   shells: null as unknown as { set: (id: string, value: unknown) => void },
+  serverSettings: null as unknown as { set: (id: string, value: ServerSettings | null) => void },
+  pokes: null as unknown as { emit: (id: string, event: AgentPokeStreamEvent) => void },
   navigate: vi.fn(),
   sound: vi.fn(),
   unlock: vi.fn(),
   badge: vi.fn(),
+  flash: vi.fn(),
   settingsListeners: new Set<() => void>(),
 }));
 vi.mock(import("./ui/toast"), async (original) => {
@@ -38,6 +49,18 @@ vi.mock(import("../state/shell"), async (original) => {
     environmentShell: {
       ...actual.environmentShell,
       stateValueAtom: ((id: string) => shellAtom(id)) as never,
+    },
+  };
+});
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      settingsValueAtom: ((id: string) => serverSettingsAtom(id)) as never,
+      agentPokes: (({ environmentId }: { environmentId: string }) =>
+        agentPokesAtom(environmentId)) as never,
     },
   };
 });
@@ -90,6 +113,7 @@ vi.mock(import("../hooks/useSettings"), async (original) => ({
     inAppNotificationsEnabled: state.inApp,
     sidebarProjectGroupingMode: "repository",
     sidebarProjectGroupingOverrides: {},
+    flashTaskbarOnAttention: state.flashTaskbarOnAttention,
   })) as never,
 }));
 vi.mock(import("../threadNotifications"), async (original) => ({
@@ -97,6 +121,7 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   playNotificationSound: state.sound,
   unlockNotificationAudio: state.unlock,
   setNotificationBadge: state.badge,
+  flashWindowAttention: state.flash,
 }));
 
 import { useUiStateStore } from "../uiStateStore";
@@ -104,6 +129,10 @@ import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+const serverSettingsAtom = Atom.family((_id: string) => Atom.make<ServerSettings | null>(null));
+const agentPokesAtom = Atom.family((_id: string) =>
+  Atom.make<AsyncResult.AsyncResult<AgentPokeStreamEvent>>(AsyncResult.initial()),
+);
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
@@ -121,6 +150,10 @@ const projectsAtom = Atom.make(
   })),
 );
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
+state.serverSettings = { set: (id, value) => registry.set(serverSettingsAtom(id), value) };
+state.pokes = {
+  emit: (id, event) => registry.set(agentPokesAtom(id), AsyncResult.success(event)),
+};
 
 class TestNotification extends EventTarget {
   static permission = "granted";
@@ -219,20 +252,27 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 }
 // The mocked modules read `state` and the focus flags, so every test resets them before
 // starting the service.
-function setup() {
+async function setup() {
   vi.clearAllMocks();
   const stack = new AsyncDisposableStack();
+  // Assert source-language titles regardless of host locale, then restore it on disposal.
+  const previousLocale = getLocale();
+  await setLocale("en");
+  stack.defer(() => setLocale(previousLocale));
   registry = AtomRegistry.make();
   const testRegistry = registry;
   stack.defer(() => testRegistry.dispose());
   state.mode = "notifications";
   state.inApp = false;
+  state.flashTaskbarOnAttention = false;
   state.settingsListeners.clear();
   useUiStateStore.setState({ sidebarProjectScopeKeys: [] });
   stack.defer(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
   registry.set(environmentIdsAtom, ["one", "two"]);
   state.shells.set("one", shell());
   state.shells.set("two", shell());
+  state.serverSettings.set("one", DEFAULT_SERVER_SETTINGS);
+  state.serverSettings.set("two", DEFAULT_SERVER_SETTINGS);
   focused = false;
   visibility = "visible";
   TestNotification.permission = "granted";
@@ -274,7 +314,7 @@ function setup() {
 it.each(["hasPendingApprovals"] as const)(
   "badges %s and clears when notifications are disabled",
   async (flag) => {
-    await using app = setup();
+    await using app = await setup();
     app.start();
     state.shells.set("one", shell({ [flag]: true }));
     await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
@@ -295,7 +335,7 @@ it.each(["hasPendingApprovals"] as const)(
 it.each(["hasPendingApprovals"] as const)(
   "notifies once per %s request, not again as queued runs start behind it",
   async (flag) => {
-    await using app = setup();
+    await using app = await setup();
     app.start();
     const waiting = (turnId: string, pendingRequestId: string) =>
       shell({
@@ -315,7 +355,7 @@ it.each(["hasPendingApprovals"] as const)(
 it.each([false])(
   "presents one completion when a monitor ends with a final wake (disconnected: %s)",
   async (disconnect) => {
-    await using app = setup();
+    await using app = await setup();
     using _timers = fakeTimers();
     state.mode = "notifications-and-sound";
     app.start();
@@ -380,7 +420,7 @@ it.each([false])(
 it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   "notifies for offline completion and %s once across reconnects",
   async (flag) => {
-    await using app = setup();
+    await using app = await setup();
     const asking = { id: "asking", hasPendingApprovals: true };
     const offline = { id: "offline", [flag]: true };
     const done = {
@@ -426,7 +466,7 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
 );
 
 it("closes a completion notification once the thread is read on another client", async () => {
-  await using app = setup();
+  await using app = await setup();
   app.start();
   const completedAt = "2026-09-13T07:05:00.000Z";
   const completed = (lastVisitedAt: string | null) => ({
@@ -455,7 +495,7 @@ it("closes a completion notification once the thread is read on another client",
 });
 
 it("gives each Windows notification for a thread its own tag and closes the previous one", async () => {
-  await using app = setup();
+  await using app = await setup();
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
   app.start();
   const waiting = (pendingRequestId: string) =>
@@ -475,7 +515,7 @@ it("gives each Windows notification for a thread its own tag and closes the prev
 });
 
 it("follows this tab's project filter without replaying suppressed alerts", async () => {
-  await using app = setup();
+  await using app = await setup();
   app.start();
   const completed = (turnId: string, completedAt: string) =>
     shell({ latestTurn: { turnId, state: "completed", completedAt } });
@@ -503,7 +543,7 @@ it("follows this tab's project filter without replaying suppressed alerts", asyn
 });
 
 it("notifies like the sidebar when the filtered project has not loaded", async () => {
-  await using app = setup();
+  await using app = await setup();
   useUiStateStore.setState({ sidebarProjectScopeKeys: ["offline:/repo/elsewhere"] });
   app.start();
   state.shells.set(
@@ -514,4 +554,56 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
   );
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+});
+
+it("flashes taskbar on unfocused attention or agent pokes, dedupes pokeId, toasts when focused, and mutes when disabled", async () => {
+  await using app = await setup();
+  state.mode = "off";
+  state.flashTaskbarOnAttention = true;
+  state.serverSettings.set("one", { ...DEFAULT_SERVER_SETTINGS, agentPokeEnabled: true });
+  app.start();
+
+  state.shells.set("one", shell({ hasPendingApprovals: true }));
+  await vi.waitFor(() => expect(state.flash).toHaveBeenCalledTimes(1));
+
+  const poke = {
+    version: 1 as const,
+    pokeId: "poke-1",
+    threadId: ThreadId.make("thread"),
+    threadTitle: "Migration thread",
+    message: "Ready for review.",
+    urgency: "attention" as const,
+    occurredAt: "2026-09-13T07:10:00.000Z",
+  };
+  state.pokes.emit("one", poke);
+  state.pokes.emit("one", poke); // duplicate ignored
+  expect(state.flash).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(2));
+
+  focused = true;
+  state.pokes.emit("one", {
+    ...poke,
+    pokeId: "poke-2",
+    urgency: "normal",
+    message: "Tests passed.",
+  });
+  expect(state.flash).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() =>
+    expect(state.toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Migration thread", description: "Tests passed." }),
+    ),
+  );
+
+  focused = false;
+  state.pokes.emit("one", { ...poke, pokeId: "pending-translation" });
+  state.serverSettings.set("one", { ...DEFAULT_SERVER_SETTINGS, agentPokeEnabled: false });
+  await getMessages();
+  state.pokes.emit("one", { ...poke, pokeId: "poke-3" });
+  expect(TestNotification.sent).toHaveLength(2);
+
+  state.serverSettings.set("one", { ...DEFAULT_SERVER_SETTINGS, agentPokeEnabled: true });
+  state.pokes.emit("one", { ...poke, pokeId: "removed-environment" });
+  app.setEnvironmentIds(["two"]);
+  await getMessages();
+  expect(TestNotification.sent).toHaveLength(2);
 });

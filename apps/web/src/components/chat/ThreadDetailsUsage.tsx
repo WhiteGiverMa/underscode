@@ -1,10 +1,13 @@
 import {
   AuthProvidersManageScope,
+  WS_METHODS,
   type EnvironmentId,
+  type ScopedThreadRef,
   type ProviderInstanceId,
   type ServerProvider,
   type ServerProviderUsageWindow,
   type UsageLimitSourceSnapshots,
+  type UsageSessionSummary,
 } from "@t3tools/contracts";
 import {
   type LimitPace,
@@ -16,15 +19,28 @@ import {
   usageLimitDisplayPercent,
 } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
+import { formatCount, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
+import { sessionCacheHitDisplay } from "../usage/usageBreakdown";
+import { createEnvironmentRpcQueryAtomFamily } from "@t3tools/client-runtime/state/runtime";
+import { Atom } from "effect/reactivity";
 import { Link } from "@tanstack/react-router";
 import { groupBy } from "effect/Array";
 import * as Schema from "effect/Schema";
-import { msg, part, plural, useGT, useMessages } from "gt-react";
+import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react";
 import { ChevronDownIcon, TrendingUpIcon } from "lucide-react";
 import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { SessionDetailsDialog, type SessionDetailsTab } from "../usage/SessionDetailsDialog";
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
+import { connectionAtomRuntime } from "../../connection/runtime";
+import {
+  useThreadHistory,
+  useThreadShell,
+  useTimelineVisibleTurnItems,
+} from "../../state/entities";
+import { useEnvironmentQuery } from "../../state/query";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useEnvironmentScope } from "../../state/session";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
@@ -39,7 +55,11 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
+import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
+import { deriveCompactionCheckpoints } from "./compactionCheckpoints";
+import { visibleSessionRequestSegments } from "./timelineTurnFacts";
+import { ThreadDetailsCompactions } from "./ThreadDetailsCompactions";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { THREAD_DETAILS_PANEL_CHEVRON_CLASS } from "./threadDetailsPanelStyles";
@@ -57,6 +77,36 @@ const CollapsedLimitGroups = Schema.Union([
   LegacyCollapsedLimitGroups,
   Schema.Record(Schema.String, Schema.Boolean),
 ]);
+
+export const sessionUsageQuery = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:server:session-usage",
+  tag: WS_METHODS.serverGetSessionUsage,
+  refreshTrigger: ({ environmentId, input }) => {
+    const shell = environmentThreadShells.threadShellAtom({
+      environmentId,
+      threadId: input.threadId,
+    });
+    const detail = environmentThreadDetails.quietThreadAtom({
+      environmentId,
+      threadId: input.threadId,
+    });
+    return Atom.make((get) => {
+      const completedAt = get(shell)?.latestRun?.completedAt ?? null;
+      const items = get(detail)?.projection.visibleTurnItems;
+      let settledCount = 0;
+      let lastCompletedAt = "";
+      if (items) {
+        for (const { item } of items) {
+          if (item.completedAt !== null) {
+            settledCount += 1;
+            lastCompletedAt = String(item.completedAt);
+          }
+        }
+      }
+      return `${completedAt ?? ""}:${items?.length ?? 0}:${settledCount}:${lastCompletedAt}`;
+    });
+  },
+});
 
 const PACE_LABEL: Record<LimitPace, string> = {
   ahead: msg("Ahead of pace"),
@@ -336,77 +386,210 @@ function UsageAccessRow({
   );
 }
 
+export function ThreadDetailsContextAndUsage({
+  contextWindow,
+  showContext,
+  session,
+  onLocateTimelineEntry,
+}: {
+  readonly contextWindow: ContextWindowSnapshot | null;
+  readonly showContext: boolean;
+  readonly session: ScopedThreadRef | null;
+  readonly onLocateTimelineEntry: ((entryId: string) => void) | undefined;
+}) {
+  const providerThreadId = useThreadShell(session)?.activeProviderThreadId;
+  const visibleTurnItems = useTimelineVisibleTurnItems(session);
+  const history = useThreadHistory(session);
+  const m = useMessages();
+  const compactionEntries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: visibleTurnItems.filter((row) => row.item.type === "compaction"),
+    optimisticMessages: [],
+    resolve: m,
+  });
+  const [opened, setOpened] = useState<{
+    id: typeof providerThreadId;
+    tab: SessionDetailsTab;
+  } | null>(null);
+  const tab = providerThreadId && opened?.id === providerThreadId ? opened.tab : null;
+  const open = (next: SessionDetailsTab) => setOpened({ id: providerThreadId, tab: next });
+  const detail = useEnvironmentQuery(
+    session && providerThreadId && tab
+      ? sessionUsageQuery({
+          environmentId: session.environmentId,
+          input: { threadId: session.threadId, providerThreadId, details: true },
+        })
+      : null,
+  );
+  const { data } = useEnvironmentQuery(
+    session && providerThreadId
+      ? sessionUsageQuery({
+          environmentId: session.environmentId,
+          input: { threadId: session.threadId, providerThreadId, requests: true },
+        })
+      : null,
+  );
+  const gt = useGT();
+  const compactionCheckpoints = deriveCompactionCheckpoints(
+    compactionEntries,
+    data?.requests,
+    m,
+    visibleSessionRequestSegments(visibleTurnItems, data?.requests, history.gaps, providerThreadId),
+  );
+  if ((!showContext || !contextWindow) && data === null && compactionCheckpoints.length === 0)
+    return null;
+
+  return (
+    <>
+      <ThreadDetailsSection
+        headingId="thread-details-context-and-usage-heading"
+        title={data ? gt`Session usage` : gt`Context window`}
+        showHeading={false}
+      >
+        <div className="grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)_max-content] gap-x-2 text-xs">
+          {showContext && contextWindow ? (
+            <ContextRow
+              usage={contextWindow}
+              onOpen={session && providerThreadId ? () => open("context") : undefined}
+            />
+          ) : null}
+          {data ? <SessionUsageRows data={data} onOpen={() => open("usage")} /> : null}
+        </div>
+        <ThreadDetailsCompactions
+          checkpoints={compactionCheckpoints}
+          onLocate={onLocateTimelineEntry}
+        />
+      </ThreadDetailsSection>
+      {tab && session && providerThreadId ? (
+        <SessionDetailsDialog
+          key={providerThreadId}
+          session={session}
+          providerThreadId={providerThreadId}
+          usage={detail.data ?? data}
+          context={contextWindow}
+          tab={tab}
+          onTab={open}
+          onClose={() => setOpened(null)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function SessionUsageRows({
+  data,
+  onOpen,
+}: {
+  readonly data: NonNullable<UsageSessionSummary>;
+  readonly onOpen: () => void;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+
+  const hitRate = sessionCacheHitDisplay(data);
+  const cost =
+    data.costUsd === null
+      ? gt`Unpriced`
+      : `${data.partialCost ? "≥ " : ""}${formatUsd(data.costUsd)}`;
+  const rows = [
+    {
+      label: gt`Input / output`,
+      value: `${formatTokens(data.inputTokens)} / ${formatTokens(data.outputTokens)}`,
+      tooltip: gt`${{ input: formatCount(data.inputTokens, locale) }} input / ${{ output: formatCount(data.outputTokens, locale) }} output tokens`,
+    },
+    { label: gt`Cache hit rate`, value: hitRate, tooltip: hitRate },
+    { label: gt({ context: "session usage row label" })`Cost`, value: cost, tooltip: cost },
+  ] as const;
+  return (
+    <>
+      {rows.map((row) => (
+        <UsageRow
+          key={row.label}
+          layout="session"
+          label={row.label}
+          onOpen={onOpen}
+          fill={null}
+          tone={null}
+          value={row.value}
+          tooltip={row.tooltip}
+        />
+      ))}
+    </>
+  );
+}
+
 /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
-export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowSnapshot }) {
+function ContextRow({
+  usage,
+  onOpen,
+}: {
+  readonly usage: ContextWindowSnapshot;
+  readonly onOpen: (() => void) | undefined;
+}) {
   const maxTokens = usage.maxTokens != null && usage.maxTokens > 0 ? usage.maxTokens : null;
   const used =
     maxTokens !== null && usage.usedPercentage !== null
-      ? Math.round(Math.max(0, Math.min(100, usage.usedPercentage)))
+      ? Math.max(0, Math.min(100, Math.round(usage.usedPercentage)))
       : null;
   const threshold = usage.autoCompactThreshold ?? null;
-  const { inputTokens = null, cachedInputTokens = null, outputTokens = null } = usage;
   const tick =
     maxTokens !== null && threshold !== null && threshold > 0 && threshold < maxTokens
       ? (threshold / maxTokens) * 100
       : null;
+  const inputTokens = usage.lastInputTokens !== undefined ? usage.lastInputTokens : null;
+  const cachedInputTokens =
+    usage.lastCachedInputTokens !== undefined ? usage.lastCachedInputTokens : null;
+  const outputTokens = usage.lastOutputTokens !== undefined ? usage.lastOutputTokens : null;
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
   const usedTokens = formatContextWindowTokens(usage.usedTokens, locale);
   return (
-    <ThreadDetailsSection
-      headingId="thread-details-context-heading"
-      title={gt`Context window`}
-      showHeading={false}
-      data-thread-details-compact-rows
-    >
-      <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
-        <UsageRow
-          label={gt({ context: "context window row label" })`Context`}
-          fill={used}
-          tone={used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null}
-          tick={tick}
-          muted
-          value={
-            maxTokens !== null
-              ? `${usedTokens} / ${formatContextWindowTokens(maxTokens, locale)}`
-              : usedTokens
-          }
-          ariaValue={used !== null ? gt`${{ used }}% used` : gt`${{ usedTokens }} tokens used`}
-          tooltip={
-            <>
-              <span className="text-foreground">
-                {used !== null
-                  ? gt`Context: ${{ used }}% used`
-                  : gt`Context: ${{ usedTokens }} tokens used`}
-              </span>
-              {maxTokens !== null ? (
-                <span className="text-muted-foreground">
-                  {gt`${{ used: usage.usedTokens.toLocaleString(locale) }} of ${{ max: maxTokens.toLocaleString(locale) }} tokens`}
-                </span>
-              ) : null}
-              {inputTokens !== null ? (
-                <span className="text-muted-foreground">
-                  {cachedInputTokens !== null && cachedInputTokens > 0
-                    ? gt`Input: ${{ tokens: inputTokens.toLocaleString(locale) }}, ${{ cached: cachedInputTokens.toLocaleString(locale) }} cached`
-                    : gt`Input: ${{ tokens: inputTokens.toLocaleString(locale) }}`}
-                </span>
-              ) : null}
-              {outputTokens !== null ? (
-                <span className="text-muted-foreground">
-                  {gt`Output: ${{ tokens: outputTokens.toLocaleString(locale) }}`}
-                </span>
-              ) : null}
-              {threshold !== null && threshold > 0 ? (
-                <span className="text-muted-foreground">
-                  {formatContextWindowCompactionMessage(threshold, m, locale)}
-                </span>
-              ) : null}
-            </>
-          }
-        />
-      </div>
-    </ThreadDetailsSection>
+    <UsageRow
+      layout="session"
+      label={gt({ context: "context window row label" })`Context`}
+      onOpen={onOpen}
+      fill={used}
+      tone={used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null}
+      tick={tick}
+      muted
+      value={
+        maxTokens !== null
+          ? `${usedTokens} / ${formatContextWindowTokens(maxTokens, locale)}`
+          : usedTokens
+      }
+      ariaValue={used !== null ? gt`${{ used }}% used` : gt`${{ usedTokens }} tokens used`}
+      tooltip={
+        <>
+          <span className="text-foreground">
+            {used !== null
+              ? gt`Context: ${{ used }}% used`
+              : gt`Context: ${{ usedTokens }} tokens used`}
+          </span>
+          {maxTokens !== null ? (
+            <span className="text-muted-foreground">
+              {gt`${{ used: usage.usedTokens.toLocaleString(locale) }} of ${{ max: maxTokens.toLocaleString(locale) }} tokens`}
+            </span>
+          ) : null}
+          {inputTokens !== null ? (
+            <span className="text-muted-foreground">
+              {cachedInputTokens !== null && cachedInputTokens > 0
+                ? gt`Input: ${{ tokens: inputTokens.toLocaleString(locale) }}, ${{ cached: cachedInputTokens.toLocaleString(locale) }} cached`
+                : gt`Input: ${{ tokens: inputTokens.toLocaleString(locale) }}`}
+            </span>
+          ) : null}
+          {outputTokens !== null ? (
+            <span className="text-muted-foreground">
+              {gt`Output: ${{ tokens: outputTokens.toLocaleString(locale) }}`}
+            </span>
+          ) : null}
+          {threshold !== null && threshold > 0 ? (
+            <span className="text-muted-foreground">
+              {formatContextWindowCompactionMessage(threshold, m, locale)}
+            </span>
+          ) : null}
+        </>
+      }
+    />
   );
 }
 
@@ -594,6 +777,8 @@ export function UsageRow({
   tooltip,
   muted = false,
   opensUsage = false,
+  onOpen,
+  layout = "limit",
 }: {
   readonly label: string;
   /** Bar fill from 0 to 100. Null hides the bar. */
@@ -608,6 +793,8 @@ export function UsageRow({
   readonly tooltip: ReactNode;
   readonly muted?: boolean;
   readonly opensUsage?: boolean;
+  readonly onOpen?: (() => void) | undefined;
+  readonly layout?: "limit" | "session";
 }) {
   const gt = useGT();
   const descriptionId = useId();
@@ -615,8 +802,9 @@ export function UsageRow({
     "aria-label": gt`${{ label }}: ${{ value: ariaValue }}`,
     "aria-describedby": description.length > 0 ? descriptionId : undefined,
     className: cn(
-      "col-span-3 grid h-6 grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
-      opensUsage
+      "col-span-3 grid grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
+      layout === "session" ? "min-h-8 py-1" : "h-6",
+      opensUsage || onOpen
         ? "group cursor-pointer active:bg-black/[0.06] dark:active:bg-white/[0.12]"
         : "cursor-default",
     ),
@@ -627,12 +815,19 @@ export function UsageRow({
         render={
           opensUsage ? (
             <Link to="/usage" onClick={openUsageLimits} {...rowProps} />
+          ) : onOpen ? (
+            <button type="button" aria-haspopup="dialog" onClick={onOpen} {...rowProps} />
           ) : (
             <div tabIndex={0} {...rowProps} />
           )
         }
       >
-        <span className="max-w-28 truncate text-muted-foreground group-hover:text-foreground">
+        <span
+          className={cn(
+            "text-muted-foreground group-hover:text-foreground",
+            layout === "session" ? "min-w-0 text-start wrap-anywhere" : "max-w-28 truncate",
+          )}
+        >
           {label}
         </span>
         {fill !== null ? (

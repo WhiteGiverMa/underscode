@@ -85,6 +85,7 @@ const CodexUnreportedRequest = Schema.Struct({
   speed: CodexSpeed,
   sawThreadSettings: Schema.Boolean,
   usage: CodexTokenUsage,
+  cacheReadReported: Schema.optionalKey(Schema.Literal(true)),
 });
 type CodexUnreportedRequest = typeof CodexUnreportedRequest.Type;
 type CodexRequestAttribution = Omit<CodexUnreportedRequest, "usage">;
@@ -261,7 +262,8 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
   // Request ledgers include spending that context snapshots can omit.
   if (record["type"] === "token_usage_record") {
     const timestampMs = parseTimestampMs(record["timestamp"]);
-    const usage = readCodexTokenUsage(payloadRecord["usage"]);
+    const rawUsage = payloadRecord["usage"];
+    const usage = readCodexTokenUsage(rawUsage);
     if (timestampMs === null || usage === null || state.model.length === 0) return [];
     // Copied history is already billed in the parent.
     if (isForkCopy(state, timestampMs)) return [];
@@ -278,13 +280,16 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
       return [
         ...pending.map((request) => codexRequestRecord(state, request.usage, request)),
         {
-          ...codexRequestRecord(state, usage, codexAttribution(state, timestampMs)),
+          ...codexRequestRecord(state, usage, codexAttribution(state, timestampMs, rawUsage)),
           dedupeKey: JSON.stringify(["codex", state.sessionId, responseId]),
         },
       ];
     }
     state.requestLedgerActive = false;
-    (state.unreportedRequests ??= []).push({ ...codexAttribution(state, timestampMs), usage });
+    (state.unreportedRequests ??= []).push({
+      ...codexAttribution(state, timestampMs, rawUsage),
+      usage,
+    });
     return [];
   }
 
@@ -307,7 +312,8 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
   const timestampMs = parseTimestampMs(record["timestamp"]);
   if (timestampMs === null || state.model.length === 0) return [];
 
-  const last = readCodexTokenUsage(infoRecord["last_token_usage"]);
+  const rawLast = infoRecord["last_token_usage"];
+  const last = readCodexTokenUsage(rawLast);
   const rawCumulative = infoRecord["total_token_usage"];
   const hasCumulative = rawCumulative !== undefined && rawCumulative !== null;
   const cumulative = hasCumulative ? readCodexTokenUsage(rawCumulative) : null;
@@ -425,7 +431,7 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): readonly Usag
 
   return [
     ...unreported.map((request) => codexRequestRecord(state, request.usage, request)),
-    codexRequestRecord(state, last, codexAttribution(state, timestampMs)),
+    codexRequestRecord(state, last, codexAttribution(state, timestampMs, rawLast)),
   ];
 }
 
@@ -435,20 +441,34 @@ function noteMalformedRecord(state: CodexScanState, timestampMs: number, count =
   for (let index = 0; index < count; index++) timestamps.push(timestampMs);
 }
 
-function codexAttribution(state: CodexScanState, timestampMs: number): CodexRequestAttribution {
+function codexAttribution(
+  state: CodexScanState,
+  timestampMs: number,
+  rawUsage: unknown,
+): CodexRequestAttribution {
   return {
     timestampMs,
     model: state.model,
     turnId: state.turnId,
     speed: state.speed,
     sawThreadSettings: state.sawThreadSettings,
+    ...(typeof rawUsage === "object" && rawUsage !== null && "cached_input_tokens" in rawUsage
+      ? { cacheReadReported: true }
+      : {}),
   };
 }
 
 function codexRequestRecord(
   state: CodexScanState,
   usage: CodexTokenUsage,
-  { timestampMs, model, turnId, speed, sawThreadSettings }: CodexRequestAttribution,
+  {
+    timestampMs,
+    model,
+    turnId,
+    speed,
+    sawThreadSettings,
+    cacheReadReported,
+  }: CodexRequestAttribution,
 ): UsageRecord {
   const inputTokens = usage.input_tokens;
   const cachedInputTokens = usage.cached_input_tokens;
@@ -471,6 +491,7 @@ function codexRequestRecord(
     model,
     sessionId: state.sessionId,
     totals,
+    ...(cacheReadReported === true ? { cacheReadReported } : {}),
     reportedCostUsd: null,
     speed,
     ...(!sawThreadSettings &&

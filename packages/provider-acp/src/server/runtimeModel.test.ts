@@ -1609,4 +1609,45 @@ describe("extractMcpToolCallIdentity", () => {
       input: { title: "Chart", html: "<p>hi</p>", height: 240 },
     });
   });
+
+  it("recognizes Antigravity eager single-underscore code-engine tool calls", () => {
+    const execCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "eager-ce-1",
+      kind: "execute",
+      title: "Run mcp_code-engine_exec",
+      status: "completed",
+      rawInput: { code: "return 1;", title: "check" },
+    });
+    expect(extractMcpToolCallIdentity(execCall)).toEqual({
+      server: "code-engine",
+      tool: "exec",
+    });
+
+    const runningExecCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "eager-ce-2",
+      kind: "execute",
+      title: "Running mcp_code-engine_exec?",
+      status: "in_progress",
+      rawInput: { code: "return 2;" },
+    });
+    expect(extractMcpToolCallIdentity(runningExecCall)).toEqual({
+      server: "code-engine",
+      tool: "exec",
+    });
+
+    const docsCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "eager-ce-3",
+      kind: "read",
+      title: "Run mcp_code_engine_docs",
+      status: "completed",
+      rawInput: { topic: "fs" },
+    });
+    expect(extractMcpToolCallIdentity(docsCall)).toEqual({
+      server: "code_engine",
+      tool: "docs",
+    });
+  });
 });

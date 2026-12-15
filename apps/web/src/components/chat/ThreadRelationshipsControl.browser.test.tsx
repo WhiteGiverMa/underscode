@@ -16,6 +16,7 @@ import "~/index.css";
 const state = vi.hoisted(() => ({
   projection: null as unknown,
   commandSucceeds: false,
+  commandCalls: [] as unknown[],
   relatedShells: [] as unknown[],
   remoteShells: new Map<string, { title: string }>(),
   connectedEnvironment: null as EnvironmentId | null,
@@ -97,10 +98,12 @@ vi.mock(import("../../lib/archivedThreadsState"), () => ({
   })) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: (() => async () =>
-    state.commandSucceeds
+  useAtomCommand: (() => async (input: unknown) => {
+    state.commandCalls.push(input);
+    return state.commandSucceeds
       ? AsyncResult.success(undefined)
-      : AsyncResult.failure(Cause.fail(new Error("Connection lost")))) as never,
+      : AsyncResult.failure(Cause.fail(new Error("Connection lost")));
+  }) as never,
 }));
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -118,6 +121,7 @@ const threadId = ThreadId.make("fork");
 function setup() {
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   state.commandSucceeds = false;
+  state.commandCalls = [];
   state.relatedShells = [];
   state.remoteShells.clear();
   state.connectedEnvironment = null;
@@ -318,4 +322,49 @@ it("lays a right-to-left title out right to left in the Lineage row tooltip", as
   await expect.element(tooltipTitle).toBeVisible();
   expect(tooltipTitle.element().closest("button")).toBeNull();
   expect(tooltipTitle.element().getAttribute("dir")).toBe("rtl");
+});
+
+it("stops a running subagent on the first click", async () => {
+  setup();
+  state.commandSucceeds = true;
+  const projection = makeThreadProjectionFixture();
+  const childId = ThreadId.make("running-child");
+  state.projection = {
+    ...projection,
+    subagents: [
+      {
+        id: NodeId.make("running-agent"),
+        threadId: projection.thread.id,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: childId,
+        nativeTaskRef: null,
+        prompt: "Inspect the running change",
+        title: "Running child",
+        model: null,
+        status: "running",
+        result: null,
+        startedAt: projection.thread.createdAt,
+        completedAt: null,
+        updatedAt: projection.thread.updatedAt,
+      },
+    ],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+
+  await screen.getByRole("button", { name: /^Running child/ }).hover();
+  await screen.getByRole("button", { name: "Stop subagent Running child" }).click();
+  await vi.waitFor(() => expect(state.commandCalls).toHaveLength(1));
 });

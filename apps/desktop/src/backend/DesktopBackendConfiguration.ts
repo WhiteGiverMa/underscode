@@ -79,6 +79,9 @@ const emptyBackendObservabilitySettings: BackendObservabilitySettings = {
 
 const DESKTOP_BACKEND_ENV_NAMES = [
   "T3CODE_PORT",
+  "T3CODE_DESKTOP_PORT",
+  "T3CODE_WSL_PORT",
+  "T3CODE_WSL_ENVIRONMENT_LABEL",
   "T3CODE_MODE",
   "T3CODE_NO_BROWSER",
   "T3CODE_HOST",
@@ -88,6 +91,9 @@ const DESKTOP_BACKEND_ENV_NAMES = [
   "T3CODE_TAILSCALE_SERVE",
   "T3CODE_TAILSCALE_SERVE_PORT",
 ] as const;
+
+const SERVER_ENVIRONMENT_LABEL_ENV = "T3CODE_ENVIRONMENT_LABEL";
+const WSL_ENVIRONMENT_LABEL_ENV = "T3CODE_WSL_ENVIRONMENT_LABEL";
 
 // Windows forwards these variables into WSL only through WSLENV.
 const WSL_FORWARDED_ENV_NAMES = [
@@ -137,6 +143,31 @@ const getWslEnvEntryName = (entry: string): string => {
   const slashIndex = entry.indexOf("/");
   return slashIndex === -1 ? entry : entry.slice(0, slashIndex);
 };
+
+const stripWslEnvEntry = (
+  existingWslEnv: string | undefined,
+  excludedName: string,
+): string | undefined => {
+  if (existingWslEnv === undefined) return undefined;
+  const filtered = existingWslEnv
+    .split(":")
+    .filter((entry) => getWslEnvEntryName(entry.trim()) !== excludedName)
+    .join(":");
+  return filtered.length > 0 ? filtered : undefined;
+};
+
+const normalizeOptionalEnvValue = (value: string | undefined): Option.Option<string> => {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? Option.some(trimmed) : Option.none();
+};
+
+const resolveWslEnvironmentLabel = (
+  env: NodeJS.ProcessEnv,
+  environmentOverride: Option.Option<string>,
+): Option.Option<string> =>
+  env !== process.env && WSL_ENVIRONMENT_LABEL_ENV in env
+    ? normalizeOptionalEnvValue(env[WSL_ENVIRONMENT_LABEL_ENV])
+    : environmentOverride;
 
 const mergeWslEnv = (
   existingWslEnv: string | undefined,
@@ -338,9 +369,18 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   | FileSystem.FileSystem
 > {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const wslHomeOverride = environment.wslHomeOverride;
   const wslEnv = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const wslServerTree = yield* DesktopWslServerTree.DesktopWslServerTree;
   const fileSystem = yield* FileSystem.FileSystem;
+
+  const unsafeHome = {
+    _tag: "Failed",
+    reason:
+      "T3CODE_WSL_HOME must be the WSL user's own .underscode directory without symbolic links.",
+    fatal: true,
+  } as const;
+  if (environment.underscode && environment.wslHomeOverrideInvalid) return unsafeHome;
 
   const wslAvailable = yield* wslEnv.isAvailable;
   if (!wslAvailable) {
@@ -379,6 +419,28 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
           : "WSL has no default distribution",
       fatal: true,
     } as const;
+  }
+
+  let effectiveWslHome = wslHomeOverride;
+  if (environment.underscode) {
+    let candidateHome: string | null = Option.getOrNull(wslHomeOverride);
+    if (candidateHome === null) {
+      const userHome = yield* wslEnv.getUserHome(runningDistro);
+      if (Option.isNone(userHome)) return unsafeHome;
+      const trimmedUserHome = userHome.value.trim().replace(/\/+$/, "");
+      if (
+        !trimmedUserHome.startsWith("/") ||
+        trimmedUserHome === "/" ||
+        /[\s\x00-\x1f\x7f-\x9f]/u.test(trimmedUserHome)
+      ) {
+        return unsafeHome;
+      }
+      candidateHome = `${trimmedUserHome}/.underscode`;
+    }
+    if (!(yield* wslEnv.validateUnderscodeHome(runningDistro, candidateHome))) {
+      return unsafeHome;
+    }
+    effectiveWslHome = Option.some(candidateHome);
   }
 
   const nodePtyOptions = {
@@ -429,15 +491,18 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
 
   if (input.runtimeArchive !== null) {
     // Staged runtimes bundle Node and node-pty; provider PATH discovery must not require them.
-    // Probe first: the runtime cache lives under the login shell's T3CODE_HOME.
+    // Probe first: without an override the runtime cache lives under the login shell's T3CODE_HOME.
     const stagedProbe = yield* wslEnv.probeRuntime(runningDistro);
     if (stagedProbe.ok) {
-      const runtime = yield* wslEnv.prepareRuntime(
-        runningDistro,
-        input.runtimeArchive,
-        stagedProbe.t3Home,
-      );
+      const t3Home = Option.getOrElse(effectiveWslHome, () => stagedProbe.t3Home);
+      const runtime = yield* wslEnv.prepareRuntime(runningDistro, input.runtimeArchive, t3Home);
       if (runtime.ok) {
+        if (
+          environment.underscode &&
+          runtime.linuxAppRoot !== `${t3Home}/wsl-runtime/${input.runtimeArchive.runtimeId}`
+        ) {
+          return unsafeHome;
+        }
         yield* wslServerTree.cleanupLegacy;
         return {
           _tag: "Ready",
@@ -445,10 +510,11 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
           windowsEntryPath: environment.backendEntryPath,
           runtime: { kind: "executable", entryPath: `${runtime.linuxAppRoot}/t3` },
           resolvedPath: stagedProbe.resolvedPath,
-          t3Home: stagedProbe.t3Home,
+          t3Home,
           runtimeId: input.runtimeArchive.runtimeId,
         } as const;
       }
+      if (environment.underscode) return failedStaged(runtime);
       stagedFailure = { reason: runtime.reason };
       yield* Effect.logWarning(
         "Could not stage the WSL runtime; launching from the mounted server tree instead.",
@@ -492,7 +558,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
       linuxEntryPath: `${mounted.linuxAppRoot}/apps/server/dist/bin.mjs`,
     },
     resolvedPath: nodePtyResult.resolvedPath,
-    t3Home: nodePtyResult.t3Home,
+    t3Home: Option.getOrElse(effectiveWslHome, () => nodePtyResult.t3Home),
   } as const;
 });
 
@@ -578,6 +644,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       env: {
         ...backendChildEnvPatch(),
         ELECTRON_RUN_AS_NODE: "1",
+        ...(environment.underscode ? { T3CODE_HOME: environment.baseDir } : {}),
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
@@ -602,6 +669,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     readonly port: number;
     readonly distro: string | null;
     readonly readiness: LaunchReadiness;
+    readonly idleShutdownMs?: number;
     readonly hostTailscaleServe?: DesktopBackendManager.DesktopBackendStartConfig["hostTailscaleServe"];
   },
 ): Effect.fn.Return<
@@ -624,7 +692,6 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     mode: "desktop" as const,
     noBrowser: true,
     port: input.port,
-    // Omit t3Home to keep the Linux backend from sharing the primary's Windows SQLite file.
     host: wslBindHost,
     desktopBootstrapToken: input.bootstrapToken,
     desktopBootstrapSecret: input.bootstrapSecret,
@@ -632,6 +699,9 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     // PortSchema rejects 0 even when Tailscale Serve is disabled.
     tailscaleServeEnabled: false,
     tailscaleServePort: 443,
+    ...(input.idleShutdownMs !== undefined && input.idleShutdownMs > 0
+      ? { desktopIdleShutdownMs: input.idleShutdownMs }
+      : {}),
     ...buildObservabilityFragment(input.observabilitySettings),
   };
 
@@ -674,7 +744,10 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const runningDistro = preflight._tag === "Ready" ? preflight.runningDistro : null;
   const distroForConfig = runningDistro ?? input.distro;
 
-  const distroIp = yield* wslEnvironment.getDistroIp(distroForConfig);
+  const distroIp =
+    environment.underscode && preflight._tag === "Failed"
+      ? Option.none<string>()
+      : yield* wslEnvironment.getDistroIp(distroForConfig);
   const usesSharedNetworkStack = Option.match(distroIp, {
     onNone: () => false,
     onSome: (ip) => isLocalHostIpv4(ip),
@@ -685,8 +758,16 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const httpBaseUrl = new URL(`http://${rendererHost}:${input.port}`);
 
   const distroArgs = distroForConfig ? ["-d", distroForConfig] : [];
+  const wslEnvironmentLabel = resolveWslEnvironmentLabel(
+    env,
+    environment.wslEnvironmentLabelOverride,
+  );
   const forwardedEnv: Record<string, string> = { [DESKTOP_HOST_SCOPE_ENV]: input.hostScope };
   const forwardedEnvNames: string[] = [DESKTOP_HOST_SCOPE_ENV];
+  if (Option.isSome(wslEnvironmentLabel)) {
+    forwardedEnv[SERVER_ENVIRONMENT_LABEL_ENV] = wslEnvironmentLabel.value;
+    forwardedEnvNames.push(SERVER_ENVIRONMENT_LABEL_ENV);
+  }
   for (const name of WSL_FORWARDED_ENV_NAMES) {
     const value = env[name];
     if (value !== undefined && value.length > 0) {
@@ -697,10 +778,19 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
 
   const parentEnvWithoutT3Home: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (key === "T3CODE_HOME") continue;
+    if (
+      key.toUpperCase() === "T3CODE_HOME" ||
+      key === SERVER_ENVIRONMENT_LABEL_ENV ||
+      key === WSL_ENVIRONMENT_LABEL_ENV
+    ) {
+      continue;
+    }
     parentEnvWithoutT3Home[key] = value;
   }
-  const wslEnv = mergeWslEnv(parentEnvWithoutT3Home.WSLENV, forwardedEnvNames);
+  const baseWslEnv = Option.isSome(wslEnvironmentLabel)
+    ? parentEnvWithoutT3Home.WSLENV
+    : stripWslEnvEntry(parentEnvWithoutT3Home.WSLENV, SERVER_ENVIRONMENT_LABEL_ENV);
+  const wslEnv = mergeWslEnv(baseWslEnv, forwardedEnvNames);
 
   const baseConfig = {
     executablePath: "wsl.exe",
@@ -760,13 +850,28 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
 
   return {
     ...baseConfig,
+    bootstrap: {
+      ...bootstrap,
+      ...((!environment.underscode && Option.isNone(environment.wslHomeOverride)) ||
+      preflight.t3Home === null
+        ? {}
+        : { t3Home: preflight.t3Home }),
+    },
     args: [
       ...distroArgs,
       // WSL otherwise inherits the Windows-mounted desktop working directory.
       "--cd",
       "~",
       "--exec",
-      "env",
+      ...(environment.underscode
+        ? [
+            "/bin/sh",
+            "-c",
+            `${DesktopWslEnvironment.buildUnderscodeHomeGuard(preflight.t3Home ?? "", preflight.runtimeId)}\nexec "$@"`,
+            "underscode",
+            "/usr/bin/env",
+          ]
+        : ["env"]),
       `PATH=${launchPath}`,
       ...(preflight.t3Home === null ? [] : [`T3CODE_HOME=${preflight.t3Home}`]),
       ...command,
@@ -929,14 +1034,24 @@ export const make = Effect.gen(function* () {
       if (!useWsl) {
         return environment.platform === "win32" ? "Windows" : "Local environment";
       }
-      return distro ? `WSL (${distro})` : "WSL";
+      const env = yield* HostProcess.Environment;
+      const wslLabelOverride = resolveWslEnvironmentLabel(
+        env,
+        environment.wslEnvironmentLabelOverride,
+      );
+      return Option.getOrElse(wslLabelOverride, () => (distro ? `WSL (${distro})` : "WSL"));
     }).pipe(Effect.withSpan("desktop.backendConfiguration.resolvePrimaryLabel")),
     // The span options depend on each request's port and distro.
     resolveWsl: Effect.fnUntraced(
       function* (input) {
         const shared = yield* sharedInputs;
         const readiness = yield* makeLaunchReadiness;
-        return yield* resolveWslStartConfig({ ...shared, ...input, readiness }).pipe(
+        return yield* resolveWslStartConfig({
+          ...shared,
+          ...input,
+          readiness,
+          idleShutdownMs: environment.wslIdleShutdownMs,
+        }).pipe(
           Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
           Effect.provideService(DesktopWslEnvironment.DesktopWslEnvironment, wslEnvironment),
           Effect.provideService(DesktopWslServerTree.DesktopWslServerTree, wslServerTree),

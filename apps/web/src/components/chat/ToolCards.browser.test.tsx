@@ -1,0 +1,427 @@
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import { useState } from "react";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+
+import "../../index.css";
+import { render } from "../../../test/render";
+import { makeStreamingTimelineFixture, entriesFromVisibleTurnItems } from "../../test-fixtures";
+import { codeEngineToolCardRenderer } from "./CodeEngineToolCard";
+import { shellToolCardRenderer } from "./ShellToolCard";
+import { TimelineToolCard } from "./TimelineToolCard";
+import {
+  TimelineRowCtx,
+  type TimelineRowSharedState,
+  type TimelineWorkEntry,
+} from "./timelineRowContext";
+import { deriveTimelineToolCardModel, type TimelineToolCardDensity } from "./timelineToolCardModel";
+import type { ToolCardRenderer } from "./timelineToolCardModel";
+import { ToolCardRenderStateContext } from "./toolCardRenderState";
+
+const ENVIRONMENT_ID = EnvironmentId.make("environment-local");
+const ROW_CONTEXT = {
+  activeThreadEnvironmentId: ENVIRONMENT_ID,
+  turnItemSource: undefined,
+  threadRef: null,
+  workspaceRoot: undefined,
+  timestampFormat: "locale",
+  onToggleWorkEntry: () => {},
+} as unknown as TimelineRowSharedState;
+
+function workEntry(item: OrchestrationV2TurnItem): TimelineWorkEntry {
+  const entries = entriesFromVisibleTurnItems([
+    {
+      position: 0,
+      visibility: "local",
+      sourceThreadId: item.threadId,
+      sourceItemId: item.id,
+      item,
+    },
+  ]);
+  const work = entries.find((entry) => entry.kind === "work");
+  if (!work || work.kind !== "work") throw new Error("Expected a work entry");
+  return work.entry;
+}
+
+function codeEngineItem(
+  traces: ReadonlyArray<Record<string, unknown>>,
+  overrides: Partial<Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>> = {},
+): Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }> {
+  const fixture = makeStreamingTimelineFixture();
+  return {
+    ...fixture.base("code-engine-card", fixture.runId, 1),
+    type: "dynamic_tool",
+    toolName: "code-engine.exec",
+    input: { code: "const answer = 42;" },
+    output: "engine output",
+    metadata: { ptc: { durationMs: 620, traces, omittedTraces: 0 } },
+    ...overrides,
+  };
+}
+
+function CardHarness({
+  renderer,
+  entry,
+  density,
+}: {
+  readonly renderer: ToolCardRenderer;
+  readonly entry: TimelineWorkEntry;
+  readonly density: TimelineToolCardDensity;
+}) {
+  const [alternateDetailOpen, setAlternateDetailOpen] = useState(false);
+  const model = deriveTimelineToolCardModel({ entry, density, expanded: true });
+  const headerProps = {
+    entry,
+    model,
+    density,
+    leadingIconRendered: density === "regular",
+  };
+  return (
+    <TimelineRowCtx value={ROW_CONTEXT}>
+      <ToolCardRenderStateContext value={{ alternateDetailOpen, setAlternateDetailOpen }}>
+        <div data-card-harness data-density={density}>
+          {renderer.renderHeader?.(headerProps)}
+          {renderer.renderHeaderActions?.(headerProps)}
+          <div data-card-details>{renderer.renderDetails({ entry, model, density })}</div>
+        </div>
+      </ToolCardRenderStateContext>
+    </TimelineRowCtx>
+  );
+}
+
+describe("ToolCards", () => {
+  const traces = [
+    {
+      seq: 1,
+      capability: "mcp.call",
+      target: "anysearch/extract",
+      input: { url: "https://opencode.ai/docs", max_chars: 16000 },
+      status: "ok",
+      wave: 1,
+      durationMs: 30,
+    },
+    {
+      seq: 2,
+      capability: "fs.read",
+      target: "missing-file.ts",
+      input: { path: "missing-file.ts" },
+      kind: "NotFound",
+      error: "ENOENT: missing-file.ts",
+      status: "failed",
+      wave: 1,
+      durationMs: 12,
+    },
+  ];
+
+  it("expands sub-call traces, inline output, and compact shell output flush without nested card frames or ClearType compositing", async () => {
+    const entry = workEntry(
+      codeEngineItem(traces, {
+        output: "[ptc ok | 2 host ops | 42ms]\n\nResult:\nline one\nline two",
+      }),
+    );
+    await using screen = await render(
+      <CardHarness renderer={codeEngineToolCardRenderer} entry={entry} density="compact" />,
+      { router: false },
+    );
+
+    const detailsRoot = screen.container.querySelector<HTMLElement>(
+      "[data-code-engine-tool-card]",
+    )!;
+    expect(window.getComputedStyle(detailsRoot).borderTopWidth).toBe("0px");
+    expect(window.getComputedStyle(detailsRoot).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+
+    const mcpToggle = Array.from(
+      screen.container.querySelectorAll<HTMLButtonElement>("[data-code-engine-trace-toggle]"),
+    ).find((button) => button.textContent?.includes("anysearch.extract"))!;
+    await mcpToggle.click();
+
+    await vi.waitFor(() => {
+      const detailPanel = screen.container.querySelector<HTMLElement>(
+        "[data-code-engine-trace-details]",
+      )!;
+      expect(detailPanel.textContent).toContain("https://opencode.ai/docs");
+      expect(window.getComputedStyle(detailPanel).transform).toBe("none");
+      expect(window.getComputedStyle(detailPanel).opacity).toBe("1");
+    });
+
+    const errorToggle = screen.container.querySelector<HTMLButtonElement>(
+      '[data-code-engine-trace][data-status="error"] [data-code-engine-trace-toggle]',
+    )!;
+    await errorToggle.click();
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelector("[data-code-engine-trace-error]")?.textContent,
+      ).toContain("[NotFound] ENOENT: missing-file.ts");
+    });
+
+    const outputToggle = screen.getByRole("button", { name: "Output 2 lines" });
+    await outputToggle.click();
+    const inlineOutput = screen.container.querySelector<HTMLElement>(
+      "[data-code-engine-inline-output]",
+    )!;
+    expect(inlineOutput.textContent).toBe("line one\nline two");
+    expect(window.getComputedStyle(inlineOutput).borderTopWidth).toBe("0px");
+    expect(window.getComputedStyle(inlineOutput).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+
+    const fixture = makeStreamingTimelineFixture();
+    const shellEntry = workEntry({
+      ...fixture.base("shell-card", fixture.runId, 2),
+      type: "command_execution",
+      input: "vp test",
+      output: "ok",
+      exitCode: 0,
+    });
+    await using shellScreen = await render(
+      <CardHarness renderer={shellToolCardRenderer} entry={shellEntry} density="compact" />,
+      { router: false },
+    );
+    const shellRoot = shellScreen.container.querySelector<HTMLElement>("[data-shell-tool-card]")!;
+    expect(window.getComputedStyle(shellRoot).borderTopWidth).toBe("0px");
+    expect(window.getComputedStyle(shellRoot).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+  });
+
+  it("opens the Execute View code modal directly from a collapsed timeline row without expanding the row", async () => {
+    const entry = workEntry(
+      codeEngineItem(traces, {
+        input: {
+          title: "查 OpenCode Execute 实现",
+          code: "const a = 1;\nreturn a + 41;",
+        },
+        output: "[ptc ok | 2 host ops | 18ms]\n\nResult:\n42",
+      }),
+    );
+    await using screen = await render(
+      <TimelineRowCtx value={ROW_CONTEXT}>
+        <TimelineToolCard
+          entry={entry}
+          density="regular"
+          disclosureKey={entry.id}
+          defaultExpanded={false}
+          readOnly={false}
+        />
+      </TimelineRowCtx>,
+      { router: false },
+    );
+
+    const rowToggle = screen.container.querySelector<HTMLElement>(
+      '[role="button"][aria-expanded]',
+    )!;
+    expect(rowToggle.getAttribute("aria-expanded")).toBe("false");
+
+    await screen.getByRole("button", { name: "View code" }).click();
+    expect(rowToggle.getAttribute("aria-expanded")).toBe("false");
+
+    await vi.waitFor(() => {
+      const dialog = document.querySelector<HTMLElement>("[data-code-engine-dialog]");
+      expect(dialog).not.toBeNull();
+      expect(dialog!.textContent).toContain("const a = 1;");
+      expect(dialog!.textContent).toContain("42");
+    });
+
+    using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await page.getByRole("button", { name: "Copy code" }).click();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledWith("const a = 1;\nreturn a + 41;"));
+    await page.getByRole("button", { name: "Copy output" }).click();
+    await vi.waitFor(() => expect(write).toHaveBeenCalledWith("42"));
+  });
+
+  it("renders OpenCode built-in Code Mode execute via CodeEngineToolCard in regular and compact modes", async () => {
+    const fixture = makeStreamingTimelineFixture();
+    const openCodeExecuteEntry = workEntry({
+      ...fixture.base("opencode-execute-card", fixture.runId, 3),
+      type: "dynamic_tool",
+      toolName: "execute",
+      title: "const { currentSessionID } = await tools.session.peers({});",
+      nativeItemRef: {
+        driver: ProviderDriverKind.make("opencode"),
+        nativeId: "oc-exec-1",
+        strength: "strong",
+      },
+      input: {
+        code: "const { currentSessionID } = await tools.session.peers({});\nconst catalog = await tools.opencode.models({ type: 'chat', limit: 3 });\nreturn { currentSessionID, total: catalog.total };",
+      },
+      output: '{"currentSessionID":"ses_1","total":12}',
+      metadata: {
+        ptc: {
+          durationMs: 145,
+          omittedTraces: 0,
+          traces: [
+            {
+              seq: 1,
+              capability: "tools.call",
+              target: "session.peers",
+              input: {},
+              status: "ok",
+            },
+            {
+              seq: 2,
+              capability: "tools.call",
+              target: "opencode.models",
+              input: { type: "chat", limit: 3 },
+              status: "ok",
+            },
+          ],
+        },
+      },
+    });
+
+    for (const density of ["regular", "compact"] as const) {
+      await using screen = await render(
+        <TimelineRowCtx value={ROW_CONTEXT}>
+          <TimelineToolCard
+            entry={openCodeExecuteEntry}
+            density={density}
+            disclosureKey={`${openCodeExecuteEntry.id}:${density}`}
+            defaultExpanded={false}
+            readOnly={false}
+          />
+        </TimelineRowCtx>,
+        { router: false },
+      );
+
+      expect(screen.container.textContent).toContain(
+        "const { currentSessionID } = await tools.session.peers({});",
+      );
+      expect(screen.container.textContent).toContain("2 ops");
+
+      const rowToggle = screen.container.querySelector<HTMLElement>("[aria-expanded]")!;
+      expect(rowToggle.getAttribute("aria-expanded")).toBe("false");
+
+      await screen.getByRole("button", { name: "View code" }).click();
+      expect(rowToggle.getAttribute("aria-expanded")).toBe("false");
+      await vi.waitFor(() => {
+        const dialog = document.querySelector<HTMLElement>("[data-code-engine-dialog]");
+        expect(dialog).not.toBeNull();
+        expect(dialog!.textContent).toContain("tools.opencode.models");
+        expect(dialog!.textContent).toContain('"total": 12');
+      });
+      await page.getByRole("button", { name: "Close" }).click();
+      await vi.waitFor(() => {
+        expect(document.querySelector("[data-code-engine-dialog]")).toBeNull();
+      });
+
+      await rowToggle.click();
+      await vi.waitFor(() => {
+        const detailsRoot = screen.container.querySelector<HTMLElement>(
+          "[data-code-engine-tool-card]",
+        );
+        expect(detailsRoot).not.toBeNull();
+        expect(detailsRoot!.textContent).toContain("session.peers");
+        expect(detailsRoot!.textContent).toContain("opencode.models");
+      });
+
+      const outputToggle = screen.getByRole("button", { name: "Output 4 lines" });
+      await outputToggle.click();
+      const inlineOutput = screen.container.querySelector<HTMLElement>(
+        "[data-code-engine-inline-output]",
+      )!;
+      expect(inlineOutput.textContent).toContain('"total": 12');
+    }
+  });
+
+  it("renders legacy OpenCode execute items without trace metadata using CodeEngineToolCard", async () => {
+    const fixture = makeStreamingTimelineFixture();
+    const legacyEntry = workEntry({
+      ...fixture.base("opencode-execute-legacy", fixture.runId, 4),
+      type: "dynamic_tool",
+      toolName: "execute",
+      title: "Execute",
+      nativeItemRef: {
+        driver: ProviderDriverKind.make("opencode"),
+        nativeId: "oc-exec-legacy",
+        strength: "strong",
+      },
+      input: { code: "// legacy probe\nreturn 7;" },
+      output: "7",
+    });
+
+    await using screen = await render(
+      <TimelineRowCtx value={ROW_CONTEXT}>
+        <TimelineToolCard
+          entry={legacyEntry}
+          density="compact"
+          disclosureKey={legacyEntry.id}
+          defaultExpanded={false}
+          readOnly={false}
+        />
+      </TimelineRowCtx>,
+      { router: false },
+    );
+
+    expect(screen.container.textContent).toContain("legacy probe");
+    const viewCodeButton = screen.getByRole("button", { name: "View code" });
+    expect(viewCodeButton).toBeTruthy();
+
+    const rowToggle = screen.container.querySelector<HTMLElement>("[aria-expanded]")!;
+    await rowToggle.click();
+    await vi.waitFor(() => {
+      expect(screen.container.querySelector("[data-code-engine-tool-card]")).not.toBeNull();
+    });
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelector<HTMLElement>("[data-code-engine-inline-output]")
+          ?.textContent,
+      ).toBe("7");
+    });
+  });
+
+  it("renders Codex code-engine.exec summary pill from telemetry metadata and formats MCP JSON output", async () => {
+    const fixture = makeStreamingTimelineFixture();
+    const codexEntry = workEntry({
+      ...fixture.base("codex-code-engine", fixture.runId, 5),
+      type: "dynamic_tool",
+      toolName: "code-engine.exec",
+      title: "Inspect Codex code-engine output",
+      nativeItemRef: {
+        driver: ProviderDriverKind.make("codex"),
+        nativeId: "codex-ce-1",
+        strength: "strong",
+      },
+      input: {
+        title: "Inspect Codex code-engine output",
+        code: 'return [{ file: "a.ts", lines: 12 }];',
+      },
+      output: [
+        {
+          type: "text",
+          text: '[ptc ok | 4 host ops | 545ms]\n\nResult:\n[{"file":"a.ts","lines":12}]',
+        },
+      ],
+      metadata: {
+        ptc: { durationMs: 545, opCount: 4 },
+      },
+    });
+
+    await using screen = await render(
+      <TimelineRowCtx value={ROW_CONTEXT}>
+        <TimelineToolCard
+          entry={codexEntry}
+          density="compact"
+          disclosureKey={codexEntry.id}
+          defaultExpanded={false}
+          readOnly={false}
+        />
+      </TimelineRowCtx>,
+      { router: false },
+    );
+
+    const summary = screen.container.querySelector<HTMLElement>("[data-code-engine-summary]");
+    expect(summary?.textContent).toBe("4 ops · 545ms");
+
+    const rowToggle = screen.container.querySelector<HTMLElement>("[aria-expanded]")!;
+    await rowToggle.click();
+    await vi.waitFor(() => {
+      const inlineOutput = screen.container.querySelector<HTMLElement>(
+        "[data-code-engine-inline-output]",
+      );
+      expect(inlineOutput?.textContent).toBe(
+        JSON.stringify([{ file: "a.ts", lines: 12 }], null, 2),
+      );
+    });
+    expect(screen.getByRole("button", { name: "Output 6 lines" })).toBeTruthy();
+  });
+});

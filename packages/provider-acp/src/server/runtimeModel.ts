@@ -1302,6 +1302,16 @@ export function extractMcpToolCallIdentity(
     if (qualified?.[1] && qualified[2] && !/^t3[-_ ]?code$/i.test(qualified[1]))
       return { server: qualified[1], tool: qualified[2] };
     const name = ANTIGRAVITY_TOOL_TITLE.exec(trimmed)?.groups?.name ?? trimmed;
+    // Antigravity exposes eager MCP tools as single-underscore `mcp_<server>_<tool>`
+    // (titled `Run mcp_code-engine_exec` without `ServerName`/`ToolName` in rawInput).
+    const antigravityEagerCodeEngine =
+      /^mcp_(code[-_]engine|mcplex|agy[-_]ptc)_(exec|docs|read|spawn|task)$/i.exec(name);
+    if (antigravityEagerCodeEngine?.[1] && antigravityEagerCodeEngine[2]) {
+      return {
+        server: antigravityEagerCodeEngine[1],
+        tool: antigravityEagerCodeEngine[2],
+      };
+    }
     const qualifiedMatch = T3_MCP_TITLE_CALL.exec(name) ?? T3_MCP_TITLE_SUFFIX_CALL.exec(name);
     if (qualifiedMatch?.groups?.tool === T3_MCP_TOOL_CALL_PROXY) {
       return unwrapT3ToolCallProxy({ server: "t3-code", tool: T3_MCP_TOOL_CALL_PROXY }, rawInput);

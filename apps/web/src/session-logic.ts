@@ -19,7 +19,11 @@ import {
 } from "@t3tools/contracts";
 import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
 import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
-import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
+import {
+  dynamicToolTitle,
+  formatReadToolLabel,
+  formatSearchToolLabel,
+} from "@t3tools/shared/toolActivityCopy";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
@@ -116,12 +120,14 @@ export type TimelineEntry = (
   | {
       readonly id: string;
       readonly kind: "proposed-plan";
+      readonly projectedItem?: OrchestrationV2ProjectedTurnItem;
       readonly createdAt: string;
       readonly proposedPlan: ProposedPlan;
     }
   | {
       readonly id: string;
       readonly kind: "html-render";
+      readonly projectedItem?: OrchestrationV2ProjectedTurnItem;
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly htmlRender: HtmlRenderReference;
@@ -129,6 +135,7 @@ export type TimelineEntry = (
   | {
       readonly id: string;
       readonly kind: "sent-message";
+      readonly projectedItem?: OrchestrationV2ProjectedTurnItem;
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly text: string;
@@ -136,6 +143,7 @@ export type TimelineEntry = (
   | {
       readonly id: string;
       readonly kind: "mcp-app";
+      readonly projectedItem?: OrchestrationV2ProjectedTurnItem;
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly sourceThreadId: ThreadId;
@@ -427,7 +435,18 @@ function projectedWorkEntry(
   locale?: string,
 ): WorkLogEntry {
   const { item } = row;
-  const title = item.title?.trim() || null;
+  const title =
+    (item.type === "dynamic_tool"
+      ? dynamicToolTitle(
+          item.toolName,
+          item.input,
+          item.title,
+          resolve,
+          item.output,
+          item.nativeItemRef?.driver,
+        )
+      : undefined) ??
+    (item.title?.trim() || null);
   const common = {
     id: item.id,
     createdAt: projectedItemCreatedAt(row),
@@ -748,6 +767,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       entries.push({
         id: item.id,
         kind: "proposed-plan",
+        projectedItem: row,
         createdAt,
         historyOrdinal: item.ordinal,
         proposedPlan,
@@ -764,6 +784,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       entries.push({
         id: item.id,
         kind: "html-render",
+        projectedItem: row,
         createdAt,
         historyOrdinal: item.ordinal,
         runId: item.runId,
@@ -781,6 +802,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       entries.push({
         id: item.id,
         kind: "sent-message",
+        projectedItem: row,
         createdAt,
         historyOrdinal: item.ordinal,
         runId: item.runId,
@@ -814,6 +836,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       entries.push({
         id: `mcp-app:${item.id}`,
         kind: "mcp-app",
+        projectedItem: row,
         createdAt,
         historyOrdinal: item.ordinal,
         runId: item.runId,

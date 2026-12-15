@@ -8,6 +8,7 @@ import {
   resolveCitationPhase,
 } from "./citationProcedure";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+import type { TimelineRequestHopRowData } from "./TimelineRequestHop.logic";
 
 function scriptedHistory(snapshots: ReadonlyArray<CitedThreadSnapshot | null>) {
   const controller = new AbortController();
@@ -216,6 +217,35 @@ describe("resolveCitationPhase", () => {
 
   it("is ready once the cited response has a row, even before paging settles", () => {
     expect(phase({ entries: [entry], rows: [row] })).toEqual({
+      _tag: "ready",
+      rowId: "cited-row",
+    });
+  });
+
+  it("prefers the canvas message row when a request card retains the same reply", () => {
+    const hop: TimelineRequestHopRowData = {
+      kind: "request-hop",
+      id: "request-hop:cited-entry",
+      createdAt: at,
+      runId,
+      blocks: [],
+      thought: null,
+      tools: [],
+      reply: {
+        id: entry.id,
+        message: entry.message,
+        showAssistantMeta: true,
+        showAssistantCopyButton: true,
+        assistantCopyStreaming: false,
+      },
+      replyPlacement: "canvas",
+      disclosureEligible: true,
+      running: false,
+      startedAtMs: Date.parse(at),
+      inferenceDurationSec: 1,
+      usage: null,
+    };
+    expect(phase({ entries: [entry], rows: [hop, row] })).toEqual({
       _tag: "ready",
       rowId: "cited-row",
     });

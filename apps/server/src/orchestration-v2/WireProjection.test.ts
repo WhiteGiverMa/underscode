@@ -61,6 +61,23 @@ const base = {
 };
 
 describe("orchestration V2 wire projection", () => {
+  it.each([
+    [{ title: "review the diff", code: "return P.data" }, "review the diff"],
+    [{ code: "// inspect file\nreturn P.data" }, "inspect file"],
+  ] as const)("preserves the script intent when compacting historical input", (script, title) => {
+    const item = {
+      ...base,
+      toolName: "mcp__code-engine__exec",
+      title: "exec",
+      input: { ...script, payloads: { data: "x".repeat(20_000) } },
+    };
+    const projected = projectTurnItemForWire(item);
+    expect(projected).toMatchObject({ title, input: { truncated: true } });
+    expect(projectTurnItemForWire(projected)).toEqual(projected);
+    expect(JSON.stringify(projected).length).toBeLessThan(2000);
+    expect(item.title).toBe("exec");
+  });
+
   it("keeps copied handoff transcripts out of activity items and live events", () => {
     const item = {
       ...base,
@@ -146,6 +163,41 @@ describe("orchestration V2 wire projection", () => {
     const item = { ...base, output: { ok: true } } satisfies OrchestrationV2TurnItem;
     expect(projectTurnItemForWire(item)).toEqual({ ...base, outputOmitted: true });
     expect(item.output).toEqual({ ok: true });
+  });
+
+  it("preserves command shell scope and dynamic MCP PTC metadata while omitting outputs", () => {
+    const cmd = {
+      ...base,
+      type: "command_execution" as const,
+      input: "vp test",
+      shell: "pwsh",
+      cwd: "G:/dev/t3code",
+      output: "private",
+    } satisfies OrchestrationV2TurnItem;
+    const metadata = {
+      ptc: {
+        durationMs: 12,
+        traces: [{ seq: 1, capability: "sh.exec", target: "vp test", status: "completed" }],
+        omittedTraces: 0,
+      },
+    };
+    const dyn = {
+      ...base,
+      toolName: "code-engine.exec",
+      output: { private: "out" },
+      metadata,
+    } satisfies OrchestrationV2TurnItem;
+    expect(projectTurnItemForWire(cmd, { compactItemBodies: true })).toMatchObject({
+      shell: "pwsh",
+      cwd: "G:/dev/t3code",
+      outputOmitted: true,
+    });
+    expect(projectTurnItemForDetail(cmd)).toMatchObject({ shell: "pwsh", output: "private" });
+    expect(projectTurnItemForWire(dyn, { compactItemBodies: true })).toMatchObject({
+      metadata,
+      outputOmitted: true,
+    });
+    expect(projectTurnItemForDetail(dyn)).toMatchObject({ metadata });
   });
 
   it("uses encoded JSON bytes for strings near the dynamic-value limit", () => {
@@ -913,5 +965,62 @@ describe("compactItemBodies wire projection", () => {
     const clientItem = restoreSubagentBodies(third.event.payload, clientSettled);
     expect(clientItem.result).toBe(clientSettled.result);
     expect(clientItem.resultOmitted).toBe(true);
+  });
+
+  it("preserves YAML skill name from output when compacting legacy OpenCode skill items", () => {
+    const projected = projectTurnItemForWire({
+      ...base,
+      type: "dynamic_tool",
+      toolName: "skill",
+      input: { id: "celestia-vibemode" },
+      output: '<skill_content name="Vibe Mode">\n# Vibe Mode\n</skill_content>',
+    });
+    expect(projected).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "skill",
+      input: { id: "celestia-vibemode", name: "Vibe Mode" },
+      outputOmitted: true,
+    });
+  });
+
+  it("budgets the final skill input and bounds the title independently", () => {
+    const name = "🌐".repeat(64);
+    for (const { input, output, expected } of [
+      { input: {}, output: '<skill_content name="' + "x".repeat(70_000) + '">', expected: {} },
+      {
+        input: { name, args: "长".repeat(20_000) },
+        output: undefined,
+        expected: { name, truncated: true },
+      },
+      {
+        input: { args: "a".repeat(16_365) },
+        output: '<skill_content name="' + name + '">',
+        expected: { name, truncated: true },
+      },
+      {
+        input: { skill: "valid", ["x".repeat(70_000)]: 1 },
+        output: undefined,
+        expected: { name: "valid", truncated: true },
+      },
+      {
+        input: { name: name + "a", skill: "bad\nlabel" },
+        output: '<skill_content name="bad\u0000name">',
+        expected: {},
+      },
+    ]) {
+      const projected = projectTurnItemForWire({
+        ...base,
+        toolName: "skill",
+        input,
+        output,
+        title: "🌐".repeat(20_000),
+      });
+      if (projected.type !== "dynamic_tool") throw new Error("Expected a skill tool");
+      expect(Buffer.byteLength(JSON.stringify(projected.input))).toBeLessThanOrEqual(16_384);
+      expect(Buffer.byteLength(projected.title ?? "")).toBeLessThanOrEqual(512);
+      expect(projected.title).not.toContain("�");
+      if ("name" in expected) expect(projected.input).toMatchObject(expected);
+      else expect(projected.input).toEqual({});
+    }
   });
 });

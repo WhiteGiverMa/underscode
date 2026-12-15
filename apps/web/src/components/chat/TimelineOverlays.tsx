@@ -1,7 +1,22 @@
-import { T } from "gt-react";
+import { T, useGT } from "gt-react";
 import { ChevronDownIcon, PaperclipIcon } from "lucide-react";
 
+import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
+import {
+  type FloatingPillPlacement,
+  type FloatingPillPosition,
+  useFloatingPillPlacement,
+  useFloatingPillPositionMenu,
+  useScrollToEndButtonStyle,
+} from "./FloatingPillPlacement";
+import { isTouchOrPenPointer } from "./TimelineFloatingDock.logic";
+
+const STANDALONE_JUSTIFY: Record<FloatingPillPosition, string> = {
+  left: "justify-start",
+  center: "justify-center",
+  right: "justify-end",
+};
 
 export function WorkspaceFileDropOverlay() {
   return (
@@ -25,32 +40,105 @@ export function WorkspaceFileDropOverlay() {
  * what waits at the end of the timeline, which is out of view while it shows.
  */
 export function ScrollToEndButton(props: {
-  readonly bottom: number;
+  readonly bottom?: number;
   readonly summary: string | null;
   readonly onScrollToEnd: () => void;
+  readonly placement?: FloatingPillPlacement | undefined;
+  readonly inDock?: boolean;
 }) {
-  return (
+  const gt = useGT();
+  const internalPlacement = useFloatingPillPlacement("scroll-to-end");
+  const placement = props.placement ?? internalPlacement;
+  const { position, setPosition } = placement;
+  const [style, setStyle] = useScrollToEndButtonStyle();
+  const positionMenu = useFloatingPillPositionMenu(
+    position,
+    setPosition,
+    {
+      value: style,
+      onValueChange: setStyle,
+    },
+    placement.id ?? "scroll-to-end",
+  );
+  const label = gt`Scroll to end`;
+  const compact = style === "compact";
+
+  const item = (
     <div
-      className="chat-scroll-to-bottom pointer-events-none absolute z-30 flex justify-center py-1.5"
-      style={{ bottom: props.bottom }}
+      data-floating-pill-id="scroll-to-end"
+      data-floating-pill-position={position}
+      data-scroll-to-end-style={style}
+      className="pointer-events-auto flex min-w-0 max-w-full items-center"
     >
       <Button
         data-scroll-to-end="true"
-        onPointerDown={(event) => event.preventDefault()}
+        data-floating-pill-trigger="scroll-to-end"
+        data-floating-pill-position={position}
+        data-scroll-to-end-style={style}
+        aria-label={label}
+        title={label}
+        onPointerDown={(event) => {
+          if (!isTouchOrPenPointer(event.pointerType)) {
+            event.preventDefault();
+          }
+          positionMenu.onPointerDown(event);
+        }}
         onClick={props.onScrollToEnd}
-        className="pointer-events-auto"
-        size="xs"
-        variant="glass"
+        onContextMenu={positionMenu.onContextMenu}
+        onKeyDown={positionMenu.onKeyDown}
+        className="pointer-events-auto [-webkit-touch-callout:none] select-none"
+        size={compact ? "icon-compact" : "xs"}
+        variant={compact ? "glass-compact" : "glass"}
       >
-        <ChevronDownIcon className="size-3.5" />
-        <T>Scroll to end</T>
-        {props.summary === null ? null : (
-          <span className="text-muted-foreground">
-            <span aria-hidden>· </span>
-            {props.summary}
-          </span>
+        {compact ? (
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+            className="size-4"
+          >
+            <path
+              d="M12.3333 8.66665L8 13L3.66667 8.66665M8 12.6667V2.83332"
+              stroke="currentColor"
+              strokeLinecap="square"
+            />
+          </svg>
+        ) : (
+          <>
+            <ChevronDownIcon aria-hidden="true" className="size-3.5" />
+            <T>Scroll to end</T>
+            {props.summary === null ? null : (
+              <span className="text-muted-foreground">
+                <span aria-hidden>· </span>
+                {props.summary}
+              </span>
+            )}
+          </>
         )}
       </Button>
+      {positionMenu.menu}
+    </div>
+  );
+
+  if (props.inDock) return item;
+
+  return (
+    <div
+      data-floating-pill-wrapper="scroll-to-end"
+      className="chat-scroll-to-bottom pointer-events-none absolute z-30 flex px-3 py-1.5 sm:px-12"
+      style={{ bottom: props.bottom ?? 4 }}
+    >
+      <div
+        data-scroll-to-end-alignment
+        className={cn(
+          "mx-auto flex w-full min-w-0 max-w-(--chat-content-max-width) px-2",
+          STANDALONE_JUSTIFY[position],
+        )}
+      >
+        {item}
+      </div>
     </div>
   );
 }

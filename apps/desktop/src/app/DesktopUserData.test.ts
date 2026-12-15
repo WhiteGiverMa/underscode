@@ -1,10 +1,17 @@
+import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import { clearStaleGpuCaches, resolveUserDataPath } from "./DesktopUserData.ts";
+import {
+  clearStaleGpuCaches,
+  DesktopUserDataInitializationError,
+  resolveUserDataPath,
+} from "./DesktopUserData.ts";
 
 it.effect.each(["t3code", "T3 Code (Alpha)"])(
   "preserves Windows credential keys from %s without copying browser databases",
@@ -24,6 +31,7 @@ it.effect.each(["t3code", "T3 Code (Alpha)"])(
         appDataDirectory: directory,
         isDevelopment: false,
         platform: "win32",
+        userDataDirectoryOverride: Option.none(),
       });
       assert.equal(yield* fs.readFileString(path.join(destination, "Local State")), state);
       assert.equal(yield* fs.readFileString(path.join(source, "Local State")), state);
@@ -33,12 +41,63 @@ it.effect.each(["t3code", "T3 Code (Alpha)"])(
         appDataDirectory: directory,
         isDevelopment: false,
         platform: "win32",
+        userDataDirectoryOverride: Option.none(),
       });
       assert.equal(
         yield* fs.readFileString(path.join(destination, "Local State")),
         "existing V2 state",
       );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const noLegacyFileSystem = FileSystem.layerNoop({
+  exists: () => Effect.die("unexpected legacy profile inspection"),
+});
+
+it.effect("normalizes POSIX and Windows overrides without touching legacy profiles", () =>
+  Effect.gen(function* () {
+    const posix = yield* resolveUserDataPath({
+      appDataDirectory: "/unused",
+      isDevelopment: false,
+      platform: "linux",
+      userDataDirectoryOverride: Option.some("/tmp/T3 Code/profile/../isolated"),
+    }).pipe(Effect.provide(Layer.mergeAll(noLegacyFileSystem, NodePath.layerPosix)));
+    assert.equal(posix, "/tmp/T3 Code/isolated");
+
+    const win = yield* resolveUserDataPath({
+      appDataDirectory: "C:\\Unused",
+      isDevelopment: false,
+      platform: "win32",
+      userDataDirectoryOverride: Option.some("C:\\Users\\Alice\\T3 Code\\..\\Isolated"),
+    }).pipe(Effect.provide(Layer.mergeAll(noLegacyFileSystem, NodePath.layerWin32)));
+    assert.equal(win, "C:\\Users\\Alice\\Isolated");
+  }),
+);
+
+it.effect.each([
+  {
+    pathLayer: NodePath.layerPosix,
+    platform: "linux" as const,
+    override: "profiles/t3",
+    category: "not-absolute",
+  },
+  {
+    pathLayer: NodePath.layerWin32,
+    platform: "win32" as const,
+    override: "C:\\",
+    category: "filesystem-root",
+  },
+])("rejects invalid override ($category)", ({ pathLayer, platform, override, category }) =>
+  Effect.gen(function* () {
+    const error = yield* resolveUserDataPath({
+      appDataDirectory: "/unused",
+      isDevelopment: false,
+      platform,
+      userDataDirectoryOverride: Option.some(override),
+    }).pipe(Effect.flip);
+    assert.instanceOf(error, DesktopUserDataInitializationError);
+    assert.equal(error.category, category);
+  }).pipe(Effect.provide(Layer.mergeAll(noLegacyFileSystem, pathLayer))),
 );
 
 const gpuCacheDirectories = [

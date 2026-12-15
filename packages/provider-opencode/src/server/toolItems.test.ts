@@ -45,6 +45,42 @@ describe("openCodeToolOutput", () => {
 });
 
 describe("openCodeToolTurnItem", () => {
+  it("projects command shell and cwd precedence while omitting unknown scope", () => {
+    const baseItem = {
+      id: TurnItemId.make("command-item"),
+      threadId: ThreadId.make("thread"),
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed" as const,
+      title: "bash",
+      startedAt: null,
+      completedAt: null,
+      updatedAt: DateTime.makeUnsafe("2026-11-04T00:00:00Z"),
+    };
+    expect(
+      openCodeToolTurnItem(baseItem, {
+        name: "bash",
+        input: { command: "vp test", shell: "bash", workdir: "/repo" },
+        output: "ok",
+        completedMetadata: { shell: "pwsh", exit: 0 },
+        cwd: "/fallback",
+      }),
+    ).toMatchObject({ shell: "pwsh", cwd: "/repo" });
+    const bare = openCodeToolTurnItem(baseItem, {
+      name: "bash",
+      input: { command: "vp test" },
+      output: "ok",
+      completedMetadata: undefined,
+    });
+    expect(bare).not.toHaveProperty("shell");
+    expect(bare).not.toHaveProperty("cwd");
+  });
+
   it.each([
     {
       name: "deletion",
@@ -154,6 +190,207 @@ describe("openCodeToolTurnItem", () => {
         { fileName: "/repo/src/one.ts", line: 1, preview: 'export const heading = "intro";' },
         { fileName: "/repo/src/two.ts", line: 1, preview: "export const second = 2;" },
       ],
+    });
+  });
+
+  it("extracts skill YAML name in precedence completedMetadata.name > output > input.id", () => {
+    const base = {
+      id: TurnItemId.make("skill-item"),
+      threadId: ThreadId.make("thread"),
+      runId: null,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed" as const,
+      title: "skill",
+      startedAt: null,
+      completedAt: null,
+      updatedAt: DateTime.makeUnsafe("2026-11-04T00:00:00Z"),
+    };
+
+    const fromMetadata = openCodeToolTurnItem(base, {
+      name: "skill",
+      input: { id: "celestia-vibemode", name: "celestia-vibemode" },
+      output: '<skill_content name="Output Name">\nbody\n</skill_content>',
+      completedMetadata: { name: "Vibe Mode", dir: "/skills/celestia-vibemode" },
+    });
+    expect(fromMetadata).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "skill",
+      title: "Skill: Vibe Mode",
+      input: { id: "celestia-vibemode", name: "Vibe Mode" },
+    });
+
+    const fromOutput = openCodeToolTurnItem(base, {
+      name: "skill",
+      input: { id: "celestia-vibemode" },
+      output: '<skill_content name="Vibe Mode">\nbody\n</skill_content>',
+      completedMetadata: { name: "长".repeat(90) },
+    });
+    expect(fromOutput).toMatchObject({
+      type: "dynamic_tool",
+      title: "Skill: Vibe Mode",
+      input: { id: "celestia-vibemode", name: "Vibe Mode" },
+    });
+
+    const fromInputId = openCodeToolTurnItem(base, {
+      name: "skill",
+      input: { id: "celestia-vibemode" },
+      output: '<skill_content name="' + "a".repeat(70_000) + '">',
+      completedMetadata: { name: "bad\nlabel" },
+    });
+    expect(fromInputId).toMatchObject({
+      type: "dynamic_tool",
+      title: "Skill: celestia-vibemode",
+      input: { id: "celestia-vibemode", name: "celestia-vibemode" },
+    });
+  });
+
+  const executeBase = {
+    id: TurnItemId.make("execute-item"),
+    threadId: ThreadId.make("thread"),
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "completed" as const,
+    title: "execute",
+    startedAt: DateTime.makeUnsafe("2026-11-04T00:00:00.000Z"),
+    completedAt: DateTime.makeUnsafe("2026-11-04T00:00:00.250Z"),
+    updatedAt: DateTime.makeUnsafe("2026-11-04T00:00:00.250Z"),
+  };
+
+  it("normalizes OpenCode Code Mode execute toolCalls metadata into PTC traces and derives title", () => {
+    const item = openCodeToolTurnItem(executeBase, {
+      name: "execute",
+      input: {
+        code: "const { currentSessionID } = await tools.session.peers({});\nreturn currentSessionID;",
+      },
+      output: '{"ok":true}',
+      completedMetadata: {
+        toolCalls: [
+          { tool: "session.peers", status: "completed", input: {} },
+          { tool: "lsp.status", status: "error", input: { path: "src/index.ts" } },
+        ],
+        error: true,
+      },
+    });
+
+    expect(item).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "execute",
+      title: "const { currentSessionID } = await tools.session.peers({});",
+      output: '{"ok":true}',
+      metadata: {
+        error: true,
+        ptc: {
+          durationMs: 250,
+          omittedTraces: 0,
+          traces: [
+            {
+              seq: 1,
+              capability: "tools.call",
+              target: "session.peers",
+              status: "ok",
+            },
+            {
+              seq: 2,
+              capability: "tools.call",
+              target: "lsp.status",
+              input: { path: "src/index.ts" },
+              status: "error",
+            },
+          ],
+        },
+      },
+    });
+
+    const emptyCodeItem = openCodeToolTurnItem(executeBase, {
+      name: "execute",
+      input: {},
+      output: undefined,
+      completedMetadata: undefined,
+    });
+    expect(emptyCodeItem).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "execute",
+      title: "Execute",
+    });
+  });
+
+  it("bounds Code Mode traces by count and UTF-8 bytes and filters nested sensitive inputs", () => {
+    const project = (toolCalls: unknown[], omittedTraces = 0) => {
+      const result = openCodeToolTurnItem(executeBase, {
+        name: "execute",
+        input: {},
+        output: undefined,
+        completedMetadata: { toolCalls, error: true, omittedTraces },
+      });
+      if (result.type !== "dynamic_tool") throw new Error("Expected execute");
+      expect(result.metadata?.error).toBe(true);
+      expect(Buffer.byteLength(JSON.stringify(result.metadata))).toBeLessThanOrEqual(128 * 1024);
+      return result.metadata?.ptc;
+    };
+    const input = {
+      apiKey: "private",
+      headers: {
+        Authorization: "private",
+        cookie: "private",
+        "X-Api-Key": "private",
+        accept: "json",
+      },
+      secret_key: "private",
+      nested: [{ access_token: "private", keep: true, more: { deep: { value: "hidden" } } }],
+      text: "🧪".repeat(1_000),
+      list: Array.from({ length: 20 }, (_, i) => i),
+    };
+    expect(project([{ tool: "fetch", input, status: "failed", error: "offline" }], 2)).toEqual({
+      durationMs: 250,
+      omittedTraces: 2,
+      traces: [
+        {
+          seq: 1,
+          capability: "tools.call",
+          target: "fetch",
+          status: "error",
+          error: "offline",
+          input: {
+            headers: { accept: "json" },
+            nested: [{ keep: true }],
+            text: "🧪".repeat(126) + "...",
+            list: input.list.slice(0, 12),
+          },
+        },
+      ],
+    });
+    const calls = Array.from({ length: 201 }, () => ({
+      tool: "fetch",
+      input: { text: "测".repeat(1_024) },
+    }));
+    expect(project(calls)).toEqual({
+      durationMs: 250,
+      omittedTraces: 1,
+      traces: calls.slice(0, 200).map((_, index) => ({
+        seq: index + 1,
+        target: "fetch",
+        capability: "tools.call",
+        status: "ok",
+      })),
+    });
+    expect(
+      project(
+        calls.map((call) => ({ ...call, tool: "测".repeat(256) })),
+        2,
+      ),
+    ).toEqual({
+      durationMs: 250,
+      omittedTraces: 203,
     });
   });
 });

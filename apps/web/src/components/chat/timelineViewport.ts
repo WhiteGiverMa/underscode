@@ -57,6 +57,7 @@ export interface TimelineViewport {
    * upward scroll it causes is not read as the user's. Returns the release.
    */
   readonly holdProgrammaticScroll: () => () => void;
+  readonly isProgrammaticScrollHeld: () => boolean;
   /** Follow announces letting go, so the list can remember it is reading history. */
   readonly followReleased: () => void;
   readonly onFollowReleased: (listener: () => void) => () => void;
@@ -232,6 +233,7 @@ export function attachTimelineViewport(
         programmaticHolds -= 1;
       };
     },
+    isProgrammaticScrollHeld: () => programmaticHolds > 0,
     followReleased: () => {
       for (const listener of followReleasedListeners) listener();
     },

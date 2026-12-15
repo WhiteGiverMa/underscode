@@ -15,10 +15,12 @@ import {
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 import { T, useGT, useMessages, msg } from "gt-react";
-import { useId, useState, type ComponentProps } from "react";
+import { useId, useState, useSyncExternalStore, type ComponentProps, type MouseEvent } from "react";
 
+import { contextMenuSourceOf } from "../../contextMenuSource";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
 import { observeResize } from "../../lib/observeResize";
+import { readLocalApi } from "../../localApi";
 import { useChildThreadInputs, useQuietThreadShell } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
@@ -33,6 +35,7 @@ import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { SubagentTurnItemLink } from "./V2LifecycleRow";
 import { WatchedPullRequests } from "./WatchedPullRequests";
+import { findTimelineRow, scrollToTimelineItem } from "./timelineItemLocator";
 
 function PendingSubagentStatus({
   environmentId,
@@ -76,7 +79,10 @@ function BackgroundCommand({ command }: { command: string }) {
           tone="muted"
           aria-expanded={expanded}
           aria-controls={id}
-          onClick={() => setExpanded(!expanded)}
+          onClick={(event) => {
+            event.stopPropagation();
+            setExpanded(!expanded);
+          }}
         >
           {expanded ? gt`Show less` : gt`Show more`}
         </InlineButton>
@@ -85,17 +91,80 @@ function BackgroundCommand({ command }: { command: string }) {
   );
 }
 
-export function BackgroundWorkDetails(props: {
+export type BackgroundWorkDetailsProps = {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
   readonly turnItems: ThreadStructure["turnItems"];
   readonly onOpenThread: ComponentProps<typeof SubagentTurnItemLink>["onOpenThread"];
+  readonly onLocateTimelineEntry?: ((entryId: string) => void) | undefined;
   /** The single task's text as the line shows it; without it, Details is always offered. */
   readonly lineLabel: string | undefined;
-}) {
+};
+
+type BackgroundWorkSection = {
+  readonly task: OrchestrationV2PendingBackgroundTask;
+  readonly item: ThreadStructure["turnItems"][number] | undefined;
+  readonly itemId: TurnItemId | undefined;
+  readonly sourceThreadId: ThreadId;
+  readonly command: string | undefined;
+  readonly commandAsTitle: boolean;
+  readonly title: string;
+  readonly outputItemId: TurnItemId | undefined;
+  readonly childThreadId: ThreadId | undefined;
+  readonly agent: Extract<ThreadStructure["turnItems"][number], { type: "subagent" }> | undefined;
+  readonly addsToLine: boolean;
+};
+
+function subscribeNoop(): () => void {
+  return () => undefined;
+}
+
+function subscribeTimelineRows(onStoreChange: () => void): () => void {
+  if (typeof window === "undefined") return () => undefined;
+  const observer = new MutationObserver(onStoreChange);
+  observer.observe(document.body, { childList: true, subtree: true });
+  window.addEventListener("scroll", onStoreChange, true);
+  window.addEventListener("resize", onStoreChange);
+  return () => {
+    observer.disconnect();
+    window.removeEventListener("scroll", onStoreChange, true);
+    window.removeEventListener("resize", onStoreChange);
+  };
+}
+
+function useLocatableBackgroundItemIds(
+  sections: ReadonlyArray<BackgroundWorkSection>,
+  enabled: boolean,
+): ReadonlySet<TurnItemId> {
+  const locateCandidates = enabled
+    ? sections.flatMap((section) =>
+        section.itemId === undefined
+          ? []
+          : [{ itemId: section.itemId, threadId: section.sourceThreadId }],
+      )
+    : [];
+  const shouldObserveDom = enabled && locateCandidates.length > 0;
+  const locatableKey = useSyncExternalStore(
+    shouldObserveDom ? subscribeTimelineRows : subscribeNoop,
+    () =>
+      shouldObserveDom
+        ? locateCandidates
+            .flatMap(({ itemId, threadId }) =>
+              findTimelineRow(threadId, itemId) === null ? [] : [itemId],
+            )
+            .join("\n")
+        : "",
+    () => "",
+  );
+  return new Set<TurnItemId>(
+    locatableKey === "" ? [] : locatableKey.split("\n").map((itemId) => itemId as TurnItemId),
+  );
+}
+
+function useBackgroundWorkSections(props: BackgroundWorkDetailsProps) {
   const gt = useGT();
-  const m = useMessages();
+  const streamsOutput = useCommandOutputStreaming(props.environmentId);
   const kindLabel = (kind: string) => {
     switch (kind) {
       case "subagent":
@@ -110,16 +179,10 @@ export function BackgroundWorkDetails(props: {
         return kind.replaceAll("_", " ");
     }
   };
-  const [open, setOpen] = useState(false);
-  const trigger = useSideThreadTrigger();
-  const subagentsId = useId();
-  const streamsOutput = useCommandOutputStreaming(props.environmentId);
-  const parentRef = scopeThreadRef(props.environmentId, props.threadId);
-  const requests = useChildThreadInputs(open ? parentRef : null);
   const watches = props.tasks.filter(isPullRequestWatchTask);
   const sections = props.tasks
     .filter((task) => !isPullRequestWatchTask(task))
-    .map((task) => {
+    .map((task): BackgroundWorkSection => {
       const itemKey = task.nativeItemId ?? task.taskId;
       const item = props.turnItems.findLast((candidate) =>
         task.itemId === undefined
@@ -138,13 +201,20 @@ export function BackgroundWorkDetails(props: {
         : command
           ? gt({ context: "title of a background shell command" })`Command`
           : kindLabel(task.kind);
+      const itemId = task.itemId ?? item?.id;
       const outputItemId =
-        streamsOutput && item?.type === "command_execution" && item.status === "running"
-          ? item.id
+        task.kind === "command" &&
+        streamsOutput &&
+        item?.type === "command_execution" &&
+        item.status === "running" &&
+        itemId
+          ? itemId
           : undefined;
       const agent = task.kind === "subagent" && item?.type === "subagent" ? item : undefined;
       const childThreadId =
-        task.kind === "subagent" ? (task.childThreadId ?? agent?.childThreadId) : undefined;
+        task.kind === "subagent"
+          ? (task.childThreadId ?? agent?.childThreadId ?? undefined)
+          : undefined;
       const addsToLine =
         (describedApart && description !== props.lineLabel) ||
         (!!command && command.trim() !== props.lineLabel) ||
@@ -153,6 +223,8 @@ export function BackgroundWorkDetails(props: {
       return {
         task,
         item,
+        itemId,
+        sourceThreadId: task.sourceThreadId ?? item?.threadId ?? props.threadId,
         command,
         commandAsTitle: !!command && !describedApart,
         title,
@@ -162,7 +234,65 @@ export function BackgroundWorkDetails(props: {
         addsToLine,
       };
     });
-  const agents = sections
+  const [only] = props.tasks.length === 1 ? sections : [];
+  const [outputSeenFor, setOutputSeenFor] = useState<TurnItemId | null>(null);
+  // Only the output says whether a running command has printed anything, so watch it until the
+  // first text arrives, then stop. A silent command sends nothing after the first frame.
+  const probedItemId =
+    only && !only.addsToLine && only.outputItemId !== outputSeenFor ? only.outputItemId : undefined;
+  const probe = useEnvironmentQuery<CommandOutputView, unknown>(
+    only && probedItemId
+      ? orchestrationEnvironment.v2.commandOutput({
+          environmentId: props.environmentId,
+          input: {
+            threadId: only.sourceThreadId,
+            itemId: probedItemId,
+          },
+        })
+      : null,
+  );
+  if (probedItemId && probe.data && probe.data.output.text.length > 0) {
+    setOutputSeenFor(probedItemId);
+  }
+  const repeatsLine =
+    !!only && !only.addsToLine && (!only.outputItemId || only.outputItemId !== outputSeenFor);
+  return { sections, watches, repeatsLine };
+}
+
+function BackgroundWorkDetailsSectionList(
+  props: BackgroundWorkDetailsProps & {
+    readonly sections: ReadonlyArray<BackgroundWorkSection>;
+    readonly watches: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+    readonly active?: boolean | undefined;
+    readonly onLocated?: (() => void) | undefined;
+  },
+) {
+  const gt = useGT();
+  const m = useMessages();
+  const trigger = useSideThreadTrigger();
+  const subagentsId = useId();
+  const parentRef = scopeThreadRef(props.environmentId, props.threadId);
+  const requests = useChildThreadInputs(props.active !== false ? parentRef : null);
+  const locatableItemIds = useLocatableBackgroundItemIds(
+    props.sections,
+    props.onLocateTimelineEntry === undefined,
+  );
+  const makeLocate = (itemId: TurnItemId | undefined, sourceThreadId: ThreadId) => {
+    if (itemId === undefined) return undefined;
+    const canLocate = props.onLocateTimelineEntry !== undefined || locatableItemIds.has(itemId);
+    if (!canLocate) return undefined;
+    return () => {
+      if (props.onLocateTimelineEntry) {
+        props.onLocateTimelineEntry(itemId);
+        props.onLocated?.();
+        return;
+      }
+      if (scrollToTimelineItem(sourceThreadId, itemId)) {
+        props.onLocated?.();
+      }
+    };
+  };
+  const agents = props.sections
     .filter((row) => row.task.kind === "subagent")
     .map((row) => {
       const remote = row.agent?.remoteChild;
@@ -179,29 +309,224 @@ export function BackgroundWorkDetails(props: {
       return { ...row, action };
     })
     .sort((a, b) => Number(!!b.action) - Number(!!a.action));
-  const other = sections.filter((row) => row.task.kind !== "subagent");
-  const [only] = props.tasks.length === 1 ? sections : [];
-  const [outputSeenFor, setOutputSeenFor] = useState<TurnItemId | null>(null);
-  // Only the output says whether a running command has printed anything, so watch it until the
-  // first text arrives, then stop. A silent command sends nothing after the first frame.
-  const probedItemId =
-    only && !only.addsToLine && only.outputItemId !== outputSeenFor ? only.outputItemId : undefined;
-  const probe = useEnvironmentQuery<CommandOutputView, unknown>(
-    only && probedItemId
-      ? orchestrationEnvironment.v2.commandOutput({
-          environmentId: props.environmentId,
-          input: {
-            threadId: only.task.sourceThreadId ?? only.item?.threadId ?? props.threadId,
-            itemId: probedItemId,
-          },
-        })
-      : null,
+  const other = props.sections.filter((row) => row.task.kind !== "subagent");
+
+  return (
+    <div className="divide-y divide-border/70 [&>section:not(:first-child)]:pt-2 [&>section:not(:last-child)]:pb-2">
+      {agents.length > 0 ? (
+        <section aria-labelledby={subagentsId}>
+          <h3 id={subagentsId} className="flex min-h-7 items-center px-2 text-sm font-bold">
+            {gt`Subagents`}
+          </h3>
+          {agents.map(({ task, agent, itemId, sourceThreadId, title, childThreadId, action }) => {
+            const locateOptions =
+              itemId !== undefined
+                ? {
+                    canLocateInTimeline: () =>
+                      props.onLocateTimelineEntry !== undefined ||
+                      findTimelineRow(sourceThreadId, itemId) !== null,
+                    onLocateInTimeline: () => {
+                      if (props.onLocateTimelineEntry) {
+                        props.onLocateTimelineEntry(itemId);
+                        props.onLocated?.();
+                        return;
+                      }
+                      if (scrollToTimelineItem(sourceThreadId, itemId)) {
+                        props.onLocated?.();
+                      }
+                    },
+                  }
+                : {};
+            if (!agent) {
+              return (
+                <ThreadDetailsControl
+                  key={task.taskId}
+                  part="backgroundAgent"
+                  {...(childThreadId
+                    ? trigger((intent) => {
+                        props.onLocated?.();
+                        props.onOpenThread(childThreadId, undefined, intent);
+                      }, locateOptions)
+                    : { render: <div /> })}
+                >
+                  <span className="min-w-0 flex-1 truncate text-foreground">
+                    {formatSubagentDisplayTitle(title)}
+                  </span>
+                  {action ?? (
+                    <PendingSubagentStatus
+                      environmentId={props.environmentId}
+                      childThreadId={childThreadId}
+                    />
+                  )}
+                </ThreadDetailsControl>
+              );
+            }
+            return (
+              <SubagentTurnItemLink
+                key={task.taskId}
+                parentRef={parentRef}
+                item={agent}
+                onOpenThread={props.onOpenThread}
+                background={{
+                  action,
+                  fallbackTitle: title,
+                  childThreadId,
+                  onOpen: () => props.onLocated?.(),
+                }}
+              />
+            );
+          })}
+        </section>
+      ) : null}
+      {other.length > 0 ? (
+        <section
+          aria-label={other.every((row) => row.task.kind === "command") ? gt`Commands` : gt`Tasks`}
+        >
+          {other.map(
+            ({
+              task,
+              title,
+              command,
+              commandAsTitle,
+              outputItemId,
+              item,
+              itemId,
+              sourceThreadId,
+            }) => {
+              const locate = makeLocate(itemId, sourceThreadId);
+              const handleContextMenu = (event: MouseEvent<HTMLElement>) => {
+                if (!locate) return;
+                const api = readLocalApi();
+                if (!api) return;
+                event.preventDefault();
+                event.stopPropagation();
+                void api.contextMenu
+                  .show(
+                    [{ id: "locate", label: gt`Locate in timeline` }],
+                    { x: event.clientX, y: event.clientY },
+                    contextMenuSourceOf(event),
+                  )
+                  .then(
+                    (clicked) => {
+                      if (clicked === "locate") locate();
+                    },
+                    () => undefined,
+                  );
+              };
+              const status = (
+                <BackgroundWorkStatus
+                  label={
+                    (item ? item.status === "waiting" : backgroundWorkHoldsCompletion([task]))
+                      ? gt({ context: "status of background work" })`Waiting`
+                      : gt({ context: "status of background work" })`Running`
+                  }
+                  timing={
+                    item?.startedAt
+                      ? {
+                          status: item.status,
+                          startedAt: DateTime.formatIso(item.startedAt),
+                          completedAt: null,
+                        }
+                      : null
+                  }
+                />
+              );
+              return (
+                <div
+                  key={task.taskId}
+                  data-background-work-item={task.taskId}
+                  className="space-y-1.5 px-2 py-1.5 text-sm"
+                  onContextMenu={handleContextMenu}
+                >
+                  {!commandAsTitle ? (
+                    <div className="flex items-baseline gap-2">
+                      {locate ? (
+                        <button
+                          type="button"
+                          aria-label={title}
+                          data-background-work-title-locate="true"
+                          data-background-work-title-action="locate"
+                          className="cursor-pointer rounded text-left font-medium wrap-anywhere transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+                          onClick={locate}
+                        >
+                          {title}
+                        </button>
+                      ) : (
+                        <span className="font-medium wrap-anywhere">{title}</span>
+                      )}
+                      {status}
+                    </div>
+                  ) : null}
+                  {command || outputItemId ? (
+                    <div className="overflow-hidden rounded-lg border border-border bg-code text-xs">
+                      {command ? (
+                        <div
+                          className={
+                            locate
+                              ? "flex cursor-pointer items-baseline gap-2 bg-foreground/5 px-3 py-1.5 transition-colors hover:bg-foreground/10"
+                              : "flex items-baseline gap-2 bg-foreground/5 px-3 py-1.5"
+                          }
+                          onClick={
+                            locate
+                              ? () => {
+                                  const selection = window.getSelection();
+                                  if (selection && !selection.isCollapsed) return;
+                                  locate();
+                                }
+                              : undefined
+                          }
+                        >
+                          <span aria-hidden className="font-mono text-muted-foreground select-none">
+                            $
+                          </span>
+                          <BackgroundCommand command={command} />
+                          {commandAsTitle ? status : null}
+                        </div>
+                      ) : null}
+                      {outputItemId ? (
+                        <div
+                          role="region"
+                          aria-label={m(msg("Output"))}
+                          className="border-t border-border px-3 py-1.5 font-mono whitespace-pre-wrap wrap-anywhere first:border-t-0 empty:hidden"
+                        >
+                          <CommandOutputPanel
+                            environmentId={props.environmentId}
+                            threadId={sourceThreadId}
+                            itemId={outputItemId}
+                            resizable={props.tasks.length > 1 ? "compact" : "full"}
+                          />
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            },
+          )}
+        </section>
+      ) : null}
+      {props.watches.length > 0 ? (
+        <WatchedPullRequests
+          threadRef={parentRef}
+          tasks={props.watches}
+          onClose={() => props.onLocated?.()}
+        />
+      ) : null}
+    </div>
   );
-  if (probedItemId && probe.data && probe.data.output.text.length > 0) {
-    setOutputSeenFor(probedItemId);
-  }
-  const repeatsLine =
-    !!only && !only.addsToLine && (!only.outputItemId || only.outputItemId !== outputSeenFor);
+}
+
+/** The details body, also embedded in the composer's anchored background-work popover. */
+export function BackgroundWorkDetailsContent(
+  props: BackgroundWorkDetailsProps & { readonly onLocated?: (() => void) | undefined },
+) {
+  const { sections, watches } = useBackgroundWorkSections(props);
+  return <BackgroundWorkDetailsSectionList {...props} sections={sections} watches={watches} />;
+}
+
+export function BackgroundWorkDetails(props: BackgroundWorkDetailsProps) {
+  const { sections, watches, repeatsLine } = useBackgroundWorkSections(props);
+  const [open, setOpen] = useState(false);
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger
@@ -225,129 +550,14 @@ export function BackgroundWorkDetails(props: {
           observeContent
           render={<TooltipScrollDismissArea holdPositionOnExit />}
         >
-          <div className="divide-y divide-border/70 px-4 pb-4 [&>section:not(:first-child)]:pt-2 [&>section:not(:last-child)]:pb-2">
-            {agents.length > 0 ? (
-              <section aria-labelledby={subagentsId}>
-                <h3 id={subagentsId} className="flex min-h-7 items-center px-2 text-sm font-bold">
-                  {gt`Subagents`}
-                </h3>
-                {agents.map(({ task, agent, title, childThreadId, action }) => {
-                  if (!agent) {
-                    return (
-                      <ThreadDetailsControl
-                        key={task.taskId}
-                        part="backgroundAgent"
-                        {...(childThreadId
-                          ? trigger((intent) => {
-                              setOpen(false);
-                              props.onOpenThread(childThreadId, undefined, intent);
-                            })
-                          : { render: <div /> })}
-                      >
-                        <span className="min-w-0 flex-1 truncate text-foreground">
-                          {formatSubagentDisplayTitle(title)}
-                        </span>
-                        {action ?? (
-                          <PendingSubagentStatus
-                            environmentId={props.environmentId}
-                            childThreadId={childThreadId}
-                          />
-                        )}
-                      </ThreadDetailsControl>
-                    );
-                  }
-                  return (
-                    <SubagentTurnItemLink
-                      key={task.taskId}
-                      parentRef={parentRef}
-                      item={agent}
-                      onOpenThread={props.onOpenThread}
-                      background={{
-                        action,
-                        fallbackTitle: title,
-                        childThreadId,
-                        onOpen: () => setOpen(false),
-                      }}
-                    />
-                  );
-                })}
-              </section>
-            ) : null}
-            {other.length > 0 ? (
-              <section
-                aria-label={
-                  other.every((row) => row.task.kind === "command") ? gt`Commands` : gt`Tasks`
-                }
-              >
-                {other.map(({ task, title, command, commandAsTitle, outputItemId, item }) => {
-                  const status = (
-                    <BackgroundWorkStatus
-                      label={
-                        (item ? item.status === "waiting" : backgroundWorkHoldsCompletion([task]))
-                          ? gt({ context: "status of background work" })`Waiting`
-                          : gt({ context: "status of background work" })`Running`
-                      }
-                      timing={
-                        item?.startedAt
-                          ? {
-                              status: item.status,
-                              startedAt: DateTime.formatIso(item.startedAt),
-                              completedAt: null,
-                            }
-                          : null
-                      }
-                    />
-                  );
-                  return (
-                    <div key={task.taskId} className="space-y-1.5 px-2 py-1.5 text-sm">
-                      {!commandAsTitle ? (
-                        <div className="flex items-baseline gap-2">
-                          <span className="font-medium wrap-anywhere">{title}</span>
-                          {status}
-                        </div>
-                      ) : null}
-                      {command || outputItemId ? (
-                        <div className="overflow-hidden rounded-lg border border-border bg-code text-xs">
-                          {command ? (
-                            <div className="flex items-baseline gap-2 bg-foreground/5 px-3 py-1.5">
-                              <span
-                                aria-hidden
-                                className="font-mono text-muted-foreground select-none"
-                              >
-                                $
-                              </span>
-                              <BackgroundCommand command={command} />
-                              {commandAsTitle ? status : null}
-                            </div>
-                          ) : null}
-                          {outputItemId ? (
-                            <div
-                              role="region"
-                              aria-label={m(msg("Output"))}
-                              className="border-t border-border px-3 py-1.5 font-mono whitespace-pre-wrap wrap-anywhere first:border-t-0 empty:hidden"
-                            >
-                              <CommandOutputPanel
-                                environmentId={props.environmentId}
-                                threadId={task.sourceThreadId ?? item?.threadId ?? props.threadId}
-                                itemId={outputItemId}
-                                resizable={props.tasks.length > 1 ? "compact" : "full"}
-                              />
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </section>
-            ) : null}
-            {watches.length > 0 ? (
-              <WatchedPullRequests
-                threadRef={parentRef}
-                tasks={watches}
-                onClose={() => setOpen(false)}
-              />
-            ) : null}
+          <div className="px-4 pb-4">
+            <BackgroundWorkDetailsSectionList
+              {...props}
+              sections={sections}
+              watches={watches}
+              active={open}
+              onLocated={() => setOpen(false)}
+            />
           </div>
         </ScrollArea>
       </DialogPopup>

@@ -2256,6 +2256,10 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       ...base,
       type: Schema.Literal("command_execution"),
       input: Schema.String,
+      /** The shell dialect the provider actually used, when it reports one. */
+      shell: Schema.optional(Schema.String),
+      /** The working directory the provider actually used, when it reports one. */
+      cwd: Schema.optional(Schema.String),
       output: Schema.optional(Schema.String),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
       outputOmitted: Schema.optional(Schema.Boolean),
@@ -2416,6 +2420,8 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       output: Schema.optional(Schema.Unknown),
       /** Set on the wire when output was withheld; fetch it with getTurnItem. */
       outputOmitted: Schema.optional(Schema.Boolean),
+      /** Small structured provider metadata, such as MCP `_meta.ptc` trace summaries. */
+      metadata: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
     }),
   ]);
 }

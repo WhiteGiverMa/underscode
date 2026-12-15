@@ -158,6 +158,47 @@ describe("getLocalEnvironmentBootstraps", () => {
       ),
     ),
   );
+
+  it.effect(
+    "preserves a custom WSL environment label override once runningDistro is resolved",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* getLocalEnvironmentBootstraps.handler();
+
+        assert.deepEqual(result, [
+          {
+            id: "wsl:Ubuntu",
+            label: "Ayame WSL (underscode)",
+            runningDistro: "Ubuntu",
+            httpBaseUrl: "http://127.0.0.1:3885/",
+            wsBaseUrl: "ws://127.0.0.1:3885/",
+            bootstrapToken: "current-window-token",
+          },
+        ]);
+      }).pipe(
+        Effect.provide(
+          bootstrapsLayer([
+            {
+              ...defaultWslInstance,
+              id: DesktopBackendManager.BackendInstanceId("wsl:Ubuntu"),
+              label: Effect.succeed("Ayame WSL (underscode)"),
+              currentConfig: Effect.succeedSome({
+                ...readyWslConfig,
+                httpBaseUrl: new URL("http://127.0.0.1:3885"),
+                env: {
+                  T3CODE_ENVIRONMENT_LABEL: "Ayame WSL (underscode)",
+                },
+                bootstrap: {
+                  ...readyWslConfig.bootstrap,
+                  port: 3885,
+                  desktopBootstrapSecret: "desktop-secret",
+                },
+              }),
+            },
+          ]),
+        ),
+      ),
+  );
 });
 
 describe("pickFolder", () => {

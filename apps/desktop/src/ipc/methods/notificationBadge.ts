@@ -5,7 +5,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ElectronApp from "../../electron/ElectronApp.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
-import { SET_NOTIFICATION_BADGE_CHANNEL } from "../channels.ts";
+import { FLASH_ATTENTION_CHANNEL, SET_NOTIFICATION_BADGE_CHANNEL } from "../channels.ts";
 
 const NotificationBadge = Schema.Struct({
   count: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2_147_483_647 })),
@@ -41,12 +41,31 @@ function applyNotificationBadge(
   }
 }
 
+function applyFlashFrame(flash: boolean): void {
+  try {
+    for (const window of Electron.BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.flashFrame(flash);
+      }
+    }
+  } catch (error) {
+    Effect.runSync(Effect.logWarning("Could not update window attention flash", error));
+  }
+}
+
 export const installNotificationBadge = Effect.fn("desktop.ipc.installNotificationBadge")(
   function* () {
     const ipc = yield* DesktopIpc.DesktopIpc;
     const app = yield* ElectronApp.ElectronApp;
     const platform = yield* HostProcess.Platform;
+    let flashing = false;
+    const clearFlash = () => {
+      if (!flashing) return;
+      flashing = false;
+      applyFlashFrame(false);
+    };
     const clear = () => {
+      clearFlash();
       applyNotificationBadge(platform, { count: 0, image: null });
       for (const window of Electron.BrowserWindow.getAllWindows()) {
         if (!window.isDestroyed()) window.webContents.send(SET_NOTIFICATION_BADGE_CHANNEL);
@@ -61,6 +80,22 @@ export const installNotificationBadge = Effect.fn("desktop.ipc.installNotificati
           Effect.sync(() => {
             if (badge.count > 0 && Electron.BrowserWindow.getFocusedWindow()) clear();
             else applyNotificationBadge(platform, badge);
+          }),
+      }),
+    );
+    yield* ipc.handle(
+      DesktopIpc.makeIpcMethod({
+        channel: FLASH_ATTENTION_CHANNEL,
+        payload: Schema.Undefined,
+        result: Schema.Void,
+        handler: () =>
+          Effect.sync(() => {
+            if (Electron.BrowserWindow.getFocusedWindow()) {
+              clearFlash();
+            } else {
+              flashing = true;
+              applyFlashFrame(true);
+            }
           }),
       }),
     );

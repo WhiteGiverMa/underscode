@@ -2,7 +2,7 @@ import type { CommandOutputView } from "@t3tools/client-runtime/state/command-ou
 import type { EnvironmentId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { TERMINAL_PALETTES, terminalOutputSpans } from "@t3tools/shared/terminalOutput";
 import { T, Var, useGT } from "gt-react";
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { useViewportSize } from "../../hooks/useViewportSize";
 import { cn } from "../../lib/utils";
@@ -32,6 +32,7 @@ export function CommandOutputPanel(props: {
   readonly threadId: ThreadId;
   readonly itemId: TurnItemId;
   readonly resizable?: "compact" | "full";
+  readonly renderHeader?: (text: string) => ReactNode;
   readonly source?: TurnItemSource["commandOutput"] | undefined;
 }) {
   const input = { threadId: props.threadId, itemId: props.itemId };
@@ -40,6 +41,20 @@ export function CommandOutputPanel(props: {
       ? props.source(input)
       : orchestrationEnvironment.v2.commandOutput({ environmentId: props.environmentId, input }),
   );
+  return (
+    <>
+      {props.renderHeader?.(data?.output.text ?? "")}
+      <CommandOutputBody data={data} error={error} resizable={props.resizable} />
+    </>
+  );
+}
+
+function CommandOutputBody(props: {
+  readonly data: CommandOutputView | null;
+  readonly error: string | null;
+  readonly resizable: "compact" | "full" | undefined;
+}) {
+  const { data, error } = props;
   const [height, setHeight] = useState<number>();
   const scrollRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);

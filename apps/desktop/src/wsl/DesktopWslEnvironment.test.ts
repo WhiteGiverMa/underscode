@@ -14,6 +14,7 @@ import * as NodeChildProcess from "node:child_process";
 import { ManagedPolicyFileError } from "@t3tools/shared/managedPolicyFile";
 import * as DesktopManagedPolicy from "../app/DesktopManagedPolicy.ts";
 import {
+  buildUnderscodeHomeGuard,
   buildWslRuntimeInstallScript,
   makeIsAvailable,
   buildWslRuntimePruneScript,
@@ -187,6 +188,109 @@ describe.skipIf(posixShellRunner === null)("WSL runtime install script (executed
 
     expect(warm.status, warm.stderr).toBe(0);
     expect(parseWslRuntimeRoot(warm.stdout)).toBe(fixture.runtimeRoot);
+  });
+
+  it("installs and prunes only the overridden runtime home", () => {
+    const fixture = createFixture();
+    const wslHome = `${fixture.work}/isolated`;
+    const runtimeParent = `${wslHome}/wsl-runtime`;
+    const runtimeRoot = `${runtimeParent}/${fixture.runtimeId}`;
+    const officialRuntime = `${fixture.work}/home/.t3/wsl-runtime/sha256-official`;
+    const setup = runShell(
+      [
+        "set -eu",
+        `mkdir -p ${sh(officialRuntime)}`,
+        `printf ready > ${sh(`${officialRuntime}/.t3code-wsl-runtime-ready`)}`,
+      ].join("\n"),
+    );
+    expect(setup.status, setup.stderr).toBe(0);
+
+    const installed = fixture.install(undefined, undefined, wslHome);
+
+    expect(installed.status, installed.stderr).toBe(0);
+    expect(parseWslRuntimeRoot(installed.stdout)).toBe(runtimeRoot);
+    expect(runShell(`test -d ${sh(runtimeRoot)}`).status).toBe(0);
+    expect(runShell(`test -d ${sh(officialRuntime)}`).status).toBe(0);
+
+    const previousRuntime = `${runtimeParent}/sha256-previous`;
+    const oldRuntime = `${runtimeParent}/sha256-old`;
+    const makeOld = runShell(
+      [
+        "set -eu",
+        `mkdir -p ${sh(previousRuntime)} ${sh(oldRuntime)}`,
+        `printf ready > ${sh(`${previousRuntime}/.t3code-wsl-runtime-ready`)}`,
+        `printf ready > ${sh(`${oldRuntime}/.t3code-wsl-runtime-ready`)}`,
+        `touch -d "5 minutes ago" ${sh(previousRuntime)}`,
+        `touch -d "10 minutes ago" ${sh(oldRuntime)}`,
+      ].join("\n"),
+    );
+    expect(makeOld.status, makeOld.stderr).toBe(0);
+
+    const pruned = runShell(
+      [
+        `HOME=${sh(`${fixture.work}/home`)}`,
+        "export HOME",
+        buildWslRuntimePruneScript(fixture.runtimeId, wslHome),
+      ].join("\n"),
+    );
+
+    expect(pruned.status, pruned.stderr).toBe(0);
+    expect(runShell(`test -d ${sh(runtimeRoot)}`).status).toBe(0);
+    expect(runShell(`test -d ${sh(previousRuntime)}`).status).toBe(0);
+    expect(runShell(`test ! -e ${sh(oldRuntime)}`).status).toBe(0);
+    expect(runShell(`test -d ${sh(officialRuntime)}`).status).toBe(0);
+  });
+
+  it("uses passwd for the current uid and rechecks links before installing, launching or pruning", () => {
+    const { work, archivePath, archiveSha, runtimeId } = createFixture();
+    const home = `${work}/home`;
+    const underscode = `${home}/.underscode`;
+    const fake = `${work}/fake`;
+    const official = `${home}/.t3`;
+    const sentinel = `${official}/wsl-runtime/sha256-old/sentinel`;
+    const setup = runShell(
+      [
+        "set -eu",
+        `mkdir -p ${sh(`${official}/wsl-runtime/sha256-old`)} ${sh(fake)}`,
+        `printf untouched > ${sh(sentinel)}`,
+      ].join("\n"),
+    );
+    expect(setup.status, setup.stderr).toBe(0);
+    const run = (script: string) =>
+      runShell(
+        [
+          `export HOME=${sh(fake)} T3CODE_HOME=${sh(official)}`,
+          `getent() { [ "$1" = passwd ] && [ "$2" = "$(id -u)" ] || return 1; printf 'test:x:%s:1::%s:/bin/sh\\n' "$2" ${sh(home)}; }`,
+          script,
+        ].join("\n"),
+      );
+    const install = (path: string) =>
+      buildWslRuntimeInstallScript(archivePath, runtimeId, archiveSha, { underscode: path });
+    const prune = buildWslRuntimePruneScript(runtimeId, { underscode });
+    const launch = `${buildUnderscodeHomeGuard(underscode, runtimeId)}\nprintf '%s' "$HOME:$T3CODE_HOME"`;
+    for (const invalid of [" ", official, `${underscode}/../.t3`, `${fake}/.underscode`]) {
+      expect(run(install(invalid)).status).toBe(78);
+    }
+    for (const [source, target] of [
+      [underscode, official],
+      [`${underscode}/wsl-runtime`, `${official}/wsl-runtime`],
+    ] as const) {
+      expect(runShell(`ln -s ${sh(target)} ${sh(source)}`).status).toBe(0);
+      for (const script of [install(underscode), launch, prune]) {
+        expect(run(script).status).toBe(78);
+      }
+      expect(runShell(`unlink ${sh(source)} && mkdir -p ${sh(underscode)}`).status).toBe(0);
+    }
+    const installed = run(install(underscode));
+    expect(installed.status, installed.stderr).toBe(0);
+    expect(parseWslRuntimeRoot(installed.stdout)).toBe(`${underscode}/wsl-runtime/${runtimeId}`);
+    expect(run(launch).stdout).toBe(`${home}:${underscode}`);
+    expect(run(prune).status).toBe(0);
+    const verify = runShell(
+      `set -eu\ntest ! -e ${sh(`${official}/wsl-runtime/.prune.lock`)}\ntest ! -e ${sh(`${official}/wsl-runtime/.${runtimeId}.install.lock`)}\ncat ${sh(sentinel)}`,
+    );
+    expect(verify.status, verify.stderr).toBe(0);
+    expect(verify.stdout).toBe("untouched");
   });
 
   it("reinstalls a cache whose executable was truncated", () => {

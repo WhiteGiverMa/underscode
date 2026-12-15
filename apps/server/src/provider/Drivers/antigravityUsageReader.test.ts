@@ -11,6 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { parseRateTable, priceUsage } from "../../usage/usagePricing.ts";
 
 import {
+  decodeAntigravityPromptSnapshot,
   decodeAntigravityUsageCache,
   encodeAntigravityUsageCache,
   makeAntigravityUsageCache,
@@ -75,6 +76,35 @@ const records = (result: Pick<Effect.Success<ReturnType<typeof readAntigravityUs
   result.files.flatMap((file) => file.records);
 
 describe("readAntigravityUsage", () => {
+  it("keeps prompt order, native window counts and missing segment sizes", () => {
+    const system = [
+      ...protoText(1, "System Prompt"),
+      ...protoNumber(2, 1),
+      ...protoNumber(3, 1),
+      ...protoNumber(4, 20),
+    ];
+    const window = [
+      ...protoNumber(1, 100),
+      ...protoNumber(4, 1000),
+      ...protoBytes(3, protoBytes(1, system)),
+    ];
+    const data = Uint8Array.from(
+      protoBytes(1, [
+        ...protoBytes(9, protoBytes(10, window)),
+        ...protoBytes(2, [...protoNumber(2, 1), ...protoNumber(4, 80)]),
+        ...protoBytes(2, protoText(7, "call")),
+      ]),
+    );
+    assert.deepEqual(decodeAntigravityPromptSnapshot(data), {
+      usedTokens: 100,
+      maxTokens: 1000,
+      systemGroups: [{ name: "System Prompt", tokens: 20 }],
+      messages: [
+        { position: 1, kind: "user", tokens: 80 },
+        { position: 2, kind: "toolResult", tokens: null },
+      ],
+    });
+  });
   it.effect(
     "deduplicates Antigravity generation and step usage while preserving retry model and token buckets",
     () =>
@@ -287,7 +317,12 @@ describe("readAntigravityUsage", () => {
         const dir = yield* fs.realPath(yield* tempDir);
         const stamp1 = [...protoNumber(1, 1780000000), ...protoNumber(2, 0)];
         const stamp2 = [...protoNumber(1, 1780500000), ...protoNumber(2, 0)];
-        const usage1 = [...protoNumber(1, 1026), ...protoNumber(2, 50), ...protoText(11, "r-1")];
+        const usage1 = [
+          ...protoNumber(1, 1026),
+          ...protoNumber(2, 50),
+          ...protoNumber(5, 20),
+          ...protoText(11, "r-1"),
+        ];
         const usage2 = [...protoNumber(1, 1026), ...protoNumber(2, 80), ...protoText(11, "r-2")];
         yield* seedDatabase(path.join(dir, "cached-session.db"), (db) =>
           Effect.gen(function* () {
@@ -451,5 +486,102 @@ describe("readAntigravityUsage", () => {
       yield* readAntigravityUsage(dir, 0, cache);
       assert.isFalse(cache.dirty);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "marks proto3 zero-cache-read input steps as cacheReadReported while excluding output-only records",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.realPath(yield* tempDir);
+        const beforeStamp = [...protoNumber(1, 1797000040), ...protoNumber(2, 769_000_000)];
+        const afterStamp = [...protoNumber(1, 1797000056), ...protoNumber(2, 623_000_000)];
+        const outputOnlyStamp = [...protoNumber(1, 1797000090), ...protoNumber(2, 0)];
+        // Mirrors live Antigravity compaction 1567709a-f311-4480-8013-d1514d35c8b1:
+        // pre-compaction reports field 5 = 512174, while post-compaction cold cache omits proto3 field 5 (= 0).
+        const beforeCompaction = [
+          ...protoNumber(1, 1532),
+          ...protoNumber(2, 2_642),
+          ...protoNumber(3, 7_678),
+          ...protoNumber(5, 512_174),
+          ...protoNumber(9, 915),
+          ...protoNumber(10, 6_763),
+          ...protoText(11, "Lwsca7aSDJSjjdoP7ZuvqAw"),
+        ];
+        const afterCompactionZeroCache = [
+          ...protoNumber(1, 1532),
+          ...protoNumber(2, 74_763),
+          ...protoNumber(3, 1_134),
+          ...protoNumber(9, 804),
+          ...protoNumber(10, 330),
+          ...protoText(11, "awsca6e3EIPZn88PqqTL8Ag"),
+        ];
+        const outputOnly = [
+          ...protoNumber(1, 1532),
+          ...protoNumber(3, 25),
+          ...protoText(11, "output-only"),
+        ];
+        yield* seedDatabase(path.join(dir, "1567709a-f311-4480-8013-d1514d35c8b1.db"), (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              2833,
+              new Uint8Array([...protoBytes(9, beforeCompaction), ...protoBytes(8, beforeStamp)]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              2834,
+              new Uint8Array([
+                ...protoBytes(9, afterCompactionZeroCache),
+                ...protoBytes(8, afterStamp),
+              ]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              2835,
+              new Uint8Array([...protoBytes(9, outputOnly), ...protoBytes(8, outputOnlyStamp)]),
+            ]);
+          }),
+        );
+
+        const liveCache = makeAntigravityUsageCache();
+        const live = records(yield* readAntigravityUsage(dir, 0, liveCache));
+        assert.deepStrictEqual(
+          live.map((record) => ({
+            dedupeKey: record.dedupeKey,
+            uncached: record.totals.uncachedInputTokens,
+            cached: record.totals.cachedInputTokens,
+            cacheReadReported: record.cacheReadReported,
+          })),
+          [
+            {
+              dedupeKey: "antigravity:11:Lwsca7aSDJSjjdoP7ZuvqAw",
+              uncached: 2_642,
+              cached: 512_174,
+              cacheReadReported: true,
+            },
+            {
+              dedupeKey: "antigravity:11:awsca6e3EIPZn88PqqTL8Ag",
+              uncached: 74_763,
+              cached: 0,
+              cacheReadReported: true,
+            },
+            {
+              dedupeKey: "antigravity:11:output-only",
+              uncached: 0,
+              cached: 0,
+              cacheReadReported: undefined,
+            },
+          ],
+        );
+
+        const reloadedCache = makeAntigravityUsageCache();
+        for (const [canonical, entry] of decodeAntigravityUsageCache(
+          JSON.parse(encodeAntigravityUsageCache(liveCache)),
+        )) {
+          reloadedCache.databases.set(canonical, entry);
+        }
+        const fromCache = records(yield* readAntigravityUsageFromCache([dir], 0, reloadedCache));
+        assert.deepStrictEqual(fromCache, live);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

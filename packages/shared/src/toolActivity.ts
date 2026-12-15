@@ -24,18 +24,102 @@ function asTrimmedString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+const MAX_SKILL_NAME_BYTES = 256;
+const skillNameEncoder = new TextEncoder();
+
+export function boundedSkillName(value: unknown): string | undefined {
+  if (
+    typeof value !== "string" ||
+    value.length > MAX_SKILL_NAME_BYTES ||
+    /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
+  ) {
+    return undefined;
+  }
+  const name = value.trim();
+  return name && skillNameEncoder.encode(name).byteLength <= MAX_SKILL_NAME_BYTES
+    ? name
+    : undefined;
+}
+
+function extractTextFromSkillOutput(output: unknown): string | undefined {
+  if (typeof output === "string") {
+    return output;
+  }
+  const record = asRecord(output);
+  if (!record) {
+    return undefined;
+  }
+  if (typeof record.text === "string") {
+    return record.text;
+  }
+  if (Array.isArray(record.content)) {
+    for (const part of record.content.slice(0, 16)) {
+      const partRecord = asRecord(part);
+      if (partRecord?.type === "text" && typeof partRecord.text === "string") {
+        return partRecord.text;
+      }
+    }
+  }
+  return undefined;
+}
+
+export function extractSkillNameFromOutput(output: unknown): string | undefined {
+  const text = extractTextFromSkillOutput(output);
+  if (!text) {
+    return undefined;
+  }
+  const match = /<skill_content\b[^>]*\sname=(?:"([^"]+)"|'([^']+)')/iu.exec(text.slice(0, 4096));
+  return boundedSkillName(match?.[1] ?? match?.[2]);
+}
+
+export function isSkillFilePath(path: string): boolean {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return false;
+  }
+  const baseName = trimmed.split(/[\\/]/u).at(-1);
+  return baseName?.toLowerCase() === "skill.md";
+}
+
 export function claudeSkillInvocation(
   toolName: string | null | undefined,
   input: unknown,
+  output?: unknown,
 ): { readonly name: string; readonly args: string | undefined } | undefined {
-  if (toolName !== "Skill") return undefined;
+  if (toolName !== "Skill" && toolName !== "skill") return undefined;
   const record = asRecord(input);
-  const name = asTrimmedString(record?.skill);
+  const name =
+    boundedSkillName(record?.skill) ??
+    boundedSkillName(record?.name) ??
+    extractSkillNameFromOutput(output) ??
+    boundedSkillName(record?.id);
   return name === undefined ? undefined : { name, args: asTrimmedString(record?.args) };
 }
 
 export function isJavaScriptReplTool(toolName: string | null | undefined): boolean {
   return toolName === "js" || toolName === "cua_repl.js" || toolName === "node_repl.js";
+}
+
+export function isOpenCodeCodeModeTool(
+  toolName: string | null | undefined,
+  driver?: string | null,
+): boolean {
+  return (
+    typeof toolName === "string" && toolName.toLowerCase() === "execute" && driver === "opencode"
+  );
+}
+
+export function isCodeEngineExecTool(
+  toolName: string | null | undefined,
+  driver?: string | null,
+): boolean {
+  if (isOpenCodeCodeModeTool(toolName, driver)) return true;
+  return (
+    typeof toolName === "string" &&
+    /^(?:(?:mcp__)?(?:code[-_]engine|mcplex|agy[-_]ptc)(?:__|\.|\/)exec|(?:Run(?:ning)?\s+)?mcp_(?:code[-_]engine|mcplex|agy[-_]ptc)_exec\??|(?:(?:mcp__)?remote[-_]pc[-_]mcp[-_]gateway(?:__|\.|\/))?code_exec)$/iu.test(
+      toolName,
+    )
+  );
 }
 
 export const COMPUTER_USE_TOOL_SOURCE = {
@@ -64,7 +148,34 @@ export function describeDynamicToolTitle(
   toolName: string | null | undefined,
   input: unknown,
   retainedTitle?: string | null,
+  output?: unknown,
+  driver?: string | null,
 ): DynamicToolTitle | undefined {
+  if (toolName && isCodeEngineExecTool(toolName, driver)) {
+    const record = asRecord(input);
+    const intent = asTrimmedString(record?.title);
+    if (intent) return { kind: "title", title: intent };
+    const firstLine =
+      typeof record?.code === "string" ? /\S[^\r\n]*/u.exec(record.code)?.[0] : undefined;
+    const preview = firstLine
+      ?.replace(/^\/\/\s*/u, "")
+      .trim()
+      .replace(/\s+/gu, " ");
+    if (preview) return { kind: "title", title: preview.replace(/^(.{119}).{2,}$/u, "$1…") };
+    const retained = asTrimmedString(retainedTitle);
+    const retainedLower = retained?.toLowerCase();
+    const fallbackTitle = isOpenCodeCodeModeTool(toolName, driver) ? "Execute" : toolName;
+    return {
+      kind: "title",
+      title:
+        retained &&
+        retainedLower !== "exec" &&
+        retainedLower !== "execute" &&
+        !isCodeEngineExecTool(retained, driver)
+          ? retained
+          : fallbackTitle,
+    };
+  }
   if (isJavaScriptReplTool(toolName)) {
     const title = asTrimmedString(retainedTitle);
     const meaningfulTitle =
@@ -77,7 +188,7 @@ export function describeDynamicToolTitle(
       ? { kind: "computer-use" }
       : { kind: "run-javascript" };
   }
-  const skill = claudeSkillInvocation(toolName, input);
+  const skill = claudeSkillInvocation(toolName, input, output);
   return skill === undefined ? undefined : { kind: "skill", name: skill.name };
 }
 
@@ -85,8 +196,10 @@ export function dynamicToolTitle(
   toolName: string | null | undefined,
   input: unknown,
   retainedTitle?: string | null,
+  output?: unknown,
+  driver?: string | null,
 ): string | undefined {
-  const title = describeDynamicToolTitle(toolName, input, retainedTitle);
+  const title = describeDynamicToolTitle(toolName, input, retainedTitle, output, driver);
   switch (title?.kind) {
     case undefined:
       return undefined;
@@ -437,7 +550,7 @@ export function formatReadToolLabel(path: string, extraCount = 0): string {
   if (!trimmed) {
     return `Read file${suffix}`;
   }
-  return `Read ${trimmed}${suffix}`;
+  return isSkillFilePath(trimmed) ? `Read skill ${trimmed}${suffix}` : `Read ${trimmed}${suffix}`;
 }
 
 export interface ToolActivityPresentationInput {

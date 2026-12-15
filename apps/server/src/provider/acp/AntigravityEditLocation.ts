@@ -25,27 +25,98 @@ export function isAntigravitySnippetPatch(patch: string): boolean {
 const Line = Schema.optional(Schema.Unknown);
 const decodeLine = Schema.decodeUnknownOption(PositiveInt);
 const lineOf = (value: unknown) => Option.getOrUndefined(decodeLine(value));
+
+export interface AntigravityEditChunk {
+  readonly TargetContent: string;
+  readonly ReplacementContent: string;
+  readonly StartLine?: unknown;
+  readonly EndLine?: unknown;
+}
+
 const ReplacementChunk = Schema.Struct({
   TargetContent: Schema.String,
   ReplacementContent: Schema.String,
   StartLine: Line,
   EndLine: Line,
 });
-// replace_file_content sends one chunk at the top level; multi_replace_file_content sends a list.
+const TargetReplacementChunk = Schema.Struct({
+  Target: Schema.String,
+  Replacement: Schema.String,
+  StartLine: Line,
+  EndLine: Line,
+});
+const OldNewStrChunk = Schema.Struct({
+  OldStr: Schema.String,
+  NewStr: Schema.String,
+  StartLine: Line,
+  EndLine: Line,
+});
+const OldNewStringChunk = Schema.Struct({
+  OldString: Schema.String,
+  NewString: Schema.String,
+  StartLine: Line,
+  EndLine: Line,
+});
+const OldNewTextChunk = Schema.Struct({
+  OldText: Schema.String,
+  NewText: Schema.String,
+  StartLine: Line,
+  EndLine: Line,
+});
+const AnyEditChunk = Schema.Union([
+  ReplacementChunk,
+  TargetReplacementChunk,
+  OldNewStrChunk,
+  OldNewStringChunk,
+  OldNewTextChunk,
+]);
+type RawEditChunk = typeof AnyEditChunk.Type;
+
+// replace_file_content / edit_file sends one chunk at top level; multi_replace_file_content / edit_file Edits sends a list.
 const decodeEditInput = Schema.decodeUnknownOption(
   Schema.Union([
-    Schema.Struct({ ReplacementChunks: Schema.NonEmptyArray(ReplacementChunk) }),
-    ReplacementChunk,
+    Schema.Struct({ ReplacementChunks: Schema.NonEmptyArray(AnyEditChunk) }),
+    Schema.Struct({ Edits: Schema.NonEmptyArray(AnyEditChunk) }),
+    AnyEditChunk,
+  ]),
+);
+const decodeWholeFileInput = Schema.decodeUnknownOption(
+  Schema.Union([
+    Schema.Struct({ Content: Schema.String }),
+    Schema.Struct({ CodeContent: Schema.String }),
   ]),
 );
 const decodeLocations = Schema.decodeUnknownOption(Schema.Array(Schema.Struct({ line: Line })));
 // The runtime accepts edit arguments in either casing.
 const PASCAL_KEYS: Readonly<Record<string, string>> = {
   replacement_chunks: "ReplacementChunks",
+  replacementChunks: "ReplacementChunks",
+  edits: "Edits",
   target_content: "TargetContent",
+  targetContent: "TargetContent",
   replacement_content: "ReplacementContent",
+  replacementContent: "ReplacementContent",
+  target: "Target",
+  replacement: "Replacement",
+  old_str: "OldStr",
+  oldStr: "OldStr",
+  new_str: "NewStr",
+  newStr: "NewStr",
+  old_string: "OldString",
+  oldString: "OldString",
+  new_string: "NewString",
+  newString: "NewString",
+  old_text: "OldText",
+  oldText: "OldText",
+  new_text: "NewText",
+  newText: "NewText",
+  content: "Content",
+  code_content: "CodeContent",
+  codeContent: "CodeContent",
   start_line: "StartLine",
+  startLine: "StartLine",
   end_line: "EndLine",
+  endLine: "EndLine",
 };
 const pascalKeys = (value: unknown): unknown => {
   if (Array.isArray(value)) return value.map(pascalKeys);
@@ -56,10 +127,89 @@ const pascalKeys = (value: unknown): unknown => {
     const pascal = PASCAL_KEYS[key];
     // Like the runtime, a present PascalCase value wins over its snake_case alias.
     if (pascal === undefined) result[key] ??= pascalKeys(entry);
-    else if (fields[pascal] == null) result[pascal] = pascalKeys(entry);
+    else if (fields[pascal] == null) result[pascal] ??= pascalKeys(entry);
   }
   return result;
 };
+
+function normalizeRawEditChunk(chunk: RawEditChunk): AntigravityEditChunk {
+  if ("TargetContent" in chunk) {
+    return {
+      TargetContent: chunk.TargetContent,
+      ReplacementContent: chunk.ReplacementContent,
+      StartLine: chunk.StartLine,
+      EndLine: chunk.EndLine,
+    };
+  }
+  if ("Target" in chunk) {
+    return {
+      TargetContent: chunk.Target,
+      ReplacementContent: chunk.Replacement,
+      StartLine: chunk.StartLine,
+      EndLine: chunk.EndLine,
+    };
+  }
+  if ("OldStr" in chunk) {
+    return {
+      TargetContent: chunk.OldStr,
+      ReplacementContent: chunk.NewStr,
+      StartLine: chunk.StartLine,
+      EndLine: chunk.EndLine,
+    };
+  }
+  if ("OldString" in chunk) {
+    return {
+      TargetContent: chunk.OldString,
+      ReplacementContent: chunk.NewString,
+      StartLine: chunk.StartLine,
+      EndLine: chunk.EndLine,
+    };
+  }
+  return {
+    TargetContent: chunk.OldText,
+    ReplacementContent: chunk.NewText,
+    StartLine: chunk.StartLine,
+    EndLine: chunk.EndLine,
+  };
+}
+
+/** Normalizes single-chunk (`Target`/`Replacement`, `TargetContent`, `OldStr`) and multi-chunk (`Edits`, `ReplacementChunks`) edit inputs. */
+export function extractAntigravityEditChunks(
+  rawInput: unknown,
+): ReadonlyArray<AntigravityEditChunk> | undefined {
+  const edit = Option.getOrUndefined(decodeEditInput(pascalKeys(rawInput)));
+  if (edit === undefined) return undefined;
+  const rawChunks =
+    "ReplacementChunks" in edit ? edit.ReplacementChunks : "Edits" in edit ? edit.Edits : [edit];
+  return rawChunks.map(normalizeRawEditChunk);
+}
+
+/** Synthesizes `oldText`/`newText` from normalized single-chunk, multi-chunk (`Edits`), or whole-file (`Content`/`CodeContent`) edit arguments. */
+export function extractAntigravityRawEditTexts(
+  rawInput: unknown,
+): { readonly oldText?: string | undefined; readonly newText: string } | undefined {
+  const chunks = extractAntigravityEditChunks(rawInput);
+  if (chunks !== undefined) {
+    if (chunks.length === 1) {
+      const only = chunks[0]!;
+      return {
+        oldText: only.TargetContent,
+        newText: only.ReplacementContent,
+      };
+    }
+    const ensureTrailingNewline = (value: string) =>
+      value === "" || value.endsWith("\n") ? value : `${value}\n`;
+    return {
+      oldText: chunks.map((chunk) => ensureTrailingNewline(chunk.TargetContent)).join("...\n"),
+      newText: chunks.map((chunk) => ensureTrailingNewline(chunk.ReplacementContent)).join("...\n"),
+    };
+  }
+  const wholeFile = Option.getOrUndefined(decodeWholeFileInput(pascalKeys(rawInput)));
+  if (wholeFile === undefined) return undefined;
+  return {
+    newText: "Content" in wholeFile ? wholeFile.Content : wholeFile.CodeContent,
+  };
+}
 
 /** Reads a small file for snippet matching; edits to large or unreadable files stay unlocated. */
 export function readAntigravityPreEditFile(path: string): string | undefined {
@@ -136,10 +286,9 @@ export function antigravityEditPatch(input: {
   /** Pass only while the edit is pending, when the file still holds the old text. */
   readonly readPreEditFile?: ((path: string) => string | undefined) | undefined;
 }): string | typeof ANTIGRAVITY_EDIT_DIFF_OMITTED | undefined {
-  const edit = Option.getOrUndefined(decodeEditInput(pascalKeys(input.rawInput)));
-  if (edit === undefined) return undefined;
+  const listed = extractAntigravityEditChunks(input.rawInput);
+  if (listed === undefined) return undefined;
   const announced = lineOf(Option.getOrUndefined(decodeLocations(input.locations))?.[0]?.line);
-  const listed = "ReplacementChunks" in edit ? edit.ReplacementChunks : [edit];
   const chunks = listed.map((chunk) => ({
     ...chunk,
     StartLine: lineOf(chunk.StartLine) ?? (listed.length === 1 ? announced : undefined),

@@ -6,7 +6,7 @@ import { useStableCallback } from "../../hooks/useStableCallback";
 import { type EnvironmentId } from "@t3tools/contracts";
 import { type EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   isAtomCommandInterrupted,
@@ -16,7 +16,10 @@ import { WifiOffIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { environmentCatalog } from "../../connection/catalog";
 import { ConnectionDiagnosisHeadline } from "../settings/ConnectionDiagnosisDetails";
-import { isDesktopLocalConnectionTarget } from "../../connection/desktopLocal";
+import {
+  desktopLocalBackendId,
+  isDesktopLocalConnectionTarget,
+} from "../../connection/desktopLocal";
 import {
   useEnvironmentDisconnectDelay,
   useEnvironmentStateHeldFor,
@@ -76,6 +79,28 @@ export function useSystemComposerBanners(input: SystemComposerBannersInput) {
   const router = useRouter();
   const onRoute = useOwnerWindow() === window;
   const retryEnvironment = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
+  const wakeRequestedRef = useRef<{ environmentId: EnvironmentId } | null>(null);
+  const suspendedWslEnvironmentId =
+    activeEnvironment?.entry.enabled &&
+    activeEnvironment.entry.suspended === true &&
+    desktopLocalBackendId(activeEnvironment.entry.target)?.startsWith("wsl:") === true
+      ? activeEnvironment.environmentId
+      : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opening a thread explicitly wakes its desktop WSL backend before the supervisor connects
+  useEffect(() => {
+    if (suspendedWslEnvironmentId === null) {
+      wakeRequestedRef.current = null;
+      return;
+    }
+    if (wakeRequestedRef.current?.environmentId === suspendedWslEnvironmentId) return;
+    const request = { environmentId: suspendedWslEnvironmentId };
+    wakeRequestedRef.current = request;
+    void retryEnvironment(suspendedWslEnvironmentId).then((result) => {
+      if (result._tag === "Failure" && wakeRequestedRef.current === request) {
+        wakeRequestedRef.current = null;
+      }
+    });
+  }, [retryEnvironment, suspendedWslEnvironmentId]);
   const setEnvironmentEnabled = useAtomCommand(environmentCatalog.setEnabled, {
     reportFailure: false,
   });

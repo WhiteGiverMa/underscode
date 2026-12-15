@@ -9,18 +9,27 @@ import {
   EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
+  type UsageSessionRequest,
 } from "@t3tools/contracts";
+import { useGT } from "gt-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import { useIncrementalTimelineEntries } from "~/hooks/useIncrementalTimelineEntries";
 import { SideThreadsOpenContext } from "~/hooks/useSideThreadTrigger";
 import { useTheme } from "~/hooks/useTheme";
+import { useClientSettings } from "~/hooks/useSettings";
 import { deriveActiveWorkStartedAt, derivePhase } from "~/session-logic";
 import type { ChatFileAttachment } from "~/types";
 
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
-import { MessagesTimeline, type MessagesTimelineHistoryControls } from "./MessagesTimeline";
+import {
+  type BottomBoundaryCollapseControl,
+  MessagesTimeline,
+  type MessagesTimelineHistoryControls,
+} from "./MessagesTimeline";
 import { ScrollToEndButton } from "./TimelineOverlays";
+import { TimelineBottomCollapse } from "./TimelineBottomCollapse";
+import { TimelineFloatingDock, type TimelineFloatingDockItem } from "./TimelineFloatingDock";
 import type { TimelineRow, TurnItemSource } from "./timelineRowContext";
 import { useTimelineFollow } from "./useTimelineFollow";
 
@@ -41,6 +50,7 @@ export function ReadOnlyThreadTimeline(props: {
   /** Keys the list. It holds no ":" so the timeline finds no environment thread behind it. */
   readonly threadKey: string;
   readonly projection: OrchestrationV2ThreadProjection;
+  readonly sessionRequests?: ReadonlyArray<UsageSessionRequest> | null | undefined;
   readonly historyControls: MessagesTimelineHistoryControls | undefined;
   /** Where expanded rows read an item's detail. */
   readonly turnItemSource: TurnItemSource;
@@ -58,6 +68,7 @@ export function ReadOnlyThreadTimeline(props: {
   const { threadKey, projection } = props;
   const listRef = useRef<LegendListRef | null>(null);
   const { resolvedTheme } = useTheme();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   // The rest is what ChatView derives from the same projection.
   const [projectQuestionHistory] = useState(() => createQuestionHistoryProjector());
   const items = projectQuestionHistory(projection);
@@ -91,6 +102,32 @@ export function ReadOnlyThreadTimeline(props: {
     timelineAnchorMessageId: null,
     setTimelineAnchor: ignore,
   });
+  const gt = useGT();
+  const [bottomCollapseControl, setBottomCollapseControl] =
+    useState<BottomBoundaryCollapseControl | null>(null);
+  const dockItems: TimelineFloatingDockItem[] = [];
+  if (bottomCollapseControl?.target) {
+    dockItems.push({
+      id: "bottom-collapse",
+      dragLabel: bottomCollapseControl.target.label,
+      content: (
+        <TimelineBottomCollapse
+          target={bottomCollapseControl.target}
+          onCollapse={bottomCollapseControl.collapse}
+          inDock
+        />
+      ),
+    });
+  }
+  if (follow.showScrollToBottom) {
+    dockItems.push({
+      id: "scroll-to-end",
+      dragLabel: gt`Scroll to end`,
+      content: (
+        <ScrollToEndButton summary={null} onScrollToEnd={() => follow.scrollToEnd(true)} inDock />
+      ),
+    });
+  }
   return (
     <>
       <div className="relative min-h-0 flex-1">
@@ -102,6 +139,8 @@ export function ReadOnlyThreadTimeline(props: {
             activeTurnStartedAt={workStartedAt}
             latestRun={activityRun}
             runningRunId={runningRunId}
+            sessionProviderThreadId={projection.thread.activeProviderThreadId}
+            sessionRequests={props.sessionRequests ?? null}
             turnDiffSummaries={NO_TURN_DIFFS}
             runs={projection.runs}
             routeThreadKey={threadKey}
@@ -118,7 +157,7 @@ export function ReadOnlyThreadTimeline(props: {
             activeThreadEnvironmentId={NO_ENVIRONMENT_ID}
             markdownCwd={undefined}
             resolvedTheme={resolvedTheme}
-            timestampFormat="locale"
+            timestampFormat={timestampFormat}
             workspaceRoot={undefined}
             anchorMessageId={null}
             onAnchorReady={ignore}
@@ -129,15 +168,12 @@ export function ReadOnlyThreadTimeline(props: {
             onIsAtEndChange={follow.onIsAtEndChangeStable}
             onViewportAttach={follow.attachTimelineViewport}
             onFooterGrow={follow.onTimelineFooterGrowStable}
+            onBottomCollapseChange={setBottomCollapseControl}
             footer={props.renderFooter?.(items) ?? null}
           />
         </SideThreadsOpenContext>
-        {follow.showScrollToBottom ? (
-          <ScrollToEndButton
-            summary={null}
-            bottom={4}
-            onScrollToEnd={() => follow.scrollToEnd(true)}
-          />
+        {dockItems.length > 0 ? (
+          <TimelineFloatingDock variant="overlay" bottom={4} items={dockItems} />
         ) : null}
       </div>
       {props.children({ scrollToEnd: () => follow.scrollToEnd(true) })}

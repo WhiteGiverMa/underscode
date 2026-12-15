@@ -6,6 +6,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 const native = vi.hoisted(() => ({
   setBadgeCount: vi.fn(),
   setOverlayIcon: vi.fn(),
+  flashFrame: vi.fn(),
+  focus: vi.fn(),
+  show: vi.fn(),
   isDestroyed: vi.fn(() => false),
   getFocusedWindow: vi.fn(() => null as object | null),
   image: { isEmpty: vi.fn(() => false) },
@@ -49,6 +52,7 @@ it.effect("validates IPC and clears on native focus, quit, and disposal", () =>
       Effect.gen(function* () {
         yield* installNotificationBadge();
         const handler = handlers.get("desktop:set-notification-badge")!;
+        const flashHandler = handlers.get("desktop:flash-attention")!;
         const event = { sender: { id: 1 } };
         for (const invalid of [
           { ...badge, count: -1 },
@@ -62,10 +66,23 @@ it.effect("validates IPC and clears on native focus, quit, and disposal", () =>
         expect(native.setBadgeCount).not.toHaveBeenCalled();
         yield* Effect.promise(() => Promise.resolve(handler(event, badge)));
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(2);
+
+        // Unfocused attention flash triggers flashFrame(true) without stealing focus, then clears on focus.
+        yield* Effect.promise(() => Promise.resolve(flashHandler(event, undefined)));
+        expect(native.flashFrame).toHaveBeenLastCalledWith(true);
+        expect(native.focus).not.toHaveBeenCalled();
+        expect(native.show).not.toHaveBeenCalled();
         native.listeners.get("browser-window-focus")!();
+        expect(native.flashFrame).toHaveBeenLastCalledWith(false);
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
         expect(native.webContents.send).toHaveBeenCalledWith("desktop:set-notification-badge");
+
+        // Focused window ignores attention flash without enabling flashFrame.
         native.getFocusedWindow.mockReturnValue({});
+        native.flashFrame.mockClear();
+        yield* Effect.promise(() => Promise.resolve(flashHandler(event, undefined)));
+        expect(native.flashFrame).not.toHaveBeenCalled();
+
         yield* Effect.promise(() => Promise.resolve(handler(event, badge)));
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
         expect(native.webContents.send).toHaveBeenCalledTimes(2);
@@ -73,8 +90,15 @@ it.effect("validates IPC and clears on native focus, quit, and disposal", () =>
         expect(native.webContents.send).toHaveBeenCalledTimes(2);
         native.getFocusedWindow.mockReturnValue(null);
         yield* Effect.promise(() => Promise.resolve(handler(event, badge)));
+        yield* Effect.promise(() => Promise.resolve(flashHandler(event, undefined)));
+        expect(native.flashFrame).toHaveBeenLastCalledWith(true);
         native.listeners.get("before-quit")!();
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
+        expect(native.flashFrame).toHaveBeenLastCalledWith(false);
+
+        // Re-arm flash to verify finalizer disposal also clears flashFrame.
+        yield* Effect.promise(() => Promise.resolve(flashHandler(event, undefined)));
+        expect(native.flashFrame).toHaveBeenLastCalledWith(true);
       }),
     ).pipe(
       Effect.provideService(HostProcess.Platform, "linux"),
@@ -93,6 +117,7 @@ it.effect("validates IPC and clears on native focus, quit, and disposal", () =>
       ]),
     );
     expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
+    expect(native.flashFrame).toHaveBeenLastCalledWith(false);
     expect(native.listeners.size).toBe(0);
     expect(handlers.size).toBe(0);
   }),

@@ -127,6 +127,7 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
 const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")(function* () {
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+  const localEnvironment = yield* ClientCapabilities.LocalEnvironmentGateway;
 
   return Effect.fn("clientRuntime.connection.broker.bearer")(function* (
     entry: ConnectionCatalogEntry & { readonly target: BearerConnectionTarget },
@@ -156,26 +157,47 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
       });
       return { ...authorized, target } satisfies PreparedConnection;
     }
-    const credential = yield* credentials.get(credentialConnectionId(target.connectionId)).pipe(
-      Effect.flatMap(
-        Option.match({
-          onNone: () => Effect.fail(credentialMissingError(target.connectionId)),
-          onSome: Effect.succeed,
-        }),
-      ),
-    );
+    const local = yield* localEnvironment.prepare({
+      connectionId: target.connectionId,
+      expectedEnvironmentId: target.environmentId,
+    });
+    // The platform owns the registration. Use its fresh pair for this attempt without writing a
+    // new token against the old catalog address while the next topology poll is still pending.
+    const endpoint = Option.isSome(local) ? local.value.profile : profile;
+    if (endpoint.environmentId !== target.environmentId) {
+      return yield* environmentMismatchError({
+        expected: target.environmentId,
+        actual: endpoint.environmentId,
+      });
+    }
+    if (
+      Option.isSome(local) &&
+      pullRequestRoutingConnectionKey(entry) !==
+        pullRequestRoutingConnectionKey({ ...entry, profile: Option.some(endpoint) })
+    ) {
+      yield* (yield* PullRequestRoutingPermissions).forget(target.environmentId);
+    }
+    const credential = Option.isSome(local)
+      ? local.value.credential
+      : yield* credentials
+          .get(credentialConnectionId(target.connectionId))
+          .pipe(
+            Effect.flatMap((stored) =>
+              Effect.fromOption(stored, () => credentialMissingError(target.connectionId)),
+            ),
+          );
     const authorized =
       credential._tag === "DpopConnectionCredential"
         ? yield* remote.authorizeDirectDpop({
             expectedEnvironmentId: target.environmentId,
             connectionId: credentialConnectionId(target.connectionId),
-            httpBaseUrl: profile.httpBaseUrl,
-            wsBaseUrl: profile.wsBaseUrl,
+            httpBaseUrl: endpoint.httpBaseUrl,
+            wsBaseUrl: endpoint.wsBaseUrl,
           })
         : yield* remote.authorizeBearer({
             expectedEnvironmentId: target.environmentId,
-            httpBaseUrl: profile.httpBaseUrl,
-            wsBaseUrl: profile.wsBaseUrl,
+            httpBaseUrl: endpoint.httpBaseUrl,
+            wsBaseUrl: endpoint.wsBaseUrl,
             bearerToken: credential.token,
             connectionMethod: "direct",
           });

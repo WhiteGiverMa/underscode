@@ -4,6 +4,7 @@ import {
 } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
 
+import { splitsSurrogatePair } from "./assistantCitations.ts";
 import {
   HTML_RENDER_TOOL_NAME,
   readHtmlRenderReference,
@@ -20,6 +21,8 @@ import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
 export const SEND_TO_USER_MAX_LENGTH = 4_000;
+export const POKE_USER_TOOL_NAME = "poke_user";
+export const POKE_USER_MAX_LENGTH = 500;
 
 const MAX_PARSED_BYTES = 16_384;
 const MAX_METADATA_BYTES = 8_192;
@@ -62,6 +65,8 @@ interface CompactToolOutput {
   guides?: Array<{ outcome: "started" | "running" | "failed" }>;
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
+  delivered?: boolean;
+  reason?: "muted_by_user";
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -191,6 +196,12 @@ export function compactDynamicToolOutput(
       data.sentMessage.length <= SEND_TO_USER_MAX_LENGTH
     ) {
       output.sentMessage = data.sentMessage;
+    }
+    if (typeof data.delivered === "boolean") {
+      output.delivered = data.delivered;
+      if (data.reason === "muted_by_user") {
+        output.reason = "muted_by_user";
+      }
     }
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
@@ -427,6 +438,343 @@ export function toolOutputImageBlocks(value: unknown): ReadonlyArray<unknown> {
 /** Order defines the shared tool-output-image asset index. */
 export function toolOutputImages(value: unknown): ReadonlyArray<ToolOutputImage> {
   return toolOutputImageBlocks(value).flatMap((block) => readToolOutputImage(block) ?? []);
+}
+
+export const MAX_PTC_TRACES = 200;
+const MAX_PTC_TRACE_STRING_CHARS = 256;
+const MAX_PTC_TRACE_INPUT_KEYS = 16;
+const MAX_PTC_TRACE_INPUT_ITEMS = 12;
+const MAX_PTC_TRACE_INPUT_DEPTH = 3;
+const MAX_PTC_TRACE_INPUT_KEY_CHARS = 80;
+const MAX_PTC_METADATA_BYTES = 128 * 1024;
+const SENSITIVE_PTC_INPUT_KEY =
+  /(?:authorization|auth|cookies?|credentials?|password|passwd|passphrase|secret|token|(?:api|access|private|secret)[-_ ]?key|bearer|__proto__)$/iu;
+
+export type McpToolResultPtcTrace = Readonly<Record<string, unknown>>;
+
+export interface McpToolResultPtcMetadata {
+  readonly durationMs?: number;
+  readonly traces?: ReadonlyArray<McpToolResultPtcTrace>;
+  readonly omittedTraces?: number;
+  readonly opCount?: number;
+  readonly status?: "ok" | "error";
+}
+
+export interface McpToolResultMetadata {
+  readonly ptc?: McpToolResultPtcMetadata;
+}
+
+function finiteNonNegativeNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function safeNonNegativeInteger(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function boundedPtcTraceText(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_PTC_TRACE_STRING_CHARS
+    ? value
+    : undefined;
+}
+
+function truncatePtcInputText(value: string): string {
+  if (value.length <= MAX_PTC_TRACE_STRING_CHARS) return value;
+  const end = MAX_PTC_TRACE_STRING_CHARS - 3;
+  return `${value.slice(0, splitsSurrogatePair(value, end) ? end - 1 : end)}...`;
+}
+
+function compactPtcTraceInputValue(value: unknown, depth: number): unknown {
+  if (value === null || value === undefined || depth > MAX_PTC_TRACE_INPUT_DEPTH + 1) {
+    return undefined;
+  }
+  if (typeof value === "string") {
+    return truncatePtcInputText(value);
+  }
+  if (typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : undefined;
+  }
+  if (Array.isArray(value)) {
+    if (depth > MAX_PTC_TRACE_INPUT_DEPTH) {
+      return value.length;
+    }
+    const items: unknown[] = [];
+    for (const item of value.slice(0, MAX_PTC_TRACE_INPUT_ITEMS)) {
+      const compacted = compactPtcTraceInputValue(item, depth + 1);
+      if (compacted !== undefined) {
+        items.push(compacted);
+      }
+    }
+    return items;
+  }
+  if (Predicate.isObject(value)) {
+    if (depth > MAX_PTC_TRACE_INPUT_DEPTH) {
+      return undefined;
+    }
+    return compactPtcTraceInputRecord(value, depth);
+  }
+  return undefined;
+}
+
+function compactPtcTraceInputRecord(
+  value: unknown,
+  depth = 0,
+): Record<string, unknown> | undefined {
+  if (!Predicate.isObject(value) || Array.isArray(value) || depth > MAX_PTC_TRACE_INPUT_DEPTH) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    if (
+      key.length === 0 ||
+      key.length > MAX_PTC_TRACE_INPUT_KEY_CHARS ||
+      SENSITIVE_PTC_INPUT_KEY.test(key.trim())
+    ) {
+      continue;
+    }
+    const compacted = compactPtcTraceInputValue(value[key], depth + 1);
+    if (compacted === undefined) {
+      continue;
+    }
+    out[key] = compacted;
+    count += 1;
+    if (count >= MAX_PTC_TRACE_INPUT_KEYS) {
+      break;
+    }
+  }
+  return count === 0 ? undefined : out;
+}
+
+function compactPtcTrace(value: unknown): McpToolResultPtcTrace | undefined {
+  if (!Predicate.isObject(value)) return undefined;
+  const trace: Record<string, unknown> = {};
+  for (const key of ["seq", "wave", "startMs", "durationMs", "bytes"] as const) {
+    const number = finiteNonNegativeNumber(value[key]);
+    if (number !== undefined) trace[key] = number;
+  }
+  for (const key of ["capability", "target", "status", "shell", "cwd", "kind", "error"] as const) {
+    const text = boundedPtcTraceText(value[key]);
+    if (text !== undefined) trace[key] = text;
+  }
+  const input = compactPtcTraceInputRecord(value.input);
+  if (input !== undefined) {
+    trace.input = input;
+  }
+  return Object.keys(trace).length === 0 ? undefined : trace;
+}
+
+/**
+ * Extract the bounded, display-safe subset of MCP result metadata T3 retains.
+ * Unknown `_meta` keys and arbitrary nested values never cross the provider boundary.
+ */
+export function extractMcpToolResultMeta(result: unknown): McpToolResultMetadata | undefined {
+  if (!Predicate.isObject(result) || !Predicate.isObject(result._meta)) return undefined;
+  return compactToolResultPtcMetadata(result._meta.ptc);
+}
+
+export function compactToolResultPtcMetadata(rawPtc: unknown, hasError = false) {
+  if (!Predicate.isObject(rawPtc)) return undefined;
+
+  const ptc: {
+    durationMs?: number;
+    traces?: Array<McpToolResultPtcTrace>;
+    omittedTraces?: number;
+    opCount?: number;
+    status?: "ok" | "error";
+  } = {};
+  const durationMs = finiteNonNegativeNumber(rawPtc.durationMs);
+  if (durationMs !== undefined) ptc.durationMs = durationMs;
+  const opCount = safeNonNegativeInteger(rawPtc.opCount);
+  if (opCount !== undefined) ptc.opCount = opCount;
+  if (rawPtc.status === "ok" || rawPtc.status === "error") {
+    ptc.status = rawPtc.status;
+  }
+
+  const reportedOmittedTraces = safeNonNegativeInteger(rawPtc.omittedTraces);
+  if (Array.isArray(rawPtc.traces)) {
+    const retained = rawPtc.traces.slice(0, MAX_PTC_TRACES);
+    ptc.traces = retained.flatMap((trace) => {
+      const compact = compactPtcTrace(trace);
+      return compact === undefined ? [] : [compact];
+    });
+    const overflow = Math.max(0, rawPtc.traces.length - MAX_PTC_TRACES);
+    if (reportedOmittedTraces !== undefined || overflow > 0) {
+      ptc.omittedTraces = Math.min(
+        Number.MAX_SAFE_INTEGER,
+        (reportedOmittedTraces ?? 0) + overflow,
+      );
+    }
+  } else if (reportedOmittedTraces !== undefined) {
+    ptc.omittedTraces = reportedOmittedTraces;
+  }
+
+  const metadata = hasError ? { error: true, ptc } : { ptc };
+  const oversized = () =>
+    encoder.encode(JSON.stringify(metadata)).byteLength > MAX_PTC_METADATA_BYTES;
+  if (oversized()) {
+    if (ptc.traces !== undefined) {
+      ptc.traces = ptc.traces.map(({ input: _omitted, ...rest }) => rest);
+    }
+    if (ptc.traces !== undefined && oversized()) {
+      ptc.omittedTraces = Math.min(
+        Number.MAX_SAFE_INTEGER,
+        (ptc.omittedTraces ?? 0) + ptc.traces.length,
+      );
+      delete ptc.traces;
+    }
+  }
+  return Object.keys(ptc).length === 0 ? undefined : metadata;
+}
+
+const PTC_TELEMETRY_HEADER_PATTERN = /^\s*\[ptc\s+([^|\]]+)\|([^\]]+)\]/i;
+const PTC_OPS_SEGMENT_PATTERN = /^(\d+)\s+(?:host\s+)?ops?$/i;
+const PTC_DURATION_SEGMENT_PATTERN = /^(\d+(?:\.\d+)?)\s*(ms|s)$/i;
+const MAX_PTC_TEXT_SCAN_CHARS = 512;
+const MAX_PTC_TEXT_DEPTH = 8;
+
+export interface ParsedPtcTelemetryHeader {
+  readonly status: "ok" | "error";
+  readonly opCount?: number;
+  readonly durationMs?: number;
+}
+
+/**
+ * Parse a leading code-engine telemetry header such as `[ptc ok | 4 host ops | 545ms]`
+ * or `[ptc runtime error | 1 ops | 9ms]`.
+ */
+export function parsePtcTelemetryHeader(text: string): ParsedPtcTelemetryHeader | undefined {
+  const head = text.slice(0, MAX_PTC_TEXT_SCAN_CHARS);
+  const match = PTC_TELEMETRY_HEADER_PATTERN.exec(head);
+  if (!match?.[1] || !match[2]) return undefined;
+  const rawStatus = match[1].trim().toLowerCase();
+  const status: "ok" | "error" = rawStatus === "ok" ? "ok" : "error";
+  let opCount: number | undefined;
+  let durationMs: number | undefined;
+  for (const segment of match[2].split("|")) {
+    const trimmed = segment.trim();
+    if (!trimmed) continue;
+    if (opCount === undefined) {
+      const opsMatch = PTC_OPS_SEGMENT_PATTERN.exec(trimmed);
+      if (opsMatch?.[1]) {
+        const parsedOps = Number(opsMatch[1]);
+        if (Number.isSafeInteger(parsedOps) && parsedOps >= 0) {
+          opCount = parsedOps;
+          continue;
+        }
+      }
+    }
+    if (durationMs === undefined) {
+      const durationMatch = PTC_DURATION_SEGMENT_PATTERN.exec(trimmed);
+      if (durationMatch?.[1] && durationMatch[2]) {
+        const parsedDuration = Number(durationMatch[1]);
+        if (Number.isFinite(parsedDuration) && parsedDuration >= 0) {
+          durationMs =
+            durationMatch[2].toLowerCase() === "s"
+              ? Math.round(parsedDuration * 1_000)
+              : Math.round(parsedDuration);
+        }
+      }
+    }
+  }
+  if (opCount === undefined && durationMs === undefined) return undefined;
+  return {
+    status,
+    ...(opCount !== undefined ? { opCount } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
+}
+
+function extractLeadingMcpText(value: unknown, depth = 0): string | undefined {
+  if (depth > MAX_PTC_TEXT_DEPTH || value == null) return undefined;
+  if (typeof value === "string") {
+    const trimmed = value.trimStart();
+    if (trimmed.length === 0) return undefined;
+    if (
+      (trimmed[0] === "[" || trimmed[0] === "{" || trimmed[0] === '"') &&
+      !PTC_TELEMETRY_HEADER_PATTERN.test(trimmed) &&
+      trimmed.length <= MAX_PTC_METADATA_BYTES
+    ) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        const unwrapped = extractLeadingMcpText(parsed, depth + 1);
+        if (unwrapped !== undefined) return unwrapped;
+      } catch {
+        // Not a JSON envelope; fall through to raw text.
+      }
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    for (const block of value.slice(0, MAX_CONTENT_BLOCKS)) {
+      const text = extractLeadingMcpText(block, depth + 1);
+      if (text !== undefined) return text;
+    }
+    return undefined;
+  }
+  if (!Predicate.isObject(value)) return undefined;
+  if (value.type === "text" && typeof value.text === "string") {
+    return extractLeadingMcpText(value.text, depth + 1);
+  }
+  if (Predicate.isObject(value.text) && typeof value.text.text === "string") {
+    return extractLeadingMcpText(value.text.text, depth + 1);
+  }
+  if (value.content !== undefined) {
+    const fromContent = extractLeadingMcpText(value.content, depth + 1);
+    if (fromContent !== undefined) return fromContent;
+  }
+  if (value.result !== undefined) {
+    const fromResult = extractLeadingMcpText(value.result, depth + 1);
+    if (fromResult !== undefined) return fromResult;
+  }
+  return undefined;
+}
+
+/**
+ * Extract bounded PTC summary metadata for a code-engine execution result, preferring
+ * structured MCP `_meta.ptc` (or `structuredContent.ptc`) and falling back to the
+ * leading `[ptc ...]` telemetry header and optional provider-reported duration.
+ */
+export function extractCodeEnginePtcMetadata(
+  result: unknown,
+  options?: { readonly durationMs?: number | null | undefined },
+): McpToolResultMetadata | undefined {
+  const fromMeta = extractMcpToolResultMeta(result)?.ptc;
+  const fromStructured =
+    fromMeta === undefined &&
+    Predicate.isObject(result) &&
+    Predicate.isObject(result.structuredContent) &&
+    Predicate.isObject(result.structuredContent.ptc)
+      ? extractMcpToolResultMeta({ _meta: { ptc: result.structuredContent.ptc } })?.ptc
+      : undefined;
+  const base = fromMeta ?? fromStructured;
+  const leadingText = extractLeadingMcpText(result);
+  const header = leadingText !== undefined ? parsePtcTelemetryHeader(leadingText) : undefined;
+  const fallbackDurationMs = finiteNonNegativeNumber(options?.durationMs);
+
+  const durationMs = base?.durationMs ?? header?.durationMs ?? fallbackDurationMs;
+  const hasTraces = base?.traces !== undefined && base.traces.length > 0;
+  const opCount = base?.opCount ?? (hasTraces ? undefined : header?.opCount);
+  const status = base?.status ?? (header?.status === "error" ? "error" : undefined);
+
+  const ptc: {
+    durationMs?: number;
+    traces?: ReadonlyArray<McpToolResultPtcTrace>;
+    omittedTraces?: number;
+    opCount?: number;
+    status?: "ok" | "error";
+  } = {
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(base?.traces !== undefined ? { traces: base.traces } : {}),
+    ...(base?.omittedTraces !== undefined ? { omittedTraces: base.omittedTraces } : {}),
+    ...(opCount !== undefined ? { opCount } : {}),
+    ...(status !== undefined ? { status } : {}),
+  };
+
+  return Object.keys(ptc).length === 0 ? undefined : { ptc };
 }
 
 export function mcpToolResultOutput(result: {

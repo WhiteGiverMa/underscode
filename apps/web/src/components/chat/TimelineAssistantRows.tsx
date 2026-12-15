@@ -30,9 +30,29 @@ import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
+import { FlatTurnUsagePill, type FlatTurnUsageSummary } from "./FlatTurnUsagePill";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+export function AssistantTimelineRow({
+  row,
+  listRowKey,
+  embeddedInCard = false,
+}: {
+  row: Pick<
+    Extract<TimelineRow, { kind: "message" }>,
+    | "id"
+    | "message"
+    | "projectedItem"
+    | "showAssistantMeta"
+    | "assistantMetaBelow"
+    | "suppressEmptyResponse"
+    | "showAssistantCopyButton"
+    | "assistantCopyStreaming"
+    | "flatTurnUsage"
+  >;
+  listRowKey?: string;
+  embeddedInCard?: boolean;
+}) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   // The timeline holds a streaming message's row while only its text grows.
@@ -49,7 +69,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
 
   return (
     <>
-      <div className="relative min-w-0 px-1 py-0.5">
+      <div
+        className={cn("relative min-w-0", embeddedInCard ? "px-0.5 pt-1 pb-0.5" : "px-1 py-0.5")}
+      >
         <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
         <div
           data-thread-find-text="true"
@@ -65,7 +87,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           <AssistantCitationSource
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-            itemKey={row.id}
+            itemKey={listRowKey ?? row.id}
             request={ctx.citationRequest}
             listRef={ctx.listRef}
           >
@@ -110,6 +132,16 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             message={row.message}
             showCopyButton={row.showAssistantCopyButton}
             copyStreaming={row.assistantCopyStreaming}
+            flatTurnUsage={row.flatTurnUsage}
+          />
+        ) : row.showAssistantCopyButton ? (
+          <AssistantMessageMeta
+            className="mt-1"
+            projectedItem={row.projectedItem}
+            message={row.message}
+            showCopyButton={row.showAssistantCopyButton}
+            copyStreaming={row.assistantCopyStreaming}
+            flatTurnUsage={row.flatTurnUsage}
           />
         ) : null}
       </div>
@@ -216,6 +248,7 @@ export function AssistantMetaTimelineRow({
         message={row.message}
         showCopyButton={row.showAssistantCopyButton}
         copyStreaming={row.assistantCopyStreaming}
+        flatTurnUsage={row.flatTurnUsage}
         alwaysVisible
       />
     </div>
@@ -228,6 +261,7 @@ function AssistantMessageMeta({
   message,
   showCopyButton,
   copyStreaming,
+  flatTurnUsage,
   alwaysVisible = false,
 }: {
   className?: string;
@@ -235,6 +269,7 @@ function AssistantMessageMeta({
   message: ChatMessage;
   showCopyButton: boolean;
   copyStreaming: boolean;
+  flatTurnUsage?: FlatTurnUsageSummary | undefined;
   alwaysVisible?: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
@@ -275,6 +310,7 @@ function AssistantMessageMeta({
           {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, undefined, undefined, m)}
         </SharedTooltipTrigger>
       )}
+      {!message.streaming && flatTurnUsage ? <FlatTurnUsagePill usage={flatTurnUsage} /> : null}
     </div>
   );
 }

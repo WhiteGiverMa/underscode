@@ -8812,7 +8812,13 @@
   "82aeb2358dc16045": ["Oczekiwanie na ", ["groups"]],
   "1bd9dfcadea4c554": ["Uruchomiono ", ["groups"]],
   "5caab9cd43475707": ["Czeka na ciebie · ", ["kind"]],
-  "ece450a743ee54dc": ["Czeka na ciebie · ", { "i": 1, "v": "v" }],
+  "ece450a743ee54dc": [
+    "Czeka na ciebie · ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3e1325a7c4923f84": "Czeka na ciebie",
   "94d9357656f20c22": ["Czeka na ciebie · ", ["tasks"]],
   "d0a56145cb89b208": "Oczekiwanie na subagenta",
@@ -15381,6 +15387,46 @@
       }
     ]
   ],
+  "fc2d0ff1ecbcc05e": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Powiadomiono użytkownika ", ["count"], " razy"],
+        "many": ["Powiadomiono użytkownika ", ["count"], " razy"],
+        "one": ["Powiadomiono użytkownika ", ["count"], " raz"],
+        "other": ["Powiadomiono użytkownika ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "270535ede02d5a14": [
+    [
+      "count",
+      "plural",
+      {
+        "few": ["Próbowano powiadomić użytkownika ", ["count"], " razy"],
+        "many": ["Próbowano powiadomić użytkownika ", ["count"], " razy"],
+        "one": ["Próbowano powiadomić użytkownika ", ["count"], " raz"],
+        "other": ["Próbowano powiadomić użytkownika ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "d98137e526dfbb4d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Powiadomiono użytkownika",
+        "declined": "Odmówiono powiadomienia użytkownika",
+        "failed": "Nie udało się powiadomić użytkownika",
+        "inProgress": "Powiadamianie użytkownika",
+        "other": "Powiadamianie użytkownika",
+        "stopped": "Zatrzymano powiadamianie użytkownika"
+      }
+    ]
+  ],
+  "12116081ceccc778": ["Przeczytano umiejętność ", ["path"], " +", ["count"], " więcej"],
+  "0d6a8b3e56a20c4e": ["Przeczytano umiejętność ", ["path"]],
   "0bbbf11cb77ddc50": [
     [
       "status",

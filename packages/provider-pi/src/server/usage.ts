@@ -17,7 +17,10 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import type { PiSettings } from "../settings.ts";
 import { PI_ARGUMENTS_WITH_VALUES, resolvePiLaunchArgs } from "./mcpInjection.ts";
 
-const PiScanState = Schema.Struct({ sessionId: Schema.mutableKey(Schema.String) });
+const PiScanState = Schema.Struct({
+  sessionId: Schema.mutableKey(Schema.String),
+  forkedAtMs: Schema.mutableKey(Schema.optionalKey(Schema.Number)),
+});
 const Usage = Schema.Struct({
   input: Schema.optional(Schema.Unknown),
   output: Schema.optional(Schema.Unknown),
@@ -29,7 +32,12 @@ const Usage = Schema.Struct({
 const Identity = { id: Schema.NonEmptyString, timestamp: Schema.String };
 const Model = { provider: Schema.NonEmptyString, model: Schema.NonEmptyString };
 const Entry = Schema.Union([
-  Schema.Struct({ type: Schema.Literal("session"), id: Schema.NonEmptyString }),
+  Schema.Struct({
+    type: Schema.Literal("session"),
+    id: Schema.NonEmptyString,
+    parentSession: Schema.optionalKey(Schema.String),
+    timestamp: Schema.optionalKey(Schema.String),
+  }),
   Schema.Struct({
     ...Identity,
     type: Schema.Literal("message"),
@@ -58,6 +66,9 @@ function parseRecord(parsed: unknown, state: typeof PiScanState.Type): readonly 
   const entry = decoded.value;
   if (entry.type === "session") {
     state.sessionId = entry.id;
+    const forkedAtMs = entry.parentSession ? parseTimestampMs(entry.timestamp) : null;
+    if (forkedAtMs === null) delete state.forkedAtMs;
+    else state.forkedAtMs = forkedAtMs;
     return [];
   }
   const timestampMs = parseTimestampMs(entry.timestamp);
@@ -94,6 +105,12 @@ function parseRecord(parsed: unknown, state: typeof PiScanState.Type): readonly 
       ...(rateModel === undefined ? {} : { rateModel }),
       sessionId: state.sessionId,
       totals,
+      ...(typeof usage.cacheRead === "number" && Number.isFinite(usage.cacheRead)
+        ? { cacheReadReported: true }
+        : {}),
+      ...(state.forkedAtMs !== undefined && timestampMs < state.forkedAtMs
+        ? { inherited: true }
+        : {}),
       reportedCostUsd,
       speed: "standard",
       // Forks preserve IDs/timestamps; short random IDs need timestamp/model to avoid cross-session collisions.
@@ -107,6 +124,7 @@ export const piUsageFormat: TranscriptUsageFormat<typeof PiScanState.Type> = {
     type: true,
     id: true,
     timestamp: true,
+    parentSession: true,
     provider: true,
     model: true,
     usage: true,

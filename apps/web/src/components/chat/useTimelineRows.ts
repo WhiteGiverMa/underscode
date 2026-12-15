@@ -55,24 +55,36 @@ function createRowsProjector() {
     MessagesTimelineRowsInput["timelineEntries"],
     TimelineRowsEntry
   >();
-  return (
-    identity: string,
-    locale: string,
-    input: MessagesTimelineRowsInput,
-    resolve: MessageResolver,
-  ) => {
-    if (current?.identity !== identity) {
-      if (current && current.projection.input.timelineEntries.length > 0) {
-        cachedByEntries.set(current.projection.input.timelineEntries, current);
+  return {
+    project(
+      identity: string,
+      locale: string,
+      input: MessagesTimelineRowsInput,
+      resolve: MessageResolver,
+    ) {
+      if (current?.identity !== identity) {
+        if (current && current.projection.input.timelineEntries.length > 0) {
+          cachedByEntries.set(current.projection.input.timelineEntries, current);
+        }
+        current = cachedByEntries.get(input.timelineEntries);
       }
-      current = cachedByEntries.get(input.timelineEntries);
-    }
-    const previous =
-      current?.identity === identity && current.locale === locale ? current.projection : null;
-    if (previous && sameRowsInput(previous.input, input)) return previous.rows;
-    const projection = deriveMessagesTimelineRowsWithState(input, previous, resolve);
-    current = { identity, locale, projection };
-    return projection.rows;
+      const previous =
+        current?.identity === identity && current.locale === locale ? current.projection : null;
+      if (previous && sameRowsInput(previous.input, input)) return previous.rows;
+      const projection = deriveMessagesTimelineRowsWithState(input, previous, resolve, locale);
+      current = { identity, locale, projection };
+      return projection.rows;
+    },
+  };
+}
+
+export function useTimelineRowsProjector() {
+  const locale = useLocale();
+  const resolve = useMessages();
+  const [projector] = useState(createRowsProjector);
+  return {
+    projectRows: (identity: string, input: MessagesTimelineRowsInput) =>
+      projector.project(identity, locale, { ...input, locale }, resolve),
   };
 }
 
@@ -85,10 +97,7 @@ export function useIncrementalTimelineRows(
   input: MessagesTimelineRowsInput,
 ): MessagesTimelineRow[] {
   // Keyed on the locale: without a GTProvider, useMessages() returns a new function every render.
-  const locale = useLocale();
-  const resolve = useMessages();
-  const [project] = useState(createRowsProjector);
-  return project(identity, locale, { ...input, locale }, resolve);
+  return useTimelineRowsProjector().projectRows(identity, input);
 }
 
 function createStableRowsProjector() {

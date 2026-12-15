@@ -4,7 +4,10 @@ import {
   commandIndicatesFailure,
   compactDynamicToolOutput,
   compactT3McpToolOutput,
+  extractCodeEnginePtcMetadata,
+  extractMcpToolResultMeta,
   mcpToolResultOutput,
+  parsePtcTelemetryHeader,
   SEND_TO_USER_MAX_LENGTH,
   sentMessageFromToolItem,
   toolOutputImages,
@@ -81,6 +84,134 @@ describe("compactDynamicToolOutput", () => {
     expect(compactDynamicToolOutput({ threadId: "known", body: "x".repeat(1_000_000) })).toEqual({
       threadId: "known",
     });
+  });
+});
+
+describe("extractMcpToolResultMeta", () => {
+  it("preserves bounded PTC traces, drops invalid/overflow fields, and truncates oversized input strings", () => {
+    const longUrl = `https://example.com/${"a".repeat(300)}`;
+    const valid = {
+      _meta: {
+        ptc: {
+          durationMs: 18,
+          traces: [
+            {
+              seq: 1,
+              wave: 2,
+              capability: "mcp.call",
+              target: "anysearch/extract",
+              status: "ok",
+              input: { url: longUrl, max_chars: 16_000, include_links: false, fn: () => "ignored" },
+            },
+          ],
+          omittedTraces: 1,
+        },
+        ignored: "dropped",
+      },
+      content: [{ type: "text", text: "done" }],
+    };
+    expect(extractMcpToolResultMeta(valid)).toEqual({
+      ptc: {
+        durationMs: 18,
+        traces: [
+          {
+            seq: 1,
+            wave: 2,
+            capability: "mcp.call",
+            target: "anysearch/extract",
+            status: "ok",
+            input: { url: `${longUrl.slice(0, 253)}...`, max_chars: 16_000, include_links: false },
+          },
+        ],
+        omittedTraces: 1,
+      },
+    });
+    expect(mcpToolResultOutput(valid)).toBe(valid.content);
+
+    const overflow = {
+      _meta: {
+        ptc: {
+          durationMs: 5,
+          traces: [
+            { seq: 1, capability: "sh.exec", target: "x".repeat(300), durationMs: -1, nested: {} },
+            ...Array.from({ length: 200 }, () => ({ seq: -1 })),
+          ],
+          omittedTraces: 2,
+        },
+      },
+    };
+    expect(extractMcpToolResultMeta(overflow)).toEqual({
+      ptc: { durationMs: 5, traces: [{ seq: 1, capability: "sh.exec" }], omittedTraces: 3 },
+    });
+    expect(extractMcpToolResultMeta({ _meta: { ptc: { durationMs: -1 } } })).toBeUndefined();
+  });
+});
+
+describe("extractCodeEnginePtcMetadata", () => {
+  it("parses PTC telemetry headers across ok/error statuses, ops variants, and ms/s units", () => {
+    expect(parsePtcTelemetryHeader("[ptc ok | 4 host ops | 545ms]\n\nResult:\nok")).toEqual({
+      status: "ok",
+      opCount: 4,
+      durationMs: 545,
+    });
+    expect(parsePtcTelemetryHeader("[ptc ok | 1 host op | 1.25s]\n\nResult:\ndone")).toEqual({
+      status: "ok",
+      opCount: 1,
+      durationMs: 1250,
+    });
+    expect(parsePtcTelemetryHeader("[ptc runtime error | 2 ops | 19ms]\nENOENT")).toEqual({
+      status: "error",
+      opCount: 2,
+      durationMs: 19,
+    });
+    expect(parsePtcTelemetryHeader("[ptc ok | unrelated]")).toBeUndefined();
+  });
+
+  it("extracts bounded PTC metadata from Codex MCP content blocks, _meta, structuredContent, and fallback duration", () => {
+    expect(
+      extractCodeEnginePtcMetadata({
+        content: [{ type: "text", text: "[ptc ok | 4 host ops | 545ms]\n\nResult:\n[1,2]" }],
+      }),
+    ).toEqual({ ptc: { durationMs: 545, opCount: 4 } });
+
+    expect(
+      extractCodeEnginePtcMetadata({
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify([
+              { type: "text", text: "[ptc runtime error | 3 host ops | 88ms]\nboom" },
+            ]),
+          },
+        ],
+      }),
+    ).toEqual({ ptc: { durationMs: 88, opCount: 3, status: "error" } });
+
+    expect(
+      extractCodeEnginePtcMetadata({
+        _meta: {
+          ptc: {
+            durationMs: 42,
+            traces: [{ seq: 1, capability: "fs.read", target: "a.ts", status: "ok" }],
+          },
+        },
+        content: [{ type: "text", text: "[ptc ok | 1 host op | 99ms]\n\nResult:\nok" }],
+      }),
+    ).toEqual({
+      ptc: {
+        durationMs: 42,
+        traces: [{ seq: 1, capability: "fs.read", target: "a.ts", status: "ok" }],
+      },
+    });
+
+    expect(
+      extractCodeEnginePtcMetadata(
+        { content: [{ type: "text", text: "plain output" }] },
+        { durationMs: 310 },
+      ),
+    ).toEqual({ ptc: { durationMs: 310 } });
+
+    expect(extractCodeEnginePtcMetadata(undefined)).toBeUndefined();
   });
 });
 

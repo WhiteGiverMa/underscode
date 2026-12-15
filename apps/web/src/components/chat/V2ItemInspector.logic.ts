@@ -1,7 +1,16 @@
-import type { OrchestrationV2FileChangeDetail, OrchestrationV2TurnItem } from "@t3tools/contracts";
+import type {
+  OrchestrationV2FileChangeDetail,
+  OrchestrationV2TurnItem,
+  RunId,
+} from "@t3tools/contracts";
+import {
+  repositoryFilePath,
+  turnHasChanges,
+} from "@t3tools/client-runtime/state/thread-repositories";
 import { turnItemHasDetail } from "@t3tools/client-runtime/work-log/item-detail";
 import { isHostPath, resolveWorkspaceFilePath } from "@t3tools/shared/path";
 import { collectToolFilePaths } from "@t3tools/shared/toolActivity";
+import type { TurnDiffSummary } from "../../types";
 
 export function fileReadNotFoundText(
   item: OrchestrationV2TurnItem,
@@ -114,4 +123,148 @@ export function inspectorHasDetail(item: OrchestrationV2TurnItem): boolean {
   return item.type === "file_search"
     ? Boolean(item.results?.length) || fileSearchInspectorShowsPattern(item)
     : turnItemHasDetail(item);
+}
+
+export interface FileChangeCheckpointFallback {
+  readonly turnId: RunId;
+  readonly filePath: string | null;
+}
+
+function normalizeComparableFilePath(raw: string): string {
+  let normalized = raw.trim().replaceAll("\\", "/");
+  if (/^\/+[A-Za-z]:\//.test(normalized)) {
+    normalized = normalized.replace(/^\/+/, "");
+  }
+  while (normalized.startsWith("./")) {
+    normalized = normalized.slice(2);
+  }
+  while (normalized.length > 1 && normalized.endsWith("/")) {
+    normalized = normalized.slice(0, -1);
+  }
+  return normalized;
+}
+
+function isWindowsDrivePath(normalized: string): boolean {
+  return /^[A-Za-z]:(?:\/|$)/.test(normalized);
+}
+
+function comparablePathsEqual(left: string, right: string, ignoreCase: boolean): boolean {
+  return ignoreCase ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function relativePathWithinFolder(
+  targetPath: string,
+  folderPath: string | undefined,
+): string | null {
+  if (!folderPath) return null;
+  const normTarget = normalizeComparableFilePath(targetPath);
+  const normFolder = normalizeComparableFilePath(folderPath);
+  if (!normFolder || !normTarget) return null;
+  const ignoreCase = isWindowsDrivePath(normFolder) || isWindowsDrivePath(normTarget);
+  const prefix = normFolder === "/" ? "/" : `${normFolder}/`;
+  const startsWith = ignoreCase
+    ? normTarget.toLowerCase().startsWith(prefix.toLowerCase())
+    : normTarget.startsWith(prefix);
+  if (!startsWith) return null;
+  return normTarget.slice(prefix.length);
+}
+
+function isPlainRelativeCandidate(normPath: string): boolean {
+  return (
+    normPath.length > 0 &&
+    !normPath.startsWith("/") &&
+    !isWindowsDrivePath(normPath) &&
+    normPath !== ".." &&
+    !normPath.startsWith("../")
+  );
+}
+
+/**
+ * Resolves a turn checkpoint diff fallback when a historical `file_change` item carries no
+ * recorded inline `diffStr` / `oldStr` / `newStr` payload. Returns `null` when no checkpoint
+ * covers the edited path (for example, an external out-of-workspace path).
+ */
+export function resolveFileChangeCheckpointFallback(input: {
+  readonly item: Pick<
+    Extract<OrchestrationV2TurnItem, { type: "file_change" }>,
+    "runId" | "fileName" | "changes"
+  >;
+  readonly workspaceRoot: string | undefined;
+  readonly checkpoints: ReadonlyArray<TurnDiffSummary>;
+}): FileChangeCheckpointFallback | null {
+  const { item, workspaceRoot, checkpoints } = input;
+  if (item.runId === null || checkpoints.length === 0) return null;
+  const summary = checkpoints.find((candidate) => candidate.runId === item.runId);
+  if (!summary || !turnHasChanges(summary)) return null;
+
+  const candidatePaths =
+    item.changes && item.changes.length > 0
+      ? item.changes.map((change) => change.path)
+      : [item.fileName];
+  const rootIgnoreCase =
+    workspaceRoot !== undefined && isWindowsDrivePath(normalizeComparableFilePath(workspaceRoot));
+
+  for (const rawCandidate of candidatePaths) {
+    const normCandidate = normalizeComparableFilePath(rawCandidate);
+    if (!normCandidate) continue;
+
+    const rootRelative =
+      relativePathWithinFolder(rawCandidate, workspaceRoot) ??
+      (isPlainRelativeCandidate(normCandidate) ? normCandidate : null);
+    if (rootRelative !== null) {
+      const ignoreCase = rootIgnoreCase || isWindowsDrivePath(normCandidate);
+      const matchedRoot = summary.files.find((file) =>
+        comparablePathsEqual(normalizeComparableFilePath(file.path), rootRelative, ignoreCase),
+      );
+      if (matchedRoot) {
+        return { turnId: summary.runId, filePath: matchedRoot.path };
+      }
+      if (
+        summary.status === "ready" &&
+        summary.filesTotal !== undefined &&
+        summary.filesTotal.count > summary.files.length
+      ) {
+        return { turnId: summary.runId, filePath: rootRelative };
+      }
+    }
+
+    for (const repo of summary.repositories ?? []) {
+      const repoIgnoreCase =
+        rootIgnoreCase ||
+        isWindowsDrivePath(normalizeComparableFilePath(repo.cwd)) ||
+        isWindowsDrivePath(normCandidate);
+      const repoRelative =
+        relativePathWithinFolder(rawCandidate, repo.cwd) ??
+        (repo.relativePath && isPlainRelativeCandidate(normCandidate)
+          ? relativePathWithinFolder(normCandidate, repo.relativePath)
+          : null);
+      if (repoRelative !== null) {
+        const matchedRepoFile = repo.files.find((file) =>
+          comparablePathsEqual(
+            normalizeComparableFilePath(file.path),
+            repoRelative,
+            repoIgnoreCase,
+          ),
+        );
+        if (matchedRepoFile) {
+          return {
+            turnId: summary.runId,
+            filePath: repositoryFilePath(repo.relativePath ?? "", matchedRepoFile.path),
+          };
+        }
+        if (
+          !repo.baselineMissing &&
+          repo.filesTotal !== undefined &&
+          repo.filesTotal.count > repo.files.length
+        ) {
+          return {
+            turnId: summary.runId,
+            filePath: repositoryFilePath(repo.relativePath ?? "", repoRelative),
+          };
+        }
+      }
+    }
+  }
+
+  return null;
 }

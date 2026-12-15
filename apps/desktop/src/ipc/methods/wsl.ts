@@ -44,6 +44,26 @@ export const getWslState = makeIpcMethod({
   }),
 });
 
+export const ensureLocalEnvironmentRunning = makeIpcMethod({
+  channel: IpcChannels.ENSURE_LOCAL_ENVIRONMENT_RUNNING_CHANNEL,
+  payload: Schema.String,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.wsl.ensureLocalEnvironmentRunning")(function* (backendId) {
+    if (!backendId.startsWith(DesktopWslBackend.WSL_INSTANCE_ID_PREFIX)) return;
+    const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
+    const settings = yield* appSettings.get;
+    if (!settings.localEnvironmentEnabled || !settings.wslBackendEnabled || settings.wslOnly) {
+      return;
+    }
+    const requestedDistro = backendId.slice(DesktopWslBackend.WSL_INSTANCE_ID_PREFIX.length);
+    const configuredDistro = settings.wslDistro ?? "default";
+    const resolvedDistro = requestedDistro === "default" ? configuredDistro : requestedDistro;
+    if (resolvedDistro.toLowerCase() !== configuredDistro.toLowerCase()) return;
+    const wslBackend = yield* DesktopWslBackend.DesktopWslBackend;
+    yield* wslBackend.ensureRunning(settings.wslDistro);
+  }),
+});
+
 export const setWslBackendEnabled = makeIpcMethod({
   channel: IpcChannels.SET_WSL_BACKEND_ENABLED_CHANNEL,
   payload: Schema.Boolean,

@@ -26,6 +26,58 @@ const field = (number: number, value: string | Uint8Array) => {
 const proto = (...parts: number[][]) => Uint8Array.from(parts.flat());
 const toolCall = (id: string) => proto(field(1, id), field(2, "invoke_subagent"));
 
+// agy 1.5 writes the user text inside Step.user_input (19), alongside rendered context.
+export const userStepPayload = (body: string) =>
+  Buffer.from(
+    proto(
+      [8, 14, 32, 3],
+      field(5, proto(field(1, "metadata"))),
+      field(19, proto(field(2, body), field(3, "rendered"), field(12, "context"))),
+    ),
+  ).toString("base64");
+
+export const deliveredStep = {
+  step_index: 87,
+  source: "MODEL",
+  type: "GENERIC",
+  status: "DONE",
+  content: "Created At: 2026-12-14T11:51:17Z\nCompleted At: 2026-12-14T11:51:18Z\ndelivered",
+};
+
+export const directUserStep = (body: string) => ({
+  step_index: 88,
+  source: "USER_EXPLICIT",
+  type: "USER_INPUT",
+  status: "DONE",
+  content: `<USER_REQUEST>\n${body}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nContext\n</ADDITIONAL_METADATA>`,
+});
+
+export const jsonLine = (value: unknown) => JSON.stringify(value) + "\n";
+
+export const makeSteerProfile = Effect.fn("makeSteerProfile")(function* (sessionId: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const profileDirectory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-steer-" });
+  const root = path.join(
+    profileDirectory,
+    "antigravity-acp",
+    "brain",
+    sessionId,
+    ".system_generated",
+  );
+  const inbox = path.join(root, "messages");
+  const logs = path.join(root, "logs");
+  const transcript = path.join(logs, "transcript.jsonl");
+  const full = path.join(logs, "transcript_full.jsonl");
+  const writeInbox = (name: string, raw: string) => fs.writeFileString(path.join(inbox, name), raw);
+  const append = (raw: string, file = transcript) => fs.writeFileString(file, raw, { flag: "a" });
+  yield* fs.makeDirectory(inbox, { recursive: true });
+  yield* fs.makeDirectory(logs);
+  yield* writeInbox("read.json", "{}");
+  yield* fs.writeFileString(transcript, jsonLine(deliveredStep));
+  return { fs, path, profileDirectory, inbox, transcript, full, writeInbox, append };
+});
+
 export const invokeStep = (input: {
   readonly callId: string;
   readonly launches: ReadonlyArray<typeof LAUNCH>;

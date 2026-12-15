@@ -113,6 +113,8 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "chat.newWithoutProject",
   "chat.find",
   "chat.citeSelection",
+  "timeline.detail.cycle",
+  "timeline.requestCards.toggle",
   "editor.openFavorite",
   "usage.cost",
   "usage.tokens",

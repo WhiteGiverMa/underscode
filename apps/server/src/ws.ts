@@ -45,6 +45,7 @@ import {
   CommandId,
   authScopeResponse,
   AuthAccessStreamError,
+  UsageReadError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
@@ -240,6 +241,7 @@ import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
+import * as AgentPokeEvents from "./mcp/AgentPokeEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -1236,6 +1238,7 @@ const SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS = [
   WS_METHODS.serverProbe,
   WS_METHODS.serverReportClientActivity,
   WS_METHODS.subscribeServerLifecycle,
+  WS_METHODS.subscribeAgentPokes,
   WS_METHODS.serverGetResourceTelemetryHistory,
   WS_METHODS.serverRetryResourceTelemetry,
   WS_METHODS.subscribeResourceTelemetry,
@@ -1282,6 +1285,9 @@ const TERMINAL_WS_RPC_TAGS = [
 ] as const;
 export const TerminalWsRpcGroup = pickServerWsRpcGroup(TERMINAL_WS_RPC_TAGS);
 
+const SESSION_USAGE_WS_RPC_TAGS = [WS_METHODS.serverGetSessionUsage] as const;
+export const SessionUsageWsRpcGroup = pickServerWsRpcGroup(SESSION_USAGE_WS_RPC_TAGS);
+
 const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...SERVER_CONFIG_WS_RPC_TAGS,
   ...SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS,
@@ -1290,6 +1296,7 @@ const EXTRACTED_WS_RPC_TAGS = new Set<string>([
   ...ORCHESTRATION_DISPATCH_WS_RPC_TAGS,
   ...VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS,
   ...TERMINAL_WS_RPC_TAGS,
+  ...SESSION_USAGE_WS_RPC_TAGS,
 ]);
 type ExtractedWsRpcTag =
   | (typeof SERVER_CONFIG_WS_RPC_TAGS)[number]
@@ -1298,7 +1305,8 @@ type ExtractedWsRpcTag =
   | (typeof ORCHESTRATION_READ_WS_RPC_TAGS)[number]
   | (typeof ORCHESTRATION_DISPATCH_WS_RPC_TAGS)[number]
   | (typeof VCS_STATUS_AND_WORKSPACE_WS_RPC_TAGS)[number]
-  | (typeof TERMINAL_WS_RPC_TAGS)[number];
+  | (typeof TERMINAL_WS_RPC_TAGS)[number]
+  | (typeof SESSION_USAGE_WS_RPC_TAGS)[number];
 type RemainingWsRpc = Exclude<ServerWsRpc, { readonly _tag: ExtractedWsRpcTag }>;
 
 // RpcGroup.toLayer derives each handler's requirements by scanning every RPC in
@@ -2810,6 +2818,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
   ServerLifecycleAndTelemetryWsRpcGroup.toLayer(
     Effect.gen(function* () {
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
+      const agentPokeEvents = yield* Effect.serviceOption(AgentPokeEvents.AgentPokeEvents);
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -2865,6 +2874,11 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
               return Stream.concat(rpcInitialItems(snapshotEvents), liveEvents);
             }),
           ),
+        [WS_METHODS.subscribeAgentPokes]: (_input) =>
+          Option.match(agentPokeEvents, {
+            onNone: () => Stream.never,
+            onSome: (events) => events.stream,
+          }),
         [WS_METHODS.subscribeResourceTelemetry]: (_input) =>
           Stream.unwrap(
             Effect.map(resourceTelemetry.subscribe, ({ latest, changes }) =>
@@ -3294,6 +3308,48 @@ export const layerTerminalWsRpc = TerminalWsRpcGroup.toLayer(
   }),
 );
 
+export const layerSessionUsageWsRpc = SessionUsageWsRpcGroup.toLayer(
+  Effect.gen(function* () {
+    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+    const usage = yield* UsageService.UsageService;
+    return SessionUsageWsRpcGroup.of({
+      [WS_METHODS.serverGetSessionUsage]: Effect.fnUntraced(function* (input) {
+        const projection = yield* threadManagement
+          .getThreadRecords(input.threadId, ["providerThreads"])
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new UsageReadError({
+                  reason: "scanFailed",
+                  detail: "Cannot read the thread's current provider session.",
+                  cause,
+                }),
+            ),
+          );
+        if (projection.thread.activeProviderThreadId !== input.providerThreadId) return null;
+        const thread = projection.providerThreads.find(({ id }) => id === input.providerThreadId);
+        const ref = thread?.nativeThreadRef;
+        const provider: string | undefined = thread?.driver;
+        if (
+          thread === undefined ||
+          ref?.strength !== "strong" ||
+          !ref.nativeId ||
+          (provider !== "codex" && provider !== "pi" && provider !== "antigravity")
+        ) {
+          return null;
+        }
+        return yield* usage.readSession({
+          provider,
+          nativeId: ref.nativeId,
+          createdAt: thread.createdAt,
+          ...(input.details ? { instanceId: thread.providerInstanceId, details: true } : {}),
+          ...(input.requests ? { requests: true } : {}),
+        });
+      }),
+    });
+  }),
+);
+
 const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -3318,6 +3374,7 @@ const layerWsRpc = (
     }),
     layerVcsStatusAndWorkspaceWsRpc,
     layerTerminalWsRpc,
+    layerSessionUsageWsRpc,
     Layer.effectContext(
       Effect.gen(function* () {
         const currentSessionId = currentSession.sessionId;

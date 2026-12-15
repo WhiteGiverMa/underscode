@@ -1,6 +1,6 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
-  ClientSettingsSchema,
+  DEFAULT_CLIENT_SETTINGS,
   type ClientSettingsPatch,
   type EnvironmentId,
   globalIdleCompaction,
@@ -45,7 +45,7 @@ interface ScopedSettingsEnvironment {
 }
 
 const SERVER_KEYS = new Set<string>(Object.keys(ServerSettings.fields));
-const CLIENT_KEYS = new Set<string>(Object.keys(ClientSettingsSchema.fields));
+const CLIENT_KEYS = new Set<string>(Object.keys(DEFAULT_CLIENT_SETTINGS));
 const PROJECT_SCOPED_KEYS = new Set<string>(PROJECT_SCOPED_SERVER_SETTING_KEYS);
 
 export function isProjectScopedSettingKey(key: string): key is ProjectScopedServerSettingKey {
@@ -316,8 +316,16 @@ export function planScopedSettingsPatch(
   options?: { readonly deviceOnly?: boolean },
   m: M = mSource,
 ) {
-  const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
-  const refusesClientKeys = isProjectScope && options?.deviceOnly !== true;
+  const effectiveScope: ResolvedSettingsScope =
+    options?.deviceOnly === true && (scope.kind === "project" || scope.kind === "checkout")
+      ? {
+          kind: "all",
+          label: scope.label,
+          members: [],
+          environmentIds: environments.map((environment) => environment.environmentId),
+        }
+      : scope;
+  const isProjectScope = effectiveScope.kind === "project" || effectiveScope.kind === "checkout";
   const clientKeys = Object.keys(patch).filter(
     (key) => CLIENT_KEYS.has(key) && !SERVER_KEYS.has(key),
   );
@@ -325,16 +333,17 @@ export function planScopedSettingsPatch(
     Object.entries(patch).filter(([key]) => SERVER_KEYS.has(key)),
   ) as ServerSettingsPatch;
   const serverKeys = Object.keys(serverPatch);
-  const { connectedEnvironments } = selectScopedSettingsEnvironments(scope, environments, null);
+  const { connectedEnvironments } = selectScopedSettingsEnvironments(
+    effectiveScope,
+    environments,
+    null,
+  );
   // Client settings are stored per device, so a project has nowhere to keep an override.
   const unscopableKeys = isProjectScope
-    ? [
-        ...(refusesClientKeys ? clientKeys : []),
-        ...serverKeys.filter((key) => !isProjectScopedSettingKey(key)),
-      ]
+    ? [...clientKeys, ...serverKeys.filter((key) => !isProjectScopedSettingKey(key))]
     : [];
   const clientPatch = Object.fromEntries(
-    refusesClientKeys ? [] : Object.entries(patch).filter(([key]) => clientKeys.includes(key)),
+    isProjectScope ? [] : Object.entries(patch).filter(([key]) => clientKeys.includes(key)),
   ) as ClientSettingsPatch;
   const serverWrites: ScopedServerWrite[] =
     serverKeys.length === 0
@@ -342,53 +351,57 @@ export function planScopedSettingsPatch(
       : isProjectScope
         ? unscopableKeys.length > 0
           ? []
-          : projectOverrideWrites(scope, environments, (current, settings, projectId) => {
-              // Override entries store whole objects; complete partial patches from each target's effective
-              // value.
-              const effective = resolveProjectSettings(settings, projectId).settings;
-              const next: Record<string, unknown> = { ...current };
-              for (const [key, value] of Object.entries<unknown>(serverPatch)) {
-                if (key === "worktreeCleanup" && serverPatch.worktreeCleanup != null) {
+          : projectOverrideWrites(
+              effectiveScope as Extract<ResolvedSettingsScope, { kind: "project" | "checkout" }>,
+              environments,
+              (current, settings, projectId) => {
+                // Override entries store whole objects; complete partial patches from each target's effective
+                // value.
+                const effective = resolveProjectSettings(settings, projectId).settings;
+                const next: Record<string, unknown> = { ...current };
+                for (const [key, value] of Object.entries<unknown>(serverPatch)) {
+                  if (key === "worktreeCleanup" && serverPatch.worktreeCleanup != null) {
+                    next[key] =
+                      serverPatch.worktreeCleanup.mode === "custom"
+                        ? {
+                            mode: "custom",
+                            rules: {
+                              ...resolveWorktreeCleanup(settings, projectId),
+                              ...serverPatch.worktreeCleanup.rules,
+                            },
+                          }
+                        : { mode: "off" };
+                    continue;
+                  }
+                  // Inherit sends null; remove overrides whose keys cannot store null.
+                  if (
+                    value === null &&
+                    !isNullableProjectSettingsOverride(key as ProjectScopedServerSettingKey)
+                  ) {
+                    delete next[key];
+                    continue;
+                  }
+                  const base: unknown = effective[key as keyof ServerSettings];
+                  // A new model must not inherit the previous model's options.
+                  if (
+                    isPlainObject(value) &&
+                    isPlainObject(base) &&
+                    (key === "defaultModelSelection" ||
+                      key === "sourceControlWriterModelSelection" ||
+                      key === "reviewGuideModelSelection" ||
+                      key === "textGenerationModelSelection") &&
+                    (value.instanceId !== undefined || value.model !== undefined)
+                  ) {
+                    next[key] = { instanceId: base.instanceId, model: base.model, ...value };
+                    continue;
+                  }
                   next[key] =
-                    serverPatch.worktreeCleanup.mode === "custom"
-                      ? {
-                          mode: "custom",
-                          rules: {
-                            ...resolveWorktreeCleanup(settings, projectId),
-                            ...serverPatch.worktreeCleanup.rules,
-                          },
-                        }
-                      : { mode: "off" };
-                  continue;
+                    isPlainObject(value) && isPlainObject(base) ? { ...base, ...value } : value;
                 }
-                // Inherit sends null; remove overrides whose keys cannot store null.
-                if (
-                  value === null &&
-                  !isNullableProjectSettingsOverride(key as ProjectScopedServerSettingKey)
-                ) {
-                  delete next[key];
-                  continue;
-                }
-                const base: unknown = effective[key as keyof ServerSettings];
-                // A new model must not inherit the previous model's options.
-                if (
-                  isPlainObject(value) &&
-                  isPlainObject(base) &&
-                  (key === "defaultModelSelection" ||
-                    key === "sourceControlWriterModelSelection" ||
-                    key === "reviewGuideModelSelection" ||
-                    key === "textGenerationModelSelection") &&
-                  (value.instanceId !== undefined || value.model !== undefined)
-                ) {
-                  next[key] = { instanceId: base.instanceId, model: base.model, ...value };
-                  continue;
-                }
-                next[key] =
-                  isPlainObject(value) && isPlainObject(base) ? { ...base, ...value } : value;
-              }
-              return next as ProjectSettingsOverrides;
-            })
-        : scope.kind === "all" || scope.kind === "environment"
+                return next as ProjectSettingsOverrides;
+              },
+            )
+        : effectiveScope.kind === "all" || effectiveScope.kind === "environment"
           ? connectedEnvironments.flatMap((environment) => {
               const previous = environment.serverConfig?.settings;
               if (!previous) return [];

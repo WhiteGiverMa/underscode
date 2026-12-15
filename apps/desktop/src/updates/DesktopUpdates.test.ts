@@ -35,6 +35,24 @@ const nextPublishedState = (emit: () => void) =>
   });
 
 describe("DesktopUpdates", () => {
+  it.effect("keeps packaged underscode updates off even with an explicit feed and opt-in", () => {
+    const harness = makeHarness({
+      underscode: true,
+      platform: "win32",
+      env: { T3CODE_DISABLE_AUTO_UPDATE: "false" },
+      policy: {
+        ...DesktopUpdatePolicy.unmanagedUpdatePolicy,
+        feedUrl: "https://example.invalid/updates",
+      },
+    });
+    return Effect.gen(function* () {
+      const updates = yield* DesktopUpdates.DesktopUpdates;
+      yield* updates.configure;
+      assert.equal((yield* updates.getState).status, "disabled");
+      assert.isFalse(yield* Ref.get((yield* DesktopState.DesktopState).canInstallUpdates));
+      assert.equal(harness.checkCount(), 0);
+    }).pipe(Effect.scoped, Effect.provide(harness.layer));
+  });
   it.effect("updates Linux .deb installs and leaves other non-AppImage installs off", () =>
     Effect.gen(function* () {
       const linuxState = (packageType: string | undefined) =>

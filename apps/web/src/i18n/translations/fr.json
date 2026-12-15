@@ -8428,7 +8428,11 @@
           [
             "term",
             "select",
-            { "cr": "demande de modification", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "demande de modification",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8437,7 +8441,11 @@
           [
             "term",
             "select",
-            { "cr": "demandes de modification", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "demandes de modification",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -13665,7 +13673,17 @@
   "ec4bf0bce12d6b9c": "Association...",
   "3e42814d5a07cf27": "Associer",
   "2fa87a620c5db1e0": "Associer une pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " veut fusionner dans ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " veut fusionner dans ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Impossible d’enregistrer l’accès des mainteneurs",
   "0132728080519974": [
     "Impossible de copier le lien de la ",
@@ -15317,7 +15335,14 @@
   "90084d8fffa782d8": "Associée par vous",
   "d7ed527e069220cf": "Créée depuis ce fil",
   "8f6d43742110dd63": "Associée par l’agent",
-  "a3d03da7c8b9912e": ["associée", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "associée",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Trouvée dans la pile",
   "edd5611a96a67013": "Écartée",
   "3d6039f3e56f6448": "En attente de l’état de l’hôte",
@@ -15350,10 +15375,24 @@
   "5f029a6440de2840": "Éléments associés indisponibles",
   "f4c3f09d10b451b3": "L’environnement du fil n’est pas disponible.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " associée"], "other": [["count"], " associées"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " associée"],
+        "other": [["count"], " associées"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " ouverte"], "other": [["count"], " ouvertes"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " ouverte"],
+        "other": [["count"], " ouvertes"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Surveillance : l’agent se réveille quand les checks se terminent, que quelqu’un commente ou que la branche entre en conflit",
   "15a560968264b0ed": "Ouvrir",
@@ -16045,7 +16084,16 @@
   "e05df18a60c4310e": "Politique partagée",
   "1a242d5421628927": "Détermine si le travail en arrière-plan peut s’exécuter après le déclenchement d’un intervalle abonné.",
   "77fdf9a4e5c0285d": "Actualiser l’état des branches distantes en arrière-plan.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "seconde", "other": "secondes" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "seconde",
+        "other": "secondes"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervalle de santé des fournisseurs",
   "bae66b38e31db722": "Actualise la disponibilité, les versions et l’état d’authentification des fournisseurs. Les mises à jour du catalogue de modèles suivent les vérifications de mise à jour des fournisseurs.",
   "4105164e21ea3baf": "Moniteur d’alimentation de l’hôte",
@@ -19122,9 +19170,6 @@
   "f636a06002e8be68": "Immédiat",
   "3f661cf6f276edfa": "Appui long",
   "555bc7814e684f24": "Double appui",
-  "99143ca58211f28b": "Masquer les réussis",
-  "729aee320c60dae6": "Tout masquer",
-  "4163cfa6a394f351": "Zen",
   "85ac30df7483e3fa": "Statut uniquement",
   "f3941fb9826ff5bc": "Statut et messages",
   "a6256e93c82bea1a": "Tout",
@@ -19186,7 +19231,6 @@
   "707775b217e0ff0b": "Raccourci d’envoi",
   "606a5e428d8689d7": "Comportement des relances",
   "a31a6194d7041928": "Ouvrir les sous-agents et discussions annexes dans",
-  "9ef3a733ac26bb62": "Appels d’outils dans la discussion",
   "a9790e6e86fd66cb": "Annonces du lecteur d’écran",
   "b885cead8901c361": "Titre de fenêtre pour le lecteur d’écran",
   "6e01051c277edcf0": "Affichage progressif des réponses",
@@ -19274,8 +19318,6 @@
   "8467ff4782eb3d00": "Panneau latéral",
   "2843b5e02c1d158e": "Vue principale",
   "67ade6d93560c517": "Lecteur d’écran",
-  "f81a46ae2bdf1781": "Masque les commandes, modifications et recherches lancées par les agents. Masquer les réussis garde les échecs. Zen n’affiche que les réponses finales. Les approbations, questions et erreurs s’affichent toujours.",
-  "d9507e2ba61f5d8a": "Réinitialiser les appels d’outils dans la discussion à la valeur par défaut",
   "c805c04e419a7bda": "Ce que le lecteur d’écran annonce du fil ouvert : le début d’un tour, quand il a besoin de vous, et sa fin. Statut et messages ajoute ce que l’agent écrit avant son dernier message. Tout ajoute chaque étape.",
   "968e6c674606ef15": "Réinitialiser les annonces du lecteur d’écran à la valeur par défaut",
   "e105b889a58b66db": "Commence le titre de la fenêtre par le statut du fil, comme Approbation requise, et par son nom, pour que les lecteurs d’écran les lisent en premier quand vous changez d’app. Les barres des tâches, les écrans partagés et les outils de suivi du temps le voient aussi.",
@@ -21294,7 +21336,6 @@
   "cac7d70a0cd22347": "masquer regrouper en cours surveillance fils boîte de réception barre latérale étagère",
   "743dda5e37bdd614": "bêta dossiers arborescence de projets barre latérale classique",
   "43eeee8c6cc810b8": "bêta barre latérale classique lignes de dossier multiligne branche détails pull request",
-  "87826b0c9c56666e": "masquer appels d’outils commandes modifications recherches journal de travail activité discussion silencieuse zen réponses finales uniquement",
   "c5fe746ec731243f": "accessibilité a11y lecteur d’écran nvda jaws voiceover orca narrateur synthèse vocale annoncer lire à voix haute messages activité étapes",
   "6a6e92b79568d715": "accessibilité a11y lecteur d’écran nvda jaws voiceover orca narrateur titre de fenêtre titre d’onglet alt tab barre des tâches statut du fil ordre en cours approbation",
   "88a0f175a2ee5030": "bêta partager invité invitation lien coéquipier regarder t3 connect tunnel",
@@ -23667,6 +23708,180 @@
       {
         "one": ["Tentative de recherche d’outils T3 ", ["count"], " fois"],
         "other": ["Tentative de recherche d’outils T3 ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "77cfcdf0c342b880": "Utilisation de la session",
+  "c76b30341f69d1a5": "Entrée / sortie",
+  "7f3aee19a8eec228": [["input"], " jetons en entrée / ", ["output"], " en sortie"],
+  "1adfdd96198cbffa": "Taux de lecture du cache",
+  "397d5702cad3a3dd": "Coût",
+  "d0491cae0d477a73": "Thinking process",
+  "4baa19527f1fa2b9": "Think",
+  "24bd099886d7c66c": "Context",
+  "b2489e89336d3ac5": "Uncached",
+  "fba909f7151ca475": "Request in progress",
+  "8778fefa9886ef9e": "Total context input (uncached + read + write)",
+  "d8e463c59c12556f": "Prefix cache miss (0% hit)",
+  "36b98f7dba1cb684": "Cache read tokens and hit rate",
+  "318afdde6b153798": "Cache write tokens",
+  "f58fc3ead6fca690": "Output tokens (includes thinking)",
+  "0f4cb377f30536f8": "Request cost",
+  "9c49f3af6981fcdf": "Output throughput (tokens/s)",
+  "0ba9100ac25a75c3": "Request duration",
+  "31933c632b9fa56e": ["Worked ", ["duration"]],
+  "cb49673b45947296": "Completed",
+  "78f3f23a9f167c99": [["count"], " requests"],
+  "6d9e35f578d63286": "User",
+  "9e7efc7aa9e65225": "Assistant",
+  "d6ce7733a9f95c94": "Tool result",
+  "af8cf253663d2106": "System prompt",
+  "b9fbaa66e0d4cfe7": "System and tools",
+  "db32187778ba0cf4": ["Turn ", ["number"]],
+  "29f58b1010eb245a": "Unattributed",
+  "3e38a1728bc3bed7": "Raisonnement",
+  "82e3356ebdc2bca0": "Reconstructed history",
+  "eca07286affcc8d6": "Session details",
+  "25c6ecec7736869e": ["Détail de la chronologie : ", ["preset"]],
+  "5a4988e07833fe75": "Cartes de requête : Activées",
+  "3724b203c6fd41c1": "Cartes de requête : Désactivées",
+  "afe68f77181062a0": "Détail de la chronologie",
+  "e90a5d84eaf5045d": "Basculer les cartes de requête",
+  "b447d6cc43e835b5": "Activé",
+  "241603ef5e500e0e": "Commentaires",
+  "ce7e66def2e69f2d": "Désactivé",
+  "23246965362dfb72": "Débordement",
+  "fa9792ed49a32fc5": "Chronologie : Changer le niveau de détail",
+  "e64ee6acfd18470d": "Chronologie : Basculer les cartes de requête",
+  "809ffc98cbba4fcb": "Cartes de requête",
+  "08596098da1a7f14": "Réduire en bas",
+  "7f40d688f4953228": "Choisissez le niveau de détail affiché dans la chronologie. Les approbations, questions et erreurs restent toujours visibles.",
+  "798baf010bfc580e": "Réinitialiser le détail de la chronologie",
+  "91472e663033e920": [["preset"], " :"],
+  "ea7b3496edb9b3bb": "Regrouper la réflexion, les appels d'outils et l'utilisation de jetons de chaque requête dans une carte.",
+  "fa04bd1bb1236aa4": "Réinitialiser les cartes de requête",
+  "b70161807d1d8e4f": "Afficher un bouton de réduction rapide en bas lorsque la fin d'un bloc développé dépasse le bas de la vue.",
+  "6a02178bd4e17abb": "Réinitialiser la réduction en bas",
+  "2418e32afde270c2": "Réduire",
+  "b6ea4a10ee70ff5d": "chronologie cartes de requête utilisation journal de travail",
+  "d54573db30385026": "chronologie réduire en bas désactivé débordement toujours",
+  "6017d3dd6cbd239f": "Maintenir pour arrêter",
+  "d5e4a9aa183b9e3f": "Repérer dans la chronologie",
+  "e8c8cb88b1b5598b": "Arrêter interrompt le tour actuel et son travail en arrière-plan.",
+  "2c7a1c1033e31709": "Afficher à :",
+  "ff5854aa02574f5e": "Gauche",
+  "211ff80603fc2216": "Centre",
+  "1489d709f5d74bca": "Droite",
+  "155057f66b03160d": "Style :",
+  "4c44b3387b645081": "Compact",
+  "0a885c392172b070": "Pilule",
+  "17b875b68b15c9d7": "Faire défiler jusqu’à la fin",
+  "fc2d0ff1ecbcc05e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Utilisateur notifié ", ["count"], " fois"],
+        "other": ["Utilisateur notifié ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "270535ede02d5a14": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de notifier l’utilisateur ", ["count"], " fois"],
+        "other": ["Tentative de notifier l’utilisateur ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "d98137e526dfbb4d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Utilisateur notifié",
+        "declined": "Notification de l’utilisateur refusée",
+        "failed": "Échec de la notification de l’utilisateur",
+        "inProgress": "Notification de l’utilisateur",
+        "other": "Notification de l’utilisateur",
+        "stopped": "Notification de l’utilisateur arrêtée"
+      }
+    ]
+  ],
+  "fa1acaf626433c37": "Notification de l’agent",
+  "817dfe5975e5d1c8": "Réinitialiser les alertes d’attention dans la barre des tâches",
+  "7fd63f7217834352": "Alertes d’attention dans la barre des tâches",
+  "0ca780eb2b54bb2c": "Réinitialiser les notifications de rappel de l’agent",
+  "2834547fc102d448": "Notifications de rappel de l’agent",
+  "f58f621806f960f6": "Faire clignoter l’icône de la barre des tâches et émettre une alerte système lorsqu’un fil se termine, échoue ou attend une approbation ou une réponse pendant que cette fenêtre est en arrière-plan.",
+  "e772f98ac8e28673": "Autoriser les agents à envoyer un rappel explicite avec son, notification et clignotement de la barre des tâches lorsqu’ils ont besoin de votre attention.",
+  "f40e83209cb4c1f0": "clignoter barre des tâches dock son arrière-plan fin saisie approbation erreur attention",
+  "7c7b8381e411e437": "poke rappel notifier attention alerte agent outil son barre des tâches",
+  "7c2996d9d5b368c2": [["count"], " opérations"],
+  "420d636ca848b841": ["Vague ", ["wave"]],
+  "315a5a9d757eb279": "Code source de Code Engine",
+  "735a55c3c72f005f": "Sortie de Code Engine",
+  "659daa565f6092db": "Copier la sortie",
+  "781a540523f29026": "(aucune sortie)",
+  "ff10f1d74de2e57d": "Réduire les traces",
+  "968c5d9dcb42d444": ["Développer ", ["count"], " autres traces"],
+  "318f19986a2c177b": [["count"], " traces précédentes omises"],
+  "c6f40dc8fb84f5f5": ["Sortie ", ["code"]],
+  "0452027d25cecd99": "Sortie de la commande",
+  "2a114c4f5385d50d": "Chargement de la sortie…",
+  "5d3da5cb08b16c80": ["Impossible de charger la sortie : ", ["error"]],
+  "31d0ce6c2ab239dd": ["(aucune sortie, code de sortie ", ["code"], ")"],
+  "24656ba7ebeeb843": "L’API Presse-papiers n’est pas disponible pour copier la sortie.",
+  "a0545b5a7915aa9c": "Impossible de copier la sortie dans le presse-papiers.",
+  "14374bf4b44ea64c": "L’API Presse-papiers n’est pas disponible pour copier le code.",
+  "5f5cb4cbeefe67a0": "Impossible de copier le code dans le presse-papiers.",
+  "754941db1678adf8": "Exécuter",
+  "808fcfd88b6b94c3": "Voir le code",
+  "b80e9713e39ec97d": ["Sortie ", ["count"], " lignes"],
+  "12116081ceccc778": ["Lecture de la skill ", ["path"], " +", ["count"], " autres"],
+  "0d6a8b3e56a20c4e": ["Lecture de la skill ", ["path"]],
+  "a8741f5db9d12e7a": "Groupé",
+  "dbb9037afdecdce9": "Complet",
+  "a55c8d86c4596364": "Regrouper la réflexion et les appels d'outils dans des blocs d'activité repliables.",
+  "c8cc7f5029f84ef0": "Afficher la réflexion et les appels d'outils en ligne avec les sorties repliées.",
+  "eb87e2c1962cf8d9": "Afficher toute l'activité en ligne avec la sortie shell, les modifications et la réflexion dépliées.",
+  "9bd8769988bcc967": "Visible",
+  "452e5c893507735f": "Garder les commentaires intermédiaires de l'assistant sur le canevas ou les regrouper avec l'activité lorsqu'elle est groupée.",
+  "951cf9bd66b5d708": "Réinitialiser le placement des commentaires par défaut",
+  "e762c9ce840ac08b": "appels d'outils dans le chat commandes modifications recherches journal d'activité groupé déplié complet grouper replier",
+  "20cebf648e96bf67": "chronologie commentaires visible groupé mises à jour de l'assistant",
+  "fe5a2e3b10fd8f07": "Core capabilities packaged as built-in extensions. They stay installed and expose extension points to the workspace.",
+  "a2a625a7573906f7": "Built-in",
+  "59f8d9dbdf8d6215": "Always on",
+  "c45308ac76639e7d": "Provides:",
+  "f41fbfb47a1f29c7": "Uses:",
+  "7d5e182467672d61": "Extensions",
+  "55f4fdf478dbcfc9": "extensions plugins built-in floating dock bottom collapse extension points",
+  "4022ef902af0bf61": "Timeline Floating Dock",
+  "c80e5dce419ce602": "extensions plugins floating dock pills slots layout direction reset",
+  "a687551b95a91cbc": "Bottom Boundary Collapse",
+  "81867eb8da70ca5a": "extensions plugins bottom boundary collapse off overflow always dock",
+  "2c3185562a414aea": "Shows a quick collapse pill in the floating dock when an expanded activity block spans past the bottom edge of the viewport.",
+  "648bedd723ded339": "Reset bottom boundary collapse to default",
+  "a4a1227ce75cebfa": "Manages the left, center, and right floating pill slots, stacking direction, and persisted layout at the bottom of the timeline.",
+  "8d072963b1de2e35": "Reset layout",
+  "2f9e285dc2241665": "Vertical",
+  "c5a6f76617c40874": "Horizontal",
+  "8c7c5f0051b11d9b": "Empty",
+  "16ee678ffb16c960": "Horizontal",
+  "1d6bcc11f9e5ed16": "Déplacer après",
+  "87d6061182df8bb4": "Vertical",
+  "8beffd98c6abbfdf": "Déplacer avant",
+  "a1b8c4e5f0b9502a": "Disposition :",
+  "e5c95e2f9535f66e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " appel d’outil"],
+        "other": [["count"], " appels d’outils"]
       }
     ]
   ],

@@ -1,7 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import { useAtomValue } from "@effect/atom-react";
-import { NotificationSettings } from "./NotificationSettings";
+import { NotificationAttentionSettings, NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import {
@@ -12,7 +12,7 @@ import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   type DesktopUpdateChannel,
   IDLE_COMPACTION_MODES,
@@ -31,7 +31,9 @@ import {
   type QuitConfirmationMode,
   SidebarProjectSortOrder,
   ScreenReaderAnnouncements,
-  ToolCallVisibility,
+  TIMELINE_PROCESS_MODES,
+  TimelineBottomCollapse,
+  TimelineCommentaryMode,
 } from "@t3tools/contracts/settings";
 import {
   managedUpdatesDenial,
@@ -96,7 +98,19 @@ import {
   resolveThreadDetailsVisibility,
   RESET_THREAD_DETAILS_ITEMS,
 } from "../chat/threadDetailsItems";
-import { isMacPlatform } from "../../lib/utils";
+import { resolveTimelineDetailPolicy } from "../chat/transcriptPolicy";
+import {
+  isTimelineDetailCustomized,
+  resetTimelineDetailPatch,
+  selectTimelineCommentaryPatch,
+  selectTimelineProcessModePatch,
+  setTimelineBottomCollapsePatch,
+  TIMELINE_BOTTOM_COLLAPSE_LABELS,
+  TIMELINE_COMMENTARY_MODE_LABELS,
+  TIMELINE_PROCESS_MODE_DESCRIPTIONS,
+  TIMELINE_PROCESS_MODE_LABELS,
+} from "../chat/transcriptSettings";
+import { cn, isMacPlatform } from "../../lib/utils";
 import {
   useEnvironmentProviders,
   useEnvironments,
@@ -581,6 +595,12 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.inAppNotificationsEnabled !== DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled
       ? [gt`In-app notifications`]
       : []),
+    ...(settings.flashTaskbarOnAttention !== DEFAULT_UNIFIED_SETTINGS.flashTaskbarOnAttention
+      ? [gt`Taskbar attention alerts`]
+      : []),
+    ...(settings.agentPokeEnabled !== DEFAULT_UNIFIED_SETTINGS.agentPokeEnabled
+      ? [gt`Agent poke notifications`]
+      : []),
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? [gt`Project Grouping`]
       : []),
@@ -648,8 +668,12 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sideThreadOpenTarget !== DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget
       ? [gt`Open subagents and side chats in`]
       : []),
-    ...(settings.toolCallVisibility !== DEFAULT_UNIFIED_SETTINGS.toolCallVisibility
-      ? [gt`Tool calls in chat`]
+    ...(isTimelineDetailCustomized(settings) ? [gt`Timeline detail`] : []),
+    ...(settings.timelineRequestCards !== DEFAULT_UNIFIED_SETTINGS.timelineRequestCards
+      ? [gt`Request cards`]
+      : []),
+    ...(settings.timelineBottomCollapse !== DEFAULT_UNIFIED_SETTINGS.timelineBottomCollapse
+      ? [gt`Collapse at bottom`]
       : []),
     ...(settings.openThreadsAtLastUserMessage !==
     DEFAULT_UNIFIED_SETTINGS.openThreadsAtLastUserMessage
@@ -775,6 +799,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
       inAppNotificationsEnabled: DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled,
+      flashTaskbarOnAttention: DEFAULT_UNIFIED_SETTINGS.flashTaskbarOnAttention,
+      agentPokeEnabled: DEFAULT_UNIFIED_SETTINGS.agentPokeEnabled,
       wordWrap: DEFAULT_UNIFIED_SETTINGS.wordWrap,
       persistComposerContextStrip: DEFAULT_UNIFIED_SETTINGS.persistComposerContextStrip,
       diffFilesCollapsed: DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed,
@@ -786,8 +812,10 @@ export function useSettingsRestore(onRestored?: () => void) {
       sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
       sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
-      toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
       openThreadsAtLastUserMessage: DEFAULT_UNIFIED_SETTINGS.openThreadsAtLastUserMessage,
+      ...resetTimelineDetailPatch(),
+      timelineRequestCards: DEFAULT_UNIFIED_SETTINGS.timelineRequestCards,
+      timelineBottomCollapse: DEFAULT_UNIFIED_SETTINGS.timelineBottomCollapse,
       screenReaderAnnouncements: DEFAULT_UNIFIED_SETTINGS.screenReaderAnnouncements,
       screenReaderWindowTitle: DEFAULT_UNIFIED_SETTINGS.screenReaderWindowTitle,
       environmentIdentificationMode: DEFAULT_UNIFIED_SETTINGS.environmentIdentificationMode,
@@ -943,6 +971,7 @@ export function GeneralSettingsPanel() {
             />
           }
         />
+        <NotificationAttentionSettings />
       </SettingsSection>
 
       <SettingsSection id="sidebar" title={gt`Sidebar`}>
@@ -1341,7 +1370,7 @@ export function ChatSettingsPanel() {
   const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
 
   return (
-    <SettingsPageContainer>
+    <SettingsPageContainer searchTargetFallbacks={{ "tool-call-visibility": "timeline-detail" }}>
       <SettingsSection id="composer" title={gt`Composer`}>
         <SettingsRow
           {...setting("composer-rich-text")}
@@ -1599,7 +1628,10 @@ export function ChatSettingsPanel() {
       </SettingsSection>
 
       <SettingsSection id="activity" title={gt`Activity`}>
-        <ToolCallVisibilityRow />
+        <TimelineDetailRow />
+        <TimelineCommentaryRow />
+        <TimelineRequestCardsRow />
+        <TimelineBottomCollapseRow />
       </SettingsSection>
 
       <SettingsSection id="screen-reader" title={gt`Screen reader`}>
@@ -1610,16 +1642,133 @@ export function ChatSettingsPanel() {
   );
 }
 
-const TOOL_CALL_VISIBILITY_LABELS: Record<ToolCallVisibility, string | Msg> = {
-  showAll: msg("Show all"),
-  hideSuccessful: msg("Hide successful"),
-  hideAll: msg("Hide all"),
-  zen: msg({ context: "tool call visibility" })`Zen`,
-};
+function isTimelineBottomCollapse(value: string | null): value is TimelineBottomCollapse {
+  return value === "off" || value === "overflow" || value === "always";
+}
 
-const isToolCallVisibility = Schema.is(ToolCallVisibility);
+function isTimelineCommentaryMode(value: string | null): value is TimelineCommentaryMode {
+  return value === "visible" || value === "grouped";
+}
 
-function ToolCallVisibilityRow() {
+function TimelineDetailRow() {
+  const messages = useMessages();
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const baseId = useId();
+  const sliderId = `${baseId}-slider`;
+  const summaryId = `${baseId}-summary`;
+  const policy = resolveTimelineDetailPolicy(settings);
+  const sliderIndex = Math.max(0, TIMELINE_PROCESS_MODES.indexOf(policy.processMode));
+  const maxIndex = TIMELINE_PROCESS_MODES.length - 1;
+  const progressPercent = (sliderIndex / maxIndex) * 100;
+  const activeModeLabel = messages(TIMELINE_PROCESS_MODE_LABELS[policy.processMode]);
+  const activeModeDescription = messages(TIMELINE_PROCESS_MODE_DESCRIPTIONS[policy.processMode]);
+  const customized = isTimelineDetailCustomized(settings);
+
+  return (
+    <SettingsRow
+      {...setting("timeline-detail")}
+      description={gt`Choose how much detail appears in the session timeline. Approvals, questions, and errors always show.`}
+      resetAction={
+        customized ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset timeline detail to default`}
+            onClick={() => updateSettings(resetTimelineDetailPatch())}
+          />
+        ) : null
+      }
+      className="pb-3"
+    >
+      <div data-component="timeline-detail-control" className="mt-1 flex flex-col gap-2.5">
+        <div className="flex flex-col gap-1.5">
+          <div data-slot="timeline-detail-scale" className="relative mx-2 h-7">
+            <div
+              data-slot="timeline-detail-track"
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full bg-border"
+            >
+              <div
+                className="h-full rounded-full bg-primary transition-[width] duration-150 motion-reduce:transition-none"
+                style={{ width: `${progressPercent}%` }}
+              />
+              {TIMELINE_PROCESS_MODES.map((mode, index) => {
+                const selected = index <= sliderIndex;
+                return (
+                  <span
+                    key={mode}
+                    data-selected={selected ? "" : undefined}
+                    className={cn(
+                      "absolute top-1/2 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors",
+                      selected ? "bg-primary" : "bg-muted-foreground/45",
+                    )}
+                    style={{ insetInlineStart: `${(index / maxIndex) * 100}%` }}
+                  />
+                );
+              })}
+            </div>
+            <input
+              id={sliderId}
+              data-action="settings-timeline-detail"
+              type="range"
+              min={0}
+              max={maxIndex}
+              step={1}
+              value={sliderIndex}
+              aria-label={gt`Timeline detail`}
+              aria-valuetext={activeModeLabel}
+              aria-describedby={summaryId}
+              className={cn(
+                "relative -mx-2 block h-7 w-[calc(100%+1rem)] cursor-pointer appearance-none rounded bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                "[&::-webkit-slider-runnable-track]:h-0.5 [&::-webkit-slider-runnable-track]:bg-transparent",
+                "[&::-moz-range-track]:h-0.5 [&::-moz-range-track]:bg-transparent",
+                "[&::-webkit-slider-thumb]:-mt-[7px] [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-primary [&::-webkit-slider-thumb]:bg-background [&::-webkit-slider-thumb]:shadow-xs",
+                "[&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-primary [&::-moz-range-thumb]:bg-background [&::-moz-range-thumb]:shadow-xs",
+              )}
+              onChange={(event) => {
+                const next = TIMELINE_PROCESS_MODES[Number(event.currentTarget.value)];
+                if (next) updateSettings(selectTimelineProcessModePatch(next));
+              }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-1 text-2xs text-muted-foreground">
+            {TIMELINE_PROCESS_MODES.map((mode) => {
+              const isSelected = policy.processMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => updateSettings(selectTimelineProcessModePatch(mode))}
+                  className={cn(
+                    "cursor-pointer rounded px-1 py-0.5 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    isSelected && "font-medium text-foreground",
+                  )}
+                >
+                  {messages(TIMELINE_PROCESS_MODE_LABELS[mode])}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <p
+          id={summaryId}
+          aria-live="polite"
+          className="text-xs leading-relaxed text-muted-foreground"
+        >
+          <span data-slot="timeline-detail-summary" className="font-medium text-foreground">
+            {gt`${{ preset: activeModeLabel }}:`}
+          </span>{" "}
+          {activeModeDescription}
+        </p>
+      </div>
+    </SettingsRow>
+  );
+}
+
+function TimelineCommentaryRow() {
   const messages = useMessages();
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -1627,34 +1776,119 @@ function ToolCallVisibilityRow() {
   const updateSettings = useUpdateScopedSettings();
   return (
     <SettingsRow
-      {...setting("tool-call-visibility")}
-      description={gt`Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.`}
+      {...setting("timeline-commentary")}
+      description={gt`Keep intermediate assistant commentary on the canvas, or group it with activity when grouped.`}
       resetAction={
-        settings.toolCallVisibility !== DEFAULT_UNIFIED_SETTINGS.toolCallVisibility ? (
+        settings.timelineCommentary !== DEFAULT_UNIFIED_SETTINGS.timelineCommentary ? (
           <SettingResetButton
-            ariaLabel={gt`Reset tool calls in chat to default`}
+            ariaLabel={gt`Reset commentary placement to default`}
             onClick={() =>
-              updateSettings({ toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility })
+              updateSettings({
+                timelineCommentary: DEFAULT_UNIFIED_SETTINGS.timelineCommentary,
+              })
             }
           />
         ) : null
       }
       control={
         <Select
-          value={settings.toolCallVisibility}
+          value={settings.timelineCommentary}
           onValueChange={(value) => {
-            if (isToolCallVisibility(value)) updateSettings({ toolCallVisibility: value });
+            if (isTimelineCommentaryMode(value)) {
+              updateSettings(selectTimelineCommentaryPatch(value));
+            }
           }}
         >
-          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Tool calls in chat`}>
+          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Commentary`}>
             <SelectValue>
-              {messages(TOOL_CALL_VISIBILITY_LABELS[settings.toolCallVisibility])}
+              {messages(TIMELINE_COMMENTARY_MODE_LABELS[settings.timelineCommentary])}
             </SelectValue>
           </SelectTrigger>
           <SelectPopup align="end" alignItemWithTrigger={false}>
-            {ToolCallVisibility.literals.map((value) => (
+            {TimelineCommentaryMode.literals.map((value) => (
               <SelectItem key={value} value={value}>
-                {messages(TOOL_CALL_VISIBILITY_LABELS[value])}
+                {messages(TIMELINE_COMMENTARY_MODE_LABELS[value])}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    />
+  );
+}
+
+function TimelineRequestCardsRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting("timeline-request-cards")}
+      description={gt`Wrap each model request's thinking, tool calls, and token usage in a request card.`}
+      resetAction={
+        settings.timelineRequestCards !== DEFAULT_UNIFIED_SETTINGS.timelineRequestCards ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset request cards to default`}
+            onClick={() =>
+              updateSettings({
+                timelineRequestCards: DEFAULT_UNIFIED_SETTINGS.timelineRequestCards,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Switch
+          checked={settings.timelineRequestCards}
+          onCheckedChange={(checked) => updateSettings({ timelineRequestCards: Boolean(checked) })}
+          aria-label={gt`Request cards`}
+        />
+      }
+    />
+  );
+}
+
+function TimelineBottomCollapseRow() {
+  const messages = useMessages();
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  return (
+    <SettingsRow
+      {...setting("timeline-bottom-collapse")}
+      description={gt`Show a quick collapse button at the bottom of the viewport when an expanded activity block spans past the bottom edge.`}
+      resetAction={
+        settings.timelineBottomCollapse !== DEFAULT_UNIFIED_SETTINGS.timelineBottomCollapse ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset collapse at bottom to default`}
+            onClick={() =>
+              updateSettings({
+                timelineBottomCollapse: DEFAULT_UNIFIED_SETTINGS.timelineBottomCollapse,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <Select
+          value={settings.timelineBottomCollapse}
+          onValueChange={(value) => {
+            if (isTimelineBottomCollapse(value)) {
+              updateSettings(setTimelineBottomCollapsePatch(value));
+            }
+          }}
+        >
+          <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Collapse at bottom`}>
+            <SelectValue>
+              {messages(TIMELINE_BOTTOM_COLLAPSE_LABELS[settings.timelineBottomCollapse])}
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {TimelineBottomCollapse.literals.map((value) => (
+              <SelectItem key={value} value={value}>
+                {messages(TIMELINE_BOTTOM_COLLAPSE_LABELS[value])}
               </SelectItem>
             ))}
           </SelectPopup>

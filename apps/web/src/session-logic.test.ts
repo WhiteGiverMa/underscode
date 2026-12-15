@@ -21,7 +21,12 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import type { ThreadRuntimeSummary } from "@t3tools/client-runtime/state/shell";
-import { deriveMessagesTimelineRows } from "./components/chat/MessagesTimeline.logic";
+import {
+  deriveMessagesTimelineRows,
+  liveWorkEntryLabel,
+  workEntryDisplayLabel,
+} from "./components/chat/MessagesTimeline.logic";
+import { resolveTimelineDetailPolicy } from "./components/chat/transcriptPolicy";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -1228,7 +1233,7 @@ describe("HTML renders in the timeline", () => {
       optimisticMessages: [],
     });
   };
-  const rowsFor = (entries: TimelineEntry[], expanded: boolean) =>
+  const rowsFor = (entries: TimelineEntry[], timelineRequestCards: boolean) =>
     deriveMessagesTimelineRows({
       timelineEntries: entries,
       latestRun: {
@@ -1237,14 +1242,37 @@ describe("HTML renders in the timeline", () => {
         startedAt: DateTime.formatIso(at(0)),
         completedAt: DateTime.formatIso(at(5)),
       },
-      ...(expanded ? { expandedRunIds: new Set([runId]) } : {}),
+      detailPolicy: resolveTimelineDetailPolicy({
+        timelineRequestCards,
+        timelineProcessMode: "grouped",
+      }),
       isWorking: false,
       activeTurnStartedAt: null,
       turnDiffSummaries: [],
       supportsConversationRollback: false,
     }).map((row) => row.kind);
 
-  it("shows a completed render in place, above the reply, through the turn fold", () => {
+  function expectInlineOutput(
+    entries: TimelineEntry[],
+    kind: "html-render" | "sent-message" | "mcp-app",
+  ) {
+    expect(rowsFor(entries, false)).toEqual([
+      "message",
+      kind === "mcp-app" ? "work-toggle" : "work",
+      kind,
+      "work",
+      "message",
+    ]);
+    expect(rowsFor(entries, true)).toEqual([
+      "message",
+      "request-turn-group",
+      kind,
+      "request-turn-group",
+      "message",
+    ]);
+  }
+
+  it("shows a completed render in place above the reply in both timeline layouts", () => {
     const entries = turn(
       renderCall("completed", { structuredContent: { htmlRender }, content: [] }),
     );
@@ -1253,18 +1281,10 @@ describe("HTML renders in the timeline", () => {
       runId,
       htmlRender,
     });
-    expect(rowsFor(entries, false)).toEqual(["message", "turn-fold", "html-render", "message"]);
-    expect(rowsFor(entries, true)).toEqual([
-      "message",
-      "turn-fold",
-      "work",
-      "html-render",
-      "work",
-      "message",
-    ]);
+    expectInlineOutput(entries, "html-render");
   });
 
-  it("shows a sent message in place through the turn fold, and only once sent", () => {
+  it("shows a sent message in place in both timeline layouts, and only once sent", () => {
     const sentMessage = "Draft reply:\n\n> Thanks, Thursday works.";
     const send = (
       status: OrchestrationV2TurnItem["status"],
@@ -1283,9 +1303,36 @@ describe("HTML renders in the timeline", () => {
       runId,
       text: sentMessage,
     });
-    expect(rowsFor(entries, false)).toEqual(["message", "turn-fold", "sent-message", "message"]);
+    expectInlineOutput(entries, "sent-message");
     expect(turn(send("running")).some((entry) => entry.kind === "sent-message")).toBe(false);
   });
+
+  it.each([
+    ["mcp__code-engine__exec", { title: " 核对改动 ", code: "return 1" }, "核对改动"],
+    ["code-engine.exec", { code: "\n// check diff\nreturn 1" }, "check diff"],
+  ] as const)(
+    "projects %s from input for both the collapsed and live row",
+    (toolName, input, expected) => {
+      const [row] = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          visible({
+            ...base("code", 1),
+            type: "dynamic_tool",
+            status: "running",
+            toolName,
+            title: "code-engine.exec",
+            input,
+          }),
+        ],
+        optimisticMessages: [],
+      });
+      expect(row?.kind).toBe("work");
+      if (row?.kind !== "work") throw Error("missing work row");
+      expect(row.entry.toolTitle).toBe(expected);
+      expect(workEntryDisplayLabel(row.entry, undefined)).toBe(expected);
+      expect(liveWorkEntryLabel(row.entry, undefined, true)).toBe(expected);
+    },
+  );
 
   it("hosts a captured MCP app after its tool row, from any provider's tool", () => {
     const mcpApp = {
@@ -1303,7 +1350,7 @@ describe("HTML renders in the timeline", () => {
       itemId: "render",
       mcpApp,
     });
-    expect(rowsFor(entries, false)).toEqual(["message", "turn-fold", "mcp-app", "message"]);
+    expectInlineOutput(entries, "mcp-app");
   });
 
   it.each([

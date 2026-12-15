@@ -108,6 +108,36 @@ const fakePowerShell = (initial: string, inherited: Record<string, string> = {})
 };
 
 it.layer(NodeServices.layer)("DesktopCliCommand", (it) => {
+  it.effect(
+    "leaves the launcher and PATH untouched when underscode disables CLI installation",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped();
+        const environment = {
+          ...environmentFor(path, {
+            home,
+            baseDir: path.join(home, ".underscode"),
+            platform: "win32",
+          }),
+          disableCliInstall: true,
+        };
+        const command = yield* DesktopCliCommand.make.pipe(
+          Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+        );
+        yield* command.installOnFirstLaunch;
+        expect((yield* command.state).supported).toBe(false);
+        for (const action of [command.install, command.addToPath, command.uninstall]) {
+          expect((yield* Effect.flip(action))._tag).toBe("DesktopCliCommandError");
+        }
+        const shim = yield* DesktopCliShim.install.pipe(
+          Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+        );
+        expect(Option.isNone(shim)).toBe(true);
+        expect(yield* fs.readDirectory(home)).toEqual([]);
+      }),
+  );
   it.effect("links the launcher onto PATH and removes only that link", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { PATH: "", SHELL: "/bin/zsh" };

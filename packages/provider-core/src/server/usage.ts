@@ -18,6 +18,10 @@ export interface UsageRecord {
   readonly rateModel?: string;
   readonly sessionId: string;
   readonly totals: UsageTokenTotals;
+  /** Present when the provider reported its cache-read counter, including zero. */
+  readonly cacheReadReported?: true;
+  /** Copied into a fork with its original billing event. */
+  readonly inherited?: true;
   /** The part of `totals.cacheCreationTokens` written with a 1-hour TTL. */
   readonly cacheCreation1hTokens?: number;
   readonly reportedCostUsd: number | null;

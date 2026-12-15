@@ -137,6 +137,7 @@ describe("large usage records", () => {
         model: "anthropic/actual",
         rateModel: "actual",
         sessionId: "pi-session",
+        cacheReadReported: true,
         timestampMs: Date.parse(timestamp),
         totals: {
           uncachedInputTokens: 100,

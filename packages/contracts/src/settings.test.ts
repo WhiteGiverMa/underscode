@@ -341,3 +341,101 @@ it.each(["chatgpt", "openai"])(
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("timeline policy client settings", () => {
+  it("migrates sparse overrides only when the merged legacy categories match a preset", () => {
+    const open = { grouped: false, collapsed: false };
+    const fold = { grouped: true, collapsed: true };
+    const detailed = { shell: open, edits: open };
+    const mode = (timelineDetailPreset: string | null, timelineDetailOverrides: object) =>
+      decodeClientSettings({ timelineDetailPreset, timelineDetailOverrides }).timelineProcessMode;
+    expect(mode("compact", detailed)).toBe("expanded");
+    expect(mode(null, detailed)).toBe("expanded");
+    expect(mode("compact", { ...detailed, edits: { grouped: false } })).toBe("grouped");
+    expect(
+      mode("detailed", {
+        thinking: open,
+        notices: { grouped: false },
+        otherTools: { grouped: false },
+      }),
+    ).toBe("full");
+    expect(
+      mode("everything", {
+        thinking: fold,
+        notices: { grouped: true },
+        otherTools: { grouped: true },
+      }),
+    ).toBe("expanded");
+    expect(
+      mode("everything", {
+        shell: { visible: false },
+        thinking: { visible: false },
+        notices: { visible: false },
+        otherTools: { visible: false },
+        edits: fold,
+      }),
+    ).toBe("grouped");
+    expect(mode("detailed", { edits: fold, shell: fold })).toBe("grouped");
+    expect(mode("compact", { ...detailed, commentary: { grouped: true } })).toBe("grouped");
+    expect(
+      decodeClientSettings({
+        timelineProcessMode: "full",
+        timelineDetailPreset: "compact",
+        timelineDetailOverrides: detailed,
+      }).timelineProcessMode,
+    ).toBe("full");
+  });
+
+  it("decodes defaults, round-trips 2-primitive settings, migrates legacy keys, and rejects invalid values", () => {
+    expect(decodeClientSettings({})).toMatchObject({
+      timelineProcessMode: "grouped",
+      timelineCommentary: "visible",
+      timelineRequestCards: false,
+      timelineBottomCollapse: "overflow",
+    });
+    expect(
+      decodeClientSettings({
+        timelineProcessMode: "expanded",
+        timelineCommentary: "grouped",
+        timelineRequestCards: true,
+        timelineBottomCollapse: "always",
+      }),
+    ).toMatchObject({
+      timelineProcessMode: "expanded",
+      timelineCommentary: "grouped",
+      timelineRequestCards: true,
+      timelineBottomCollapse: "always",
+    });
+    expect(decodeClientSettings({ timelineDetailPreset: "text-only" })).toMatchObject({
+      timelineProcessMode: "grouped",
+      timelineCommentary: "visible",
+    });
+    expect(decodeClientSettings({ timelineDetailPreset: "quiet" })).toMatchObject({
+      timelineProcessMode: "grouped",
+    });
+    expect(decodeClientSettings({ timelineDetailPreset: "compact" })).toMatchObject({
+      timelineProcessMode: "grouped",
+    });
+    expect(decodeClientSettings({ timelineDetailPreset: "detailed" })).toMatchObject({
+      timelineProcessMode: "expanded",
+    });
+    expect(decodeClientSettings({ timelineDetailPreset: "everything" })).toMatchObject({
+      timelineProcessMode: "full",
+    });
+    expect(
+      decodeClientSettings({
+        timelineDetailPreset: "compact",
+        timelineDetailOverrides: { commentary: { grouped: true } },
+      }),
+    ).toMatchObject({
+      timelineProcessMode: "grouped",
+      timelineCommentary: "grouped",
+    });
+    expect(decodeClientSettings({ toolCallVisibility: "zen" })).toMatchObject({
+      timelineProcessMode: "grouped",
+    });
+    expect(() => decodeClientSettings({ timelineProcessMode: "bogus" })).toThrow();
+    expect(() => decodeClientSettings({ timelineCommentary: "bogus" })).toThrow();
+    expect(() => decodeClientSettings({ timelineBottomCollapse: "never" })).toThrow();
+  });
+});

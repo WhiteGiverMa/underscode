@@ -8,6 +8,30 @@ const trimNonEmptyOption = (value: string): Option.Option<string> => {
   return trimmed.length > 0 ? Option.some(trimmed) : Option.none();
 };
 
+const TCP_PORT_DIGITS_PATTERN = /^\d+$/;
+const MIN_TCP_PORT = 1;
+const MAX_TCP_PORT = 65_535;
+
+export interface ParsedOptionalTcpPort {
+  readonly port: Option.Option<number>;
+  readonly invalidRaw: Option.Option<string>;
+}
+
+export const parseOptionalTcpPort = (raw: string | undefined): ParsedOptionalTcpPort => {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return { port: Option.none(), invalidRaw: Option.none() };
+  }
+  if (!TCP_PORT_DIGITS_PATTERN.test(trimmed)) {
+    return { port: Option.none(), invalidRaw: Option.some(trimmed) };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < MIN_TCP_PORT || parsed > MAX_TCP_PORT) {
+    return { port: Option.none(), invalidRaw: Option.some(trimmed) };
+  }
+  return { port: Option.some(parsed), invalidRaw: Option.none() };
+};
+
 export const trimmedString = (name: string) =>
   Config.String(name).pipe(Config.option, Config.map(Option.flatMap(trimNonEmptyOption)));
 
@@ -38,10 +62,18 @@ export const DesktopConfig = Config.all({
   xdgConfigHome: trimmedString("XDG_CONFIG_HOME"),
   xdgDataHome: trimmedString("XDG_DATA_HOME"),
   t3Home: trimmedString("T3CODE_HOME"),
+  userDataDirectoryOverride: trimmedString("T3CODE_USER_DATA_DIR"),
+  wslHomeOverride: trimmedString("T3CODE_WSL_HOME"),
+  wslHomeOverrideRaw: Config.String("T3CODE_WSL_HOME").pipe(Config.option),
+  wslIdleShutdownMs: Config.Int("T3CODE_WSL_IDLE_SHUTDOWN_MS").pipe(Config.withDefault(0)),
+  wslEnvironmentLabelOverride: trimmedString("T3CODE_WSL_ENVIRONMENT_LABEL"),
   devServerUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option),
   appUserModelIdOverride: trimmedString("T3CODE_DESKTOP_APP_USER_MODEL_ID"),
+  appNameOverride: trimmedString("T3CODE_DESKTOP_APP_NAME"),
   devRemoteT3ServerEntryPath: trimmedString("T3CODE_DEV_REMOTE_T3_SERVER_ENTRY_PATH"),
   configuredBackendPort: Config.Port("T3CODE_PORT").pipe(Config.option),
+  desktopBackendPortRaw: Config.String("T3CODE_DESKTOP_PORT").pipe(Config.option),
+  wslBackendPortRaw: Config.String("T3CODE_WSL_PORT").pipe(Config.option),
   commitHashOverride: trimmedString("T3CODE_COMMIT_HASH"),
   desktopLanHostOverride: trimmedString("T3CODE_DESKTOP_LAN_HOST"),
   desktopHttpsEndpointUrls: commaSeparatedStrings("T3CODE_DESKTOP_HTTPS_ENDPOINTS"),
@@ -58,6 +90,7 @@ export const DesktopConfig = Config.all({
   desktopLauncherPath: trimmedString("T3CODE_DESKTOP_LAUNCHER_PATH"),
   appImagePath: trimmedString("APPIMAGE"),
   disableAutoUpdate: optionalBoolean("T3CODE_DISABLE_AUTO_UPDATE"),
+  disableCliInstall: optionalBoolean("T3CODE_DISABLE_CLI_INSTALL"),
   mockUpdates: optionalBoolean("T3CODE_DESKTOP_MOCK_UPDATES"),
   mockUpdateServerPort: Config.Port("T3CODE_DESKTOP_MOCK_UPDATE_SERVER_PORT").pipe(
     Config.withDefault(3000),

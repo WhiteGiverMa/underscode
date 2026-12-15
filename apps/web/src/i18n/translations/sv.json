@@ -8319,7 +8319,11 @@
           [
             "term",
             "select",
-            { "cr": "ändringsbegäran", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "ändringsbegäran",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8328,7 +8332,11 @@
           [
             "term",
             "select",
-            { "cr": "ändringsbegäranden", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "ändringsbegäranden",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -13525,7 +13533,17 @@
   "ec4bf0bce12d6b9c": "Länkar...",
   "3e42814d5a07cf27": "Länka",
   "2fa87a620c5db1e0": "Länka pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " vill merga in i ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " vill merga in i ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Kunde inte spara underhållaråtkomst",
   "0132728080519974": [
     "Kunde inte kopiera länken till ",
@@ -15176,7 +15194,14 @@
   "90084d8fffa782d8": "Länkad av dig",
   "d7ed527e069220cf": "Skapad från den här tråden",
   "8f6d43742110dd63": "Länkad av agenten",
-  "a3d03da7c8b9912e": ["länkad", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "länkad",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Hittad i stacken",
   "edd5611a96a67013": "Avfärdad",
   "3d6039f3e56f6448": "Väntar på värdens status",
@@ -15208,10 +15233,24 @@
   "5f029a6440de2840": "Länkade objekt är inte tillgängliga",
   "f4c3f09d10b451b3": "Trådens miljö är inte tillgänglig.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " länkad"], "other": [["count"], " länkade"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " länkad"],
+        "other": [["count"], " länkade"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " öppen"], "other": [["count"], " öppna"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " öppen"],
+        "other": [["count"], " öppna"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter",
   "15a560968264b0ed": "Öppna",
@@ -15889,7 +15928,16 @@
   "e05df18a60c4310e": "Delad policy",
   "1a242d5421628927": "Styr om bakgrundsarbete får köras efter att ett prenumererat intervall har utlösts.",
   "77fdf9a4e5c0285d": "Uppdatera status för fjärrgrenar i bakgrunden.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "sekund", "other": "sekunder" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "sekund",
+        "other": "sekunder"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Intervall för leverantörshälsa",
   "bae66b38e31db722": "Uppdatera leverantörernas tillgänglighet, versioner och autentiseringsstatus. Uppdateringar av modellkatalogen följer leverantörens uppdateringskontroller.",
   "4105164e21ea3baf": "Strömövervakning av värd",
@@ -18916,9 +18964,6 @@
   "f636a06002e8be68": "Direkt",
   "3f661cf6f276edfa": "Håll ned",
   "555bc7814e684f24": "Dubbeltryck",
-  "99143ca58211f28b": "Dölj lyckade",
-  "729aee320c60dae6": "Dölj alla",
-  "4163cfa6a394f351": "Zen",
   "85ac30df7483e3fa": "Endast status",
   "f3941fb9826ff5bc": "Status och meddelanden",
   "a6256e93c82bea1a": "Allt",
@@ -18980,7 +19025,6 @@
   "707775b217e0ff0b": "Kortkommando för att skicka",
   "606a5e428d8689d7": "Beteende för uppföljningar",
   "a31a6194d7041928": "Öppna subagenter och sidochattar i",
-  "9ef3a733ac26bb62": "Verktygsanrop i chatten",
   "a9790e6e86fd66cb": "Uppläsningar för skärmläsare",
   "b885cead8901c361": "Fönstertitel för skärmläsare",
   "6e01051c277edcf0": "Strömning av svar",
@@ -19068,8 +19112,6 @@
   "8467ff4782eb3d00": "Sidopanel",
   "2843b5e02c1d158e": "Huvudvy",
   "67ade6d93560c517": "Skärmläsare",
-  "f81a46ae2bdf1781": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
-  "d9507e2ba61f5d8a": "Återställ verktygsanrop i chatten till standard",
   "c805c04e419a7bda": "Vad en skärmläsare hör från den öppna tråden: när en omgång startar, behöver dig och avslutas. Status och meddelanden lägger till vad agenten skriver före sitt sista meddelande. Allt lägger till varje steg.",
   "968e6c674606ef15": "Återställ skärmläsarmeddelanden till standard",
   "e105b889a58b66db": "Inled fönstertiteln med trådens status, till exempel Behöver godkännande, och dess namn, så att skärmläsare läser upp dem först när du byter app. Aktivitetsfält, delade skärmar och tidrapporteringsverktyg ser det också.",
@@ -21068,7 +21110,6 @@
   "cac7d70a0cd22347": "dölj fäll ihop pågående bevakning trådar inkorg sidofält hylla",
   "743dda5e37bdd614": "beta mappar projektträd klassiskt sidofält",
   "43eeee8c6cc810b8": "beta enkelt sidofält mapprader flera rader gren pull request detaljer",
-  "87826b0c9c56666e": "dölj verktygsanrop kommandon redigeringar sökningar arbetslogg aktivitet tyst chatt zen bara slutliga svar",
   "c5fe746ec731243f": "tillgänglighet a11y skärmläsare nvda jaws voiceover orca skärmläsaren tal meddela läs upp meddelanden aktivitet steg",
   "6a6e92b79568d715": "tillgänglighet a11y skärmläsare nvda jaws voiceover orca skärmläsaren fönstertitel fliktitel alt tab aktivitetsfält trådstatus ordning arbetar godkännande",
   "88a0f175a2ee5030": "beta dela gäst bjud in länk kollega titta t3 connect tunnel",
@@ -23396,6 +23437,180 @@
       {
         "one": ["Försökte söka bland T3-verktyg ", ["count"], " gång"],
         "other": ["Försökte söka bland T3-verktyg ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "77cfcdf0c342b880": "Sessionsanvändning",
+  "c76b30341f69d1a5": "Indata / utdata",
+  "7f3aee19a8eec228": [["input"], " indatatoken / ", ["output"], " utdatatoken"],
+  "1adfdd96198cbffa": "Cacheträffar",
+  "397d5702cad3a3dd": "Kostnad",
+  "d0491cae0d477a73": "Thinking process",
+  "4baa19527f1fa2b9": "Think",
+  "24bd099886d7c66c": "Context",
+  "b2489e89336d3ac5": "Uncached",
+  "fba909f7151ca475": "Request in progress",
+  "8778fefa9886ef9e": "Total context input (uncached + read + write)",
+  "d8e463c59c12556f": "Prefix cache miss (0% hit)",
+  "36b98f7dba1cb684": "Cache read tokens and hit rate",
+  "318afdde6b153798": "Cache write tokens",
+  "f58fc3ead6fca690": "Output tokens (includes thinking)",
+  "0f4cb377f30536f8": "Request cost",
+  "9c49f3af6981fcdf": "Output throughput (tokens/s)",
+  "0ba9100ac25a75c3": "Request duration",
+  "31933c632b9fa56e": ["Worked ", ["duration"]],
+  "cb49673b45947296": "Completed",
+  "78f3f23a9f167c99": [["count"], " requests"],
+  "6d9e35f578d63286": "User",
+  "9e7efc7aa9e65225": "Assistant",
+  "d6ce7733a9f95c94": "Tool result",
+  "af8cf253663d2106": "System prompt",
+  "b9fbaa66e0d4cfe7": "System and tools",
+  "db32187778ba0cf4": ["Turn ", ["number"]],
+  "29f58b1010eb245a": "Unattributed",
+  "3e38a1728bc3bed7": "Resonemang",
+  "82e3356ebdc2bca0": "Reconstructed history",
+  "eca07286affcc8d6": "Session details",
+  "25c6ecec7736869e": ["Tidslinjedetaljer: ", ["preset"]],
+  "5a4988e07833fe75": "Förfrågningskort: På",
+  "3724b203c6fd41c1": "Förfrågningskort: Av",
+  "afe68f77181062a0": "Tidslinjedetaljer",
+  "e90a5d84eaf5045d": "Växla förfrågningskort",
+  "b447d6cc43e835b5": "På",
+  "241603ef5e500e0e": "Kommentarer",
+  "ce7e66def2e69f2d": "Av",
+  "23246965362dfb72": "Överspill",
+  "fa9792ed49a32fc5": "Tidslinje: Växla detaljnivå",
+  "e64ee6acfd18470d": "Tidslinje: Växla förfrågningskort",
+  "809ffc98cbba4fcb": "Förfrågningskort",
+  "08596098da1a7f14": "Fäll ihop längst ned",
+  "7f40d688f4953228": "Välj hur mycket detaljer som visas i sessionens tidslinje. Godkännanden, frågor och fel visas alltid.",
+  "798baf010bfc580e": "Återställ tidslinjedetaljer till standard",
+  "91472e663033e920": [["preset"], ":"],
+  "ea7b3496edb9b3bb": "Samla varje modellförfrågans tänkande, verktygsanrop och tokenanvändning i ett förfrågningskort.",
+  "fa04bd1bb1236aa4": "Återställ förfrågningskort till standard",
+  "b70161807d1d8e4f": "Visa en snabbknapp längst ned i vyn för att fälla ihop när ett expanderat aktivitetsblock sträcker sig förbi nederkanten.",
+  "6a02178bd4e17abb": "Återställ ihopfällning längst ned till standard",
+  "2418e32afde270c2": "Fäll ihop",
+  "b6ea4a10ee70ff5d": "tidslinje förfrågningskort användning arbetslogg",
+  "d54573db30385026": "tidslinje fäll ihop längst ned av överspill alltid",
+  "6017d3dd6cbd239f": "Håll ned för att stoppa",
+  "d5e4a9aa183b9e3f": "Hitta i tidslinjen",
+  "e8c8cb88b1b5598b": "Stopp avbryter den aktuella omgången och dess bakgrundsuppgifter.",
+  "2c7a1c1033e31709": "Visa vid:",
+  "ff5854aa02574f5e": "Vänster",
+  "211ff80603fc2216": "Mitten",
+  "1489d709f5d74bca": "Höger",
+  "155057f66b03160d": "Stil:",
+  "4c44b3387b645081": "Kompakt",
+  "0a885c392172b070": "Kapsel",
+  "17b875b68b15c9d7": "Rulla till slutet",
+  "fc2d0ff1ecbcc05e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Meddelade användaren ", ["count"], " gång"],
+        "other": ["Meddelade användaren ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "270535ede02d5a14": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte meddela användaren ", ["count"], " gång"],
+        "other": ["Försökte meddela användaren ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "d98137e526dfbb4d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Meddelade användaren",
+        "declined": "Avböjde att meddela användaren",
+        "failed": "Kunde inte meddela användaren",
+        "inProgress": "Meddelar användaren",
+        "other": "Meddelar användaren",
+        "stopped": "Slutade meddela användaren"
+      }
+    ]
+  ],
+  "fa1acaf626433c37": "Agentavisering",
+  "817dfe5975e5d1c8": "Återställ aktivitetsfältets uppmärksamhetsaviseringar till standard",
+  "7fd63f7217834352": "Uppmärksamhetsaviseringar i aktivitetsfältet",
+  "0ca780eb2b54bb2c": "Återställ agentens påkallningsaviseringar till standard",
+  "2834547fc102d448": "Påkallningsaviseringar från agent",
+  "f58f621806f960f6": "Blinka ikonen i aktivitetsfältet och spela upp en systemavisering när en tråd blir klar, misslyckas eller väntar på godkännande eller svar medan fönstret inte är i fokus.",
+  "e772f98ac8e28673": "Tillåt agenter att skicka en tydlig påkallningsavisering med ljud, notis och blinkande aktivitetsfält när de behöver din uppmärksamhet.",
+  "f40e83209cb4c1f0": "blinka aktivitetsfält docka ljud ofokuserad klar svar godkännande fel uppmärksamhet",
+  "7c7b8381e411e437": "påkalla poke meddela uppmärksamhet avisering agent verktyg ljud aktivitetsfält",
+  "7c2996d9d5b368c2": [["count"], " operationer"],
+  "420d636ca848b841": ["Våg ", ["wave"]],
+  "315a5a9d757eb279": "Källkod för Code Engine",
+  "735a55c3c72f005f": "Utdata från Code Engine",
+  "659daa565f6092db": "Kopiera utdata",
+  "781a540523f29026": "(ingen utdata)",
+  "ff10f1d74de2e57d": "Fäll ihop spår",
+  "968c5d9dcb42d444": ["Fäll ut övriga ", ["count"], " spår"],
+  "318f19986a2c177b": [["count"], " tidigare spår utelämnade"],
+  "c6f40dc8fb84f5f5": ["Exitkod ", ["code"]],
+  "0452027d25cecd99": "Kommandoutdata",
+  "2a114c4f5385d50d": "Läser in utdata…",
+  "5d3da5cb08b16c80": ["Det gick inte att läsa in utdata: ", ["error"]],
+  "31d0ce6c2ab239dd": ["(ingen utdata, exitkod ", ["code"], ")"],
+  "24656ba7ebeeb843": "Urklipps-API:t är inte tillgängligt vid kopiering av utdata.",
+  "a0545b5a7915aa9c": "Kunde inte kopiera utdata till urklipp.",
+  "14374bf4b44ea64c": "Urklipps-API:t är inte tillgängligt vid kopiering av kod.",
+  "5f5cb4cbeefe67a0": "Kunde inte kopiera kod till urklipp.",
+  "754941db1678adf8": "Kör",
+  "808fcfd88b6b94c3": "Visa kod",
+  "b80e9713e39ec97d": ["Utdata ", ["count"], " rader"],
+  "12116081ceccc778": ["Läste färdighet ", ["path"], " +", ["count"], " till"],
+  "0d6a8b3e56a20c4e": ["Läste färdighet ", ["path"]],
+  "a8741f5db9d12e7a": "Grupperat",
+  "dbb9037afdecdce9": "Fullständigt",
+  "a55c8d86c4596364": "Gruppera tänkande och verktygsanrop i hopfällbara aktivitetsblock.",
+  "c8cc7f5029f84ef0": "Visa tänkande och verktygsanrop direkt i flödet med utdata hopfällda.",
+  "eb87e2c1962cf8d9": "Visa all aktivitet direkt i flödet med skalutdata, redigeringar och tänkande utfällda.",
+  "9bd8769988bcc967": "Synlig",
+  "452e5c893507735f": "Behåll assistentens delkommentarer på ytan eller gruppera dem med aktiviteten när gruppering är aktiv.",
+  "951cf9bd66b5d708": "Återställ kommentarplacering till standard",
+  "e762c9ce840ac08b": "verktygsanrop i chatt kommandon redigeringar sökningar arbetslogg aktivitet grupperat utfällt fullständigt grupp fäll ihop",
+  "20cebf648e96bf67": "tidslinje kommentarer synlig grupperat assistentuppdateringar",
+  "fe5a2e3b10fd8f07": "Core capabilities packaged as built-in extensions. They stay installed and expose extension points to the workspace.",
+  "a2a625a7573906f7": "Built-in",
+  "59f8d9dbdf8d6215": "Always on",
+  "c45308ac76639e7d": "Provides:",
+  "f41fbfb47a1f29c7": "Uses:",
+  "7d5e182467672d61": "Extensions",
+  "55f4fdf478dbcfc9": "extensions plugins built-in floating dock bottom collapse extension points",
+  "4022ef902af0bf61": "Timeline Floating Dock",
+  "c80e5dce419ce602": "extensions plugins floating dock pills slots layout direction reset",
+  "a687551b95a91cbc": "Bottom Boundary Collapse",
+  "81867eb8da70ca5a": "extensions plugins bottom boundary collapse off overflow always dock",
+  "2c3185562a414aea": "Shows a quick collapse pill in the floating dock when an expanded activity block spans past the bottom edge of the viewport.",
+  "648bedd723ded339": "Reset bottom boundary collapse to default",
+  "a4a1227ce75cebfa": "Manages the left, center, and right floating pill slots, stacking direction, and persisted layout at the bottom of the timeline.",
+  "8d072963b1de2e35": "Reset layout",
+  "2f9e285dc2241665": "Vertical",
+  "c5a6f76617c40874": "Horizontal",
+  "8c7c5f0051b11d9b": "Empty",
+  "16ee678ffb16c960": "Horisontell",
+  "1d6bcc11f9e5ed16": "Flytta senare",
+  "87d6061182df8bb4": "Vertikal",
+  "8beffd98c6abbfdf": "Flytta tidigare",
+  "a1b8c4e5f0b9502a": "Layout:",
+  "e5c95e2f9535f66e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " verktygsanrop"],
+        "other": [["count"], " verktygsanrop"]
       }
     ]
   ],

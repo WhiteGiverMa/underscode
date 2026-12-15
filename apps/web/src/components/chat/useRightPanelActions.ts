@@ -355,7 +355,17 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   const addPullRequestSurfaceStable = useStableCallback(addPullRequestSurface);
   const onOpenToolDiffStable = useStableCallback((target: ToolCallDiffTarget) => {
     if (!isServerThread || !activeThreadRef) return;
-    useDiffPanelStore.getState().selectToolCall(activeThreadRef, target);
+    if (target.fallbackTurnDiff) {
+      useDiffPanelStore
+        .getState()
+        .selectTurn(
+          activeThreadRef,
+          target.fallbackTurnDiff.turnId,
+          target.fallbackTurnDiff.filePath ?? undefined,
+        );
+    } else {
+      useDiffPanelStore.getState().selectToolCall(activeThreadRef, target);
+    }
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();
   });

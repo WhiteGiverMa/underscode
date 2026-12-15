@@ -93,6 +93,8 @@ interface StubbedDesktop {
   readonly flushRendererHistory?: Effect.Effect<void>;
   readonly tokenRequested?: Deferred.Deferred<void>;
   readonly activationStarted?: Deferred.Deferred<void>;
+  readonly canListenOnHost?: (port: number, host: string) => boolean;
+  readonly onConfigurePort?: (port: number) => void;
 }
 
 const runStubbedDesktop = (stub: StubbedDesktop) =>
@@ -191,11 +193,17 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           list: Effect.succeed(stub.backends ?? []),
         } as unknown as DesktopBackendPool.DesktopBackendPool["Service"]),
         Effect.provideService(DesktopServerExposure.DesktopServerExposure, {
-          configureFromSettings: () => Effect.succeed({ mode: "local-only" }),
+          configureFromSettings: ({ port }: { readonly port: number }) =>
+            Effect.sync(() => {
+              stub.onConfigurePort?.(port);
+              return { mode: "local-only" };
+            }),
           backendConfig: Effect.succeed({ httpBaseUrl: new URL("http://127.0.0.1:3773") }),
         } as unknown as DesktopServerExposure.DesktopServerExposure["Service"]),
         Effect.provideService(DesktopWslBackend.DesktopWslBackend, {
           reconcile: Effect.void,
+          ensureRunning: () => Effect.void,
+          lastPreflightError: Effect.succeedNone,
         } as DesktopWslBackend.DesktopWslBackend["Service"]),
         Effect.provideService(DesktopAppActivation.DesktopAppActivation, {
           start: stub.activationStarted
@@ -253,7 +261,15 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
             },
           }),
           stub.fileSystem,
-          Layer.mock(NetService.NetService, {}),
+          Layer.mock(
+            NetService.NetService,
+            stub.canListenOnHost
+              ? {
+                  canListenOnHost: (port, host) =>
+                    Effect.succeed(stub.canListenOnHost!(port, host)),
+                }
+              : {},
+          ),
           Path.layer,
           Layer.succeed(
             HttpClient.HttpClient,
@@ -401,4 +417,32 @@ it.effect(
         "startup left the t3 <dir> control socket closed",
       );
     }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
+);
+
+it.effect("scans from T3CODE_DESKTOP_PORT during bootstrap and advances when occupied", () =>
+  Effect.gen(function* () {
+    const configuredPorts: number[] = [];
+    const windowStarted = yield* Deferred.make<void>();
+    const app = yield* runStubbedDesktop({
+      localEnvironmentEnabled: true,
+      environment: {
+        configuredBackendPort: Option.none(),
+        desktopBackendPortRaw: Option.some("3884"),
+        baseDir: "/isolated/home",
+      },
+      fileSystem: FileSystem.layerNoop({}),
+      record: () => Effect.void,
+      windowStarted,
+      registerLinuxUrlHandler: Effect.void,
+      canListenOnHost: (port) => port !== 3884,
+      onConfigurePort: (port) => {
+        configuredPorts.push(port);
+      },
+    });
+    yield* Deferred.await(windowStarted);
+    yield* (yield* DesktopShutdown.DesktopShutdown).request;
+    yield* Fiber.join(app);
+
+    assert.deepEqual(configuredPorts, [3885]);
+  }).pipe(Effect.provide(Layer.mergeAll(DesktopShutdown.layer, NodeServices.layer))),
 );

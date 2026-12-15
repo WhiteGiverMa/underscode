@@ -6,6 +6,7 @@ import type {
   UsageModelFilter,
   UsageModelSelector,
   UsageResolution,
+  UsageSessionRequest,
   UsageTokenTotals,
 } from "@t3tools/contracts";
 
@@ -76,6 +77,7 @@ export interface AggregateOptions {
   readonly modelAliases?: ReadonlyMap<string, string>;
   readonly rateModel?: (provider: UsageRecord["provider"], model: string) => string | undefined;
   readonly modelFilter?: UsageModelFilter;
+  readonly sessionId?: string | null;
   readonly resolution?: UsageResolution;
   readonly sinceTimeMs?: number;
   readonly untilTimeMs?: number;
@@ -324,6 +326,8 @@ export interface AggregateResult {
   readonly buckets: readonly UsageBucket[];
   readonly duplicatesDropped: number;
   readonly outOfWindow: number;
+  readonly cacheReadComplete: boolean;
+  readonly sessionRequests?: readonly UsageSessionRequest[];
 }
 
 /**
@@ -340,7 +344,9 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
   const heldModelCalls = held.modelCalls ?? 0;
   const copyModelCalls = copy.modelCalls ?? 0;
   const modelCalls = Math.max(heldModelCalls, copyModelCalls);
+  const cacheReadReported = held.cacheReadReported ?? copy.cacheReadReported;
   if (
+    cacheReadReported === held.cacheReadReported &&
     b.uncachedInputTokens <= a.uncachedInputTokens &&
     b.cachedInputTokens <= a.cachedInputTokens &&
     b.cacheCreationTokens <= a.cacheCreationTokens &&
@@ -358,6 +364,7 @@ export function mergeUsageCopies(held: UsageRecord, copy: UsageRecord): UsageRec
   );
   return {
     ...held,
+    ...(cacheReadReported === true ? { cacheReadReported } : {}),
     ...(cacheCreation1hTokens > 0 ? { cacheCreation1hTokens } : {}),
     ...(modelCalls > 1 ? { modelCalls } : {}),
     totals: {
@@ -410,6 +417,7 @@ interface Contribution {
 export class UsageAggregator {
   readonly #buckets = new Map<string, MutableBucket>();
   readonly #seen = new Map<string, Contribution>();
+  readonly #sessionRecords: UsageRecord[] = [];
   readonly #toDay: (timestampMs: number) => string | null;
   readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
   readonly #options: AggregateOptions;
@@ -423,6 +431,7 @@ export class UsageAggregator {
   } | null = null;
   #duplicatesDropped = 0;
   #outOfWindow = 0;
+  #cacheReadComplete = true;
 
   constructor(options: AggregateOptions) {
     this.#options = options;
@@ -442,6 +451,8 @@ export class UsageAggregator {
 
   add(input: UsageRecord, sourcePath?: string): boolean {
     if (!keepsUsageRecord(this.#options.modelFilter, input)) return false;
+    const sessionId = this.#options.sessionId;
+    if (sessionId !== undefined && input.inherited) return false;
     const record = this.#mapModel(input);
     if (record.dedupeKey !== null) {
       const held = this.#seen.get(record.dedupeKey);
@@ -457,14 +468,19 @@ export class UsageAggregator {
       }
     }
 
-    const bucket = this.#placeInWindow(record, sourcePath ?? "");
+    // Other sessions can claim a shared billing event without contributing to this summary.
+    const inSession = sessionId === undefined || record.sessionId === sessionId;
+    const bucket = inSession ? this.#placeInWindow(record, sourcePath ?? "") : null;
     if (record.dedupeKey !== null) this.#seen.set(record.dedupeKey, { record, bucket });
     if (bucket === null) {
-      this.#outOfWindow += 1;
+      if (inSession) this.#outOfWindow += 1;
       return false;
     }
     // Keyed usage is counted in finish(), once all its copies are merged.
-    if (record.dedupeKey === null) this.#accumulate(bucket, record);
+    if (record.dedupeKey === null) {
+      this.#accumulate(bucket, record);
+      if (sessionId !== undefined) this.#sessionRecords.push(record);
+    }
     if (record.sessionId.length > 0) bucket.sessions.add(record.sessionId);
     return true;
   }
@@ -536,6 +552,14 @@ export class UsageAggregator {
   }
 
   #accumulate(bucket: MutableBucket, record: UsageRecord): void {
+    if (
+      this.#options.sessionId !== undefined &&
+      !record.cacheReadReported &&
+      record.totals.cachedInputTokens === 0 &&
+      record.totals.uncachedInputTokens + record.totals.cacheCreationTokens > 0
+    ) {
+      this.#cacheReadComplete = false;
+    }
     accumulateRecord(bucket, record, this.#options.rates, this.#options.priceOverrides);
   }
 
@@ -598,7 +622,10 @@ export class UsageAggregator {
 
   finish(): AggregateResult {
     for (const { record, bucket } of this.#seen.values()) {
-      if (bucket !== null) this.#accumulate(bucket, record);
+      if (bucket !== null) {
+        this.#accumulate(bucket, record);
+        if (this.#options.sessionId !== undefined) this.#sessionRecords.push(record);
+      }
     }
     this.#seen.clear();
     const buckets: UsageBucket[] = [];
@@ -649,10 +676,34 @@ export class UsageAggregator {
         a.model.localeCompare(b.model),
     );
 
+    const sessionRequests =
+      this.#options.sessionId === undefined
+        ? undefined
+        : this.#sessionRecords
+            .toSorted((a, b) => a.timestampMs - b.timestampMs)
+            .map((record): UsageSessionRequest => {
+              const priced = priceUsageWithCacheSavings(
+                this.#options.rates,
+                record,
+                this.#options.priceOverrides,
+              );
+              const unpriced = priced.costSource === "unpriced";
+              return {
+                timestampMs: record.timestampMs,
+                model: record.model,
+                totals: { ...record.totals },
+                ...(record.cacheReadReported ? { cacheReadReported: true } : {}),
+                costUsd: unpriced ? null : roundUsd(priced.costUsd),
+                partialCost: unpriced,
+              };
+            });
+
     return {
       buckets,
       duplicatesDropped: this.#duplicatesDropped,
       outOfWindow: this.#outOfWindow,
+      cacheReadComplete: this.#cacheReadComplete,
+      ...(sessionRequests === undefined ? {} : { sessionRequests }),
     };
   }
 }

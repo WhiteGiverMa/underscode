@@ -199,6 +199,40 @@ const DEFAULT_BINDINGS = compile([
 ]);
 
 describe("thread undo shortcut", () => {
+  it("resolves mod+shift+v to timeline.detail.cycle outside terminal and preview focus", () => {
+    assert.strictEqual(
+      resolveShortcutCommand(
+        event({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        {
+          platform: "Win32",
+          context: { terminalFocus: false, previewFocus: false },
+        },
+      ),
+      "timeline.detail.cycle",
+    );
+    assert.isNull(
+      resolveShortcutCommand(
+        event({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        {
+          platform: "Win32",
+          context: { terminalFocus: true, previewFocus: false },
+        },
+      ),
+    );
+    assert.isNull(
+      resolveShortcutCommand(
+        event({ key: "V", code: "KeyV", ctrlKey: true, shiftKey: true }),
+        DEFAULT_RESOLVED_KEYBINDINGS,
+        {
+          platform: "Win32",
+          context: { terminalFocus: false, previewFocus: true },
+        },
+      ),
+    );
+  });
+
   it("leaves native undo alone inside text fields and terminals", () => {
     assert.isNull(
       resolveShortcutCommand(event({ key: "z", ctrlKey: true }), DEFAULT_RESOLVED_KEYBINDINGS, {

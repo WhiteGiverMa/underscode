@@ -33,6 +33,9 @@ const now = DateTime.makeUnsafe("2026-04-20T00:00:00.000Z");
 
 const decodeOrchestrationV2TurnItemJson = Schema.decodeUnknownSync(OrchestrationV2TurnItemJson);
 const encodeOrchestrationV2TurnItemJson = Schema.encodeSync(OrchestrationV2TurnItemJson);
+const encodeOrchestrationV2TurnItemWire = Schema.encodeSync(
+  Schema.toCodecJson(OrchestrationV2TurnItem),
+);
 const decodeOrchestrationV2ProviderThreadJson = Schema.decodeUnknownSync(
   OrchestrationV2ProviderThreadJson,
 );
@@ -411,6 +414,65 @@ describe("orchestration V2 contracts", () => {
     expect(runtimeThread.pendingBackgroundTasks).toEqual([]);
     expect(runtimeThread.contextUsage).toBeNull();
     expect(runtimeThread.nativeMetadata).toBeNull();
+  });
+});
+
+describe("tool metadata contracts", () => {
+  const base = {
+    id: "tool-metadata",
+    threadId: "thread-tool-metadata",
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed",
+    title: null,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: "2026-12-10T00:00:00.000Z",
+  } as const;
+
+  it("round-trips shell scope + MCP PTC metadata and keeps historical items without optional fields valid", () => {
+    const command = decodeOrchestrationV2TurnItemJson({
+      ...base,
+      type: "command_execution",
+      input: "vp test",
+      shell: "pwsh",
+      cwd: "G:/dev/t3code",
+      exitCode: 0,
+    });
+    const dynamic = decodeOrchestrationV2TurnItemJson({
+      ...base,
+      id: "dynamic-metadata",
+      type: "dynamic_tool",
+      toolName: "code-engine.exec",
+      input: { command: "vp test" },
+      output: { ok: true },
+      metadata: {
+        ptc: {
+          durationMs: 12,
+          traces: [{ seq: 1, capability: "sh.exec", target: "vp test" }],
+          omittedTraces: 0,
+        },
+      },
+    });
+    for (const item of [command, dynamic]) {
+      expect(decodeOrchestrationV2TurnItemJson(encodeOrchestrationV2TurnItemJson(item))).toEqual(
+        item,
+      );
+      expect(decodeOrchestrationV2TurnItemJson(encodeOrchestrationV2TurnItemWire(item))).toEqual(
+        item,
+      );
+    }
+    const legacy = decodeOrchestrationV2TurnItemJson({
+      ...base,
+      type: "command_execution",
+      input: "pwd",
+    });
+    expect(encodeOrchestrationV2TurnItemJson(legacy)).not.toHaveProperty("shell");
   });
 });
 

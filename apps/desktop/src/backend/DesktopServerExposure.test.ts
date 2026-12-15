@@ -3,6 +3,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as NetService from "@t3tools/shared/Net";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -454,4 +455,62 @@ describe("DesktopServerExposure", () => {
       );
     },
   );
+
+  describe("resolveDesktopBackendPort", () => {
+    const makeNetLayer = (canListen: (port: number, host: string) => boolean) =>
+      Layer.succeed(NetService.NetService, {
+        canListenOnHost: (port, host) => Effect.sync(() => canListen(port, host)),
+        probeListenOnHost: () => Effect.succeed(true),
+        isPortAvailableOnLoopback: () => Effect.succeed(true),
+        hasListenerOnHost: () => Effect.succeed(false),
+        reserveLoopbackPort: () => Effect.succeed(41773),
+        findAvailablePort: (preferred) => Effect.succeed(preferred),
+      } satisfies NetService.NetService["Service"]);
+
+    it.effect(
+      "honors T3CODE_PORT > valid T3CODE_DESKTOP_PORT (advancing when occupied) > 3773 fallback",
+      () =>
+        withHarness(
+          lanNetworkInterfaces,
+          Effect.gen(function* () {
+            const environment = yield* DesktopEnvironment.DesktopEnvironment;
+            const preferred = yield* DesktopServerExposure.resolveDesktopBackendPort({
+              configuredPort: environment.configuredBackendPort,
+              preferredPortRaw: environment.desktopBackendPortRaw,
+            }).pipe(Effect.provide(makeNetLayer(() => true)));
+            assert.deepEqual(preferred, { port: 3884, selectedByScan: true, startPort: 3884 });
+
+            const occupied = yield* DesktopServerExposure.resolveDesktopBackendPort({
+              configuredPort: Option.none(),
+              preferredPortRaw: Option.some("3884"),
+            }).pipe(Effect.provide(makeNetLayer((port) => port !== 3884)));
+            assert.deepEqual(occupied, { port: 3885, selectedByScan: true, startPort: 3884 });
+
+            const invalid = yield* DesktopServerExposure.resolveDesktopBackendPort({
+              configuredPort: Option.none(),
+              preferredPortRaw: Option.some("70000"),
+            }).pipe(Effect.provide(makeNetLayer(() => true)));
+            assert.deepEqual(invalid, { port: 3773, selectedByScan: true, startPort: 3773 });
+
+            const explicit = yield* DesktopServerExposure.resolveDesktopBackendPort({
+              configuredPort: Option.some(13773),
+              preferredPortRaw: Option.some("3884"),
+            }).pipe(Effect.provide(makeNetLayer(() => false)));
+            assert.deepEqual(explicit, { port: 13773, selectedByScan: false, startPort: 13773 });
+
+            const underscodeDefault = yield* DesktopServerExposure.resolveDesktopBackendPort({
+              configuredPort: Option.none(),
+              preferredPortRaw: Option.none(),
+              defaultStartPort: DesktopServerExposure.UNDERSCODE_DEFAULT_DESKTOP_BACKEND_PORT,
+            }).pipe(Effect.provide(makeNetLayer(() => true)));
+            assert.deepEqual(underscodeDefault, {
+              port: 3873,
+              selectedByScan: true,
+              startPort: 3873,
+            });
+          }),
+          { T3CODE_DESKTOP_PORT: "3884" },
+        ),
+    );
+  });
 });

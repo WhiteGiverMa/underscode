@@ -81,6 +81,19 @@ function toolItem(output: unknown): Extract<OrchestrationV2TurnItem, { type: "dy
   };
 }
 
+it.each(["code-engine.exec", "mcp__code-engine__exec"])(
+  "highlights %s source, but not its title",
+  (toolName) => {
+    const tool = { toolName, nativeItemRef: null };
+    expect(toolArgumentLanguage({ key: "code", text: "return 42", inlineJson: false }, tool)).toBe(
+      "typescript",
+    );
+    expect(
+      toolArgumentLanguage({ key: "title", text: "inspect", inlineJson: false }, tool),
+    ).toBeNull();
+  },
+);
+
 describe("fileReadExcerpt", () => {
   const path = "/repo/src/main.ts";
   const excerpt = { path, startLine: 21, lines: ["  const rows = [", "", "\t];"] };

@@ -1,9 +1,13 @@
+import "../../index.css";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
+  ProviderThreadId,
   ThreadId,
+  WS_METHODS,
+  type UsageSessionSummary,
   type AuthSessionState,
   type ScopedThreadRef,
   ThreadIssueLink,
@@ -25,6 +29,7 @@ const state = vi.hoisted(() => ({
   pullRequests: [] as unknown[],
   issues: [] as unknown[],
   configLoaded: true,
+  sessionUsage: null as UsageSessionSummary,
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
@@ -71,6 +76,20 @@ vi.mock(import("~/components/files/projectFilesQueryState"), async (importOrigin
   };
 });
 
+vi.mock(import("@t3tools/client-runtime/state/runtime"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    createEnvironmentRpcQueryAtomFamily: ((runtime, options) => {
+      if (options.tag !== WS_METHODS.serverGetSessionUsage) {
+        return actual.createEnvironmentRpcQueryAtomFamily(runtime, options);
+      }
+      const usage = Atom.make(() => AsyncResult.success(state.sessionUsage));
+      return () => usage;
+    }) as typeof actual.createEnvironmentRpcQueryAtomFamily,
+  };
+});
+
 vi.mock(import("~/state/entities"), async (importOriginal) => {
   const threadShell = (ref: unknown) =>
     ref === null || !state.hasServerThread
@@ -98,6 +117,10 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
             scripts: [],
           }) as never,
     useProjects: (() => []) as never,
+    useThreadShell: (() =>
+      state.sessionUsage === null
+        ? null
+        : { activeProviderThreadId: ProviderThreadId.make("current-session") }) as never,
     useQuietThreadShell: threadShell as never,
     readThreadShell: threadShell as never,
     useServerConfigs: (() =>
@@ -440,4 +463,38 @@ it("lists a linked issue when the project root is not a repository", async () =>
   await expect
     .element(page.getByRole("link", { name: "Issue PROJ-7: Linked from a plain folder" }))
     .toBeInTheDocument();
+});
+
+it("shows the current session input, output, missing cache, and partial cost in three rows", async () => {
+  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: SCRATCH_ROOT });
+  state.sessionUsage = {
+    inputTokens: 2_340_000,
+    outputTokens: 80_000,
+    cacheHitRate: null,
+    costUsd: 2.18,
+    partialCost: true,
+    models: [
+      {
+        model: "example-model",
+        costUsd: 2.18,
+        partial: true,
+        categories: { input: 1, cacheRead: 0.18, cacheWrite: 0, output: 1 },
+      },
+    ],
+  };
+  try {
+    await using _screen = await render(<Panel fixture={fixture} />);
+    await expect.element(page.getByText("Input / output", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("2.34M / 80K", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Cache hit rate", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("≥ $2.18", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: /^Cost:/ }).click();
+    const dialog = page.getByRole("dialog", { name: "Session details" });
+    const models = dialog.getByRole("table", { name: "Model" });
+    await expect.element(models.getByRole("row", { name: /example-model.*2\.18/ })).toBeVisible();
+    await dialog.getByText("Context", { exact: true }).click();
+    await expect.element(dialog.getByText("example-model")).not.toBeInTheDocument();
+  } finally {
+    state.sessionUsage = null;
+  }
 });

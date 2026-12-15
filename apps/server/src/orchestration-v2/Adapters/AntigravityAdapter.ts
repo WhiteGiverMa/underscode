@@ -12,8 +12,10 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
+import * as Predicate from "effect/Predicate";
 import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
+import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -36,13 +38,17 @@ import {
   antigravitySubagentLaunches,
   describeAntigravitySubagentLaunches,
   readAntigravityChildrenAtWork,
+  readAntigravityCommandTaskActivity,
   readAntigravityDetachedChildrenAtWork,
   readAntigravityExecutedModel,
+  readAntigravityMainEditToolDiff,
   readAntigravityPendingReply,
   readAntigravityPromptBackgroundActivity,
   readAntigravitySubagentTranscript,
+  watchAntigravityUserSteer,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
+import { extractAntigravityRawEditTexts } from "../../provider/acp/AntigravityEditLocation.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
@@ -154,6 +160,136 @@ const extractAntigravitySubagentUpdate: NonNullable<AcpAdapterFlavor["extractSub
   };
 };
 
+const MAX_RESOLVED_EDIT_BACKFILLS = 4_096;
+const EDIT_BACKFILL_PATH_KEYS = [
+  "file_path",
+  "filePath",
+  "path",
+  "Path",
+  "TargetFile",
+  "target_file",
+  "AbsolutePath",
+  "absolute_path",
+] as const;
+
+function extractNotificationEditPath(
+  update: Extract<
+    EffectAcpSchema.SessionNotification["update"],
+    { readonly sessionUpdate: "tool_call" | "tool_call_update" }
+  >,
+): string | undefined {
+  if (Array.isArray(update.locations)) {
+    for (const location of update.locations) {
+      if (typeof location?.path === "string" && location.path.trim().length > 0) {
+        return location.path;
+      }
+    }
+  }
+  if (Predicate.isObject(update.rawInput) && !Array.isArray(update.rawInput)) {
+    const raw = update.rawInput as Record<string, unknown>;
+    for (const key of EDIT_BACKFILL_PATH_KEYS) {
+      const value = raw[key];
+      if (typeof value === "string" && value.trim().length > 0) {
+        return value;
+      }
+    }
+  }
+  return undefined;
+}
+
+function makeAntigravityEditDiffBackfill(profileDirectory: string | undefined) {
+  const pendingEdits = new Map<string, { readonly path?: string | undefined }>();
+  const resolvedEdits = new Set<string>();
+  const claimedStepCalls = new Map<string, string>();
+
+  const rememberResolved = (key: string) => {
+    resolvedEdits.add(key);
+    while (resolvedEdits.size > MAX_RESOLVED_EDIT_BACKFILLS) {
+      const oldest = resolvedEdits.values().next().value;
+      if (oldest === undefined) break;
+      resolvedEdits.delete(oldest);
+    }
+  };
+
+  return {
+    backfill: (
+      notification: EffectAcpSchema.SessionNotification,
+    ): Effect.Effect<EffectAcpSchema.SessionNotification> => {
+      if (profileDirectory === undefined) return Effect.succeed(notification);
+      const update = notification.update;
+      if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+        return Effect.succeed(notification);
+      }
+      const key = `${notification.sessionId}\u0000${update.toolCallId}`;
+      const isTerminal = update.status === "completed" || update.status === "failed";
+      if (resolvedEdits.has(key)) {
+        if (isTerminal) pendingEdits.delete(key);
+        return Effect.succeed(notification);
+      }
+      const hasInlineDiff =
+        (Array.isArray(update.content) &&
+          update.content.some((entry) => Predicate.isObject(entry) && entry.type === "diff")) ||
+        extractAntigravityRawEditTexts(update.rawInput) !== undefined;
+      if (hasInlineDiff) {
+        rememberResolved(key);
+        pendingEdits.delete(key);
+        return Effect.succeed(notification);
+      }
+      const tracked = pendingEdits.get(key);
+      if (update.kind !== "edit" && tracked === undefined) {
+        return Effect.succeed(notification);
+      }
+      if (update.status === "failed") {
+        pendingEdits.delete(key);
+        return Effect.succeed(notification);
+      }
+      const fallbackPath = extractNotificationEditPath(update) ?? tracked?.path;
+      return readAntigravityMainEditToolDiff({
+        profileDirectory,
+        sessionId: notification.sessionId,
+        toolCallId: update.toolCallId,
+        fallbackPath,
+        claimedStepCalls,
+      }).pipe(
+        Effect.map((diff) => {
+          if (diff === undefined) {
+            if (isTerminal) pendingEdits.delete(key);
+            else {
+              pendingEdits.set(key, { path: fallbackPath });
+              if (pendingEdits.size > MAX_RESOLVED_EDIT_BACKFILLS) {
+                const oldest = pendingEdits.keys().next().value;
+                if (oldest !== undefined) pendingEdits.delete(oldest);
+              }
+            }
+            return notification;
+          }
+          rememberResolved(key);
+          pendingEdits.delete(key);
+          if (claimedStepCalls.size > MAX_RESOLVED_EDIT_BACKFILLS) {
+            const oldest = claimedStepCalls.keys().next().value;
+            if (oldest !== undefined) claimedStepCalls.delete(oldest);
+          }
+          return {
+            ...notification,
+            update: {
+              ...update,
+              content: [
+                ...(update.content ?? []),
+                {
+                  type: "diff" as const,
+                  path: diff.path,
+                  ...(diff.oldText === undefined ? {} : { oldText: diff.oldText }),
+                  newText: diff.newText,
+                },
+              ],
+            },
+          };
+        }),
+      );
+    },
+  };
+}
+
 interface AntigravityFlavorServices {
   readonly random: SecureRandom.SecureRandom["Service"];
   readonly fileSystem: FileSystem.FileSystem;
@@ -199,6 +335,7 @@ export function makeAntigravityAcpAdapterFlavor(
       // Repair keeps state across updates, so each runtime must have one session-update handler.
       const reads = makeAntigravityReadRepair();
       const plans = makeAntigravityUpdateStepsPlans();
+      const edits = makeAntigravityEditDiffBackfill(profileDirectory);
       // Served reads are reported from the read handler, so they take turns with agent updates.
       const updates = yield* Semaphore.make(1);
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
@@ -207,22 +344,22 @@ export function makeAntigravityAcpAdapterFlavor(
         handleReadTextFile: (handler) =>
           runtime.handleReadTextFile((request, context) =>
             handler(request, context).pipe(
-              Effect.onExit((exit) => {
-                const served = reads.attempted(request.path, Exit.isSuccess(exit));
-                if (served === undefined || projectUpdate === undefined) return Effect.void;
-                return updates
-                  .withPermit(
-                    projectUpdate({
+              Effect.onExit((exit) =>
+                updates.withPermit(
+                  Effect.suspend(() => {
+                    const served = reads.attempted(request.path, Exit.isSuccess(exit));
+                    if (served === undefined || projectUpdate === undefined) return Effect.void;
+                    return projectUpdate({
                       sessionId: served.sessionId,
                       update: {
                         sessionUpdate: "tool_call_update",
                         toolCallId: served.toolCallId,
                         status: "completed",
                       },
-                    }),
-                  )
-                  .pipe(Effect.ignore);
-              }),
+                    }).pipe(Effect.ignore);
+                  }),
+                ),
+              ),
             ),
           ),
         prompt: Effect.fn("AntigravityAdapter.prompt")(function* (
@@ -255,7 +392,8 @@ export function makeAntigravityAcpAdapterFlavor(
             }
             profileMcpChecked = true;
           }
-          reads.reset();
+          // A steer can overlap an in-flight edit whose terminal update omits kind and path.
+          yield* updates.withPermit(Effect.sync(() => reads.reset()));
           return yield* runtime.prompt(payload, promptOptions);
         }),
         cancel: Effect.suspend(() =>
@@ -265,10 +403,16 @@ export function makeAntigravityAcpAdapterFlavor(
         ).pipe(Effect.andThen(runtime.cancel)),
         handleSessionUpdate: (handler) => {
           projectUpdate = handler;
-          return runtime.handleSessionUpdate((notification) => {
-            const update = plans(reads.repair(notification));
-            return update === undefined ? Effect.void : updates.withPermit(handler(update));
-          });
+          return runtime.handleSessionUpdate((notification) =>
+            updates.withPermit(
+              Effect.suspend(() => {
+                const update = plans(reads.repair(notification));
+                return update === undefined
+                  ? Effect.void
+                  : edits.backfill(update).pipe(Effect.flatMap(handler));
+              }),
+            ),
+          );
         },
         start: () =>
           runtime.start().pipe(
@@ -441,6 +585,13 @@ export function makeAntigravityAcpAdapterFlavor(
               profileDirectory,
               rootSessionId: sessionId,
               agentStartedAt,
+            }),
+          watchUserSteer: ({ sessionId, messageId, text }) =>
+            watchAntigravityUserSteer({ profileDirectory, sessionId, messageId, text }),
+          readOutlivingCommandActivity: (sessionId: string) =>
+            readAntigravityCommandTaskActivity({
+              profileDirectory,
+              sessionId,
             }),
           executedModel: (sessionId: string) =>
             readAntigravityExecutedModel({ profileDirectory, sessionId }),

@@ -13,6 +13,7 @@ import {
   type ConnectionAttemptError,
   ConnectionTransientError,
   Connectivity,
+  environmentMismatchError,
   mapRemoteEnvironmentError,
   type PlatformConnectionRegistration,
   PrimaryConnectionRegistration,
@@ -58,7 +59,10 @@ import { randomUUID } from "../lib/utils";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   desktopLocalConnectionId,
+  desktopLocalWslBackendId,
   readDesktopBootstrapsResult,
+  readStoredDesktopLocalEnvironment,
+  rememberDesktopLocalEnvironment,
   type DesktopBootstrapsRead,
 } from "./desktopLocal";
 import * as ConnectionStorage from "./storage";
@@ -513,11 +517,16 @@ const layerCapabilities = Layer.effectContext(
       }),
     });
 
+    const localEnvironment = ClientCapabilities.LocalEnvironmentGateway.of({
+      prepare: prepareDesktopLocalEnvironment,
+    });
+
     return Context.make(ClientCapabilities.CloudSession, cloudSession).pipe(
       Context.add(ClientCapabilities.AnalyticsDevice, analyticsDevice),
       Context.add(ClientCapabilities.PrimaryEnvironmentAuth, primaryAuth),
       Context.add(ClientCapabilities.RelayDeviceIdentity, identity),
       Context.add(ClientCapabilities.ClientPresentation, presentation),
+      Context.add(ClientCapabilities.LocalEnvironmentGateway, localEnvironment),
       Context.add(ClientCapabilities.SshEnvironmentGateway, ssh),
     );
   }),
@@ -544,7 +553,7 @@ const loadPrimaryConnectionRegistration = Effect.fn(
 
 const loadSecondaryConnectionRegistration = Effect.fn(
   "web.connectionPlatform.loadSecondaryConnectionRegistration",
-)(function* (entry: DesktopEnvironmentBootstrap) {
+)(function* (entry: DesktopEnvironmentBootstrap, expectedEnvironmentId?: EnvironmentId) {
   const m = yield* Effect.promise(() => getMessages());
   if (
     entry.httpBaseUrl === null ||
@@ -561,6 +570,12 @@ const loadSecondaryConnectionRegistration = Effect.fn(
   const descriptor = yield* fetchRemoteEnvironmentDescriptor({ httpBaseUrl }).pipe(
     Effect.mapError(mapRemoteEnvironmentError),
   );
+  if (expectedEnvironmentId !== undefined && descriptor.environmentId !== expectedEnvironmentId) {
+    return yield* environmentMismatchError({
+      expected: expectedEnvironmentId,
+      actual: descriptor.environmentId,
+    });
+  }
   const issuedAtEpochMs = yield* Clock.currentTimeMillis;
   const access = yield* bootstrapRemoteBearerSession({
     httpBaseUrl,
@@ -571,6 +586,11 @@ const loadSecondaryConnectionRegistration = Effect.fn(
   // Desktop operations need the pool backend id to reach the owning instance; RPC uses the environment id.
   const connectionId = desktopLocalConnectionId(entry.id);
   const label = entry.label || descriptor.label;
+  rememberDesktopLocalEnvironment({
+    bootstrap: entry,
+    environmentId: descriptor.environmentId,
+    label,
+  });
   return {
     registration: new BearerConnectionRegistration({
       target: new BearerConnectionTarget({
@@ -590,6 +610,39 @@ const loadSecondaryConnectionRegistration = Effect.fn(
     expiresAtEpochMs: secondaryBearerExpiresAtEpochMs(issuedAtEpochMs, access.expires_in),
     refreshAtEpochMs: secondaryBearerRefreshAtEpochMs(issuedAtEpochMs, access.expires_in),
   };
+});
+
+export const prepareDesktopLocalEnvironment = Effect.fn(
+  "web.connectionPlatform.local.prepareDesktop",
+)(function* (input: {
+  readonly connectionId: string;
+  readonly expectedEnvironmentId: EnvironmentId;
+}) {
+  const backendId = desktopLocalWslBackendId(input.connectionId);
+  if (backendId === null) return Option.none();
+  const m = yield* Effect.promise(() => getMessages());
+  const notReady = () =>
+    new ConnectionTransientError({
+      reason: "endpoint-unavailable",
+      detail: m(msg`Desktop-local backend ${{ id: backendId }} is not ready yet.`),
+    });
+  const bridge = window.desktopBridge;
+  if (bridge?.ensureLocalEnvironmentRunning === undefined) return yield* notReady();
+  const ensureRunning = bridge.ensureLocalEnvironmentRunning;
+  yield* Effect.tryPromise({
+    try: () => ensureRunning(backendId),
+    catch: notReady,
+  });
+  const bootstrap = yield* Effect.try({
+    try: () => bridge.getLocalEnvironmentBootstraps().find((entry) => entry.id === backendId),
+    catch: notReady,
+  });
+  if (bootstrap === undefined) return yield* notReady();
+  const { registration } = yield* loadSecondaryConnectionRegistration(
+    bootstrap,
+    input.expectedEnvironmentId,
+  ).pipe(Effect.provide(FetchHttpClient.layer));
+  return Option.some(registration);
 });
 
 // The bridge has no topology event. Cache registrations until bearer credentials near expiry.
@@ -620,6 +673,60 @@ interface CachedPlatformRegistration {
   readonly expiresAtEpochMs?: number;
   readonly refreshAtEpochMs?: number;
   readonly bootstrapToken?: string;
+}
+
+export function suspendedSecondaryRegistration(input: {
+  readonly cached: CachedPlatformRegistration | undefined;
+  readonly bootstrap: DesktopEnvironmentBootstrap;
+  readonly endpointSignature: string;
+}): BearerConnectionRegistration | null {
+  if (
+    input.bootstrap.bootstrapToken !== undefined ||
+    input.cached === undefined ||
+    input.cached.signature !== input.endpointSignature ||
+    input.cached.registration._tag !== "BearerConnectionRegistration"
+  ) {
+    return null;
+  }
+  return new BearerConnectionRegistration({
+    ...input.cached.registration,
+    suspended: true,
+  });
+}
+
+export function storedSuspendedSecondaryRegistration(
+  bootstrap: DesktopEnvironmentBootstrap,
+): BearerConnectionRegistration | null {
+  const stored = readStoredDesktopLocalEnvironment(bootstrap.id);
+  if (
+    stored === null ||
+    bootstrap.bootstrapToken !== undefined ||
+    bootstrap.httpBaseUrl === null ||
+    bootstrap.wsBaseUrl === null ||
+    // WSL can move ports while starting. Keep the parked entry until the new listener proves its identity.
+    (!bootstrap.id.startsWith("wsl:") &&
+      (stored.httpBaseUrl !== bootstrap.httpBaseUrl || stored.wsBaseUrl !== bootstrap.wsBaseUrl)) ||
+    stored.runningDistro?.toLowerCase() !== bootstrap.runningDistro?.toLowerCase()
+  ) {
+    return null;
+  }
+  const connectionId = desktopLocalConnectionId(bootstrap.id);
+  return new BearerConnectionRegistration({
+    target: new BearerConnectionTarget({
+      environmentId: stored.environmentId,
+      label: stored.label,
+      connectionId,
+    }),
+    profile: new BearerConnectionProfile({
+      connectionId,
+      environmentId: stored.environmentId,
+      label: stored.label,
+      httpBaseUrl: stored.httpBaseUrl,
+      wsBaseUrl: stored.wsBaseUrl,
+    }),
+    credential: new BearerConnectionCredential({ token: "" }),
+    suspended: true,
+  });
 }
 
 export type PrimaryEnvironmentTargetRead =
@@ -804,10 +911,26 @@ const layerPlatformConnectionSource = Layer.effect(
           const endpointSignature = `${bootstrap.httpBaseUrl}|${bootstrap.wsBaseUrl}`;
           const signature = `${endpointSignature}|${bootstrap.bootstrapToken ?? ""}`;
           const cached = previous.get(bootstrap.id);
+          const suspended =
+            bootstrap.bootstrapToken === undefined
+              ? (suspendedSecondaryRegistration({ cached, bootstrap, endpointSignature }) ??
+                storedSuspendedSecondaryRegistration(bootstrap))
+              : null;
+          if (suspended !== null) {
+            next.set(bootstrap.id, {
+              ...cached,
+              signature: endpointSignature,
+              registration: suspended,
+            });
+            registrations.push(suspended);
+            continue;
+          }
           // Rotation may mean a restart; retain the old bearer if the new exchange fails.
           if (
             cached !== undefined &&
             cached.bootstrapToken === bootstrap.bootstrapToken &&
+            (cached.registration._tag !== "BearerConnectionRegistration" ||
+              cached.registration.suspended !== true) &&
             canReuseCachedPlatformRegistration(cached, endpointSignature, nowEpochMs)
           ) {
             next.set(bootstrap.id, cached);
@@ -830,7 +953,16 @@ const layerPlatformConnectionSource = Layer.effect(
             }
             continue;
           }
-          const built = yield* loadSecondaryConnectionRegistration(bootstrap).pipe(
+          // Polling can race an explicit wake. Verify the parked identity on both paths.
+          const expectedEnvironmentId =
+            cached?.registration._tag === "BearerConnectionRegistration" &&
+            cached.registration.suspended === true
+              ? cached.registration.target.environmentId
+              : undefined;
+          const built = yield* loadSecondaryConnectionRegistration(
+            bootstrap,
+            expectedEnvironmentId,
+          ).pipe(
             Effect.tapError((error) =>
               Effect.logWarning("Could not connect a desktop-local backend.", {
                 id: bootstrap.id,

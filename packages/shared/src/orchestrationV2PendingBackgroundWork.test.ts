@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ProviderInstanceId, ProviderThreadId } from "@t3tools/contracts";
 import {
   backgroundWorkHoldsCompletion,
+  deriveComposerBackgroundWork,
   derivePendingBackgroundWork,
   deriveRunningSubagentCount,
   monitorHoldsWakeCompletion,
@@ -473,6 +474,89 @@ describe("derivePendingBackgroundWork kinds", () => {
       });
       expect(backgroundWorkHoldsCompletion(untilMerged)).toBe(true);
     });
+  });
+});
+
+describe("deriveComposerBackgroundWork", () => {
+  it("joins live timeline rows to roster tasks during an active run and drops rolled-back runs", () => {
+    const activeTasks = deriveComposerBackgroundWork({
+      latestRun: { id: "run-2" as never, ordinal: 2, status: "running" },
+      runs: [
+        { id: "run-1" as never, ordinal: 1, status: "rolled_back" },
+        { id: "run-2" as never, ordinal: 2, status: "running" },
+      ],
+      providerThreads: [
+        {
+          id: "pt-1" as never,
+          pendingBackgroundTasks: [
+            { taskId: "shell-1", kind: "command", description: "sleep 600" },
+            {
+              taskId: "delegated-1",
+              itemId: "item-delegated" as never,
+              nativeItemId: "native-delegated",
+              kind: "subagent",
+              description: "Roster title",
+            },
+          ],
+        },
+      ],
+      turnItems: [
+        {
+          id: "item-stale",
+          runId: "run-1",
+          type: "subagent",
+          status: "running",
+          title: "Rolled back",
+        },
+        {
+          id: "item-shell",
+          runId: "run-2",
+          type: "command_execution",
+          status: "running",
+          title: null,
+          nativeItemRef: { nativeId: "shell-1" },
+          input: "sleep 600",
+          completionWake: "always",
+        },
+        {
+          id: "item-delegated",
+          runId: "run-2",
+          type: "subagent",
+          status: "running",
+          title: "Timeline title",
+          nativeItemRef: { nativeId: "native-delegated" },
+          childThreadId: "thread:child" as never,
+        },
+      ],
+    });
+
+    expect(activeTasks).toEqual([
+      {
+        taskId: "shell-1",
+        kind: "command",
+        description: "sleep 600",
+        itemId: "item-shell",
+        awaited: true,
+      },
+      {
+        taskId: "delegated-1",
+        itemId: "item-delegated",
+        nativeItemId: "native-delegated",
+        kind: "subagent",
+        description: "Roster title",
+        childThreadId: "thread:child",
+      },
+    ]);
+
+    expect(
+      deriveComposerBackgroundWork({
+        latestRun: { id: "run-2" as never, ordinal: 2, status: "rolled_back" },
+        providerThreads: [
+          { id: "pt-1" as never, pendingBackgroundTasks: [{ taskId: "s", kind: "subagent" }] },
+        ],
+        turnItems: [],
+      }),
+    ).toEqual([]);
   });
 });
 

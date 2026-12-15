@@ -1206,6 +1206,29 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "poke-user": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Notified the user ${{ count }} time`,
+                other: part`Notified the user ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to notify the user ${{ count }} time`,
+                other: part`Tried to notify the user ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
     case "thread-list": {
       const count = selected.length;
       label = done

@@ -6,7 +6,8 @@ import {
   toComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 
-import { resolveTimelineMinimapPreview } from "./timelineMinimapItems";
+import { deriveTimelineMinimapItems, resolveTimelineMinimapPreview } from "./timelineMinimapItems";
+import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
 describe("resolveTimelineMinimapPreview", () => {
   it("previews a quote, a context chip and a file link in the user's message as their text", () => {
@@ -122,5 +123,50 @@ describe("resolveTimelineMinimapPreview", () => {
       assistantText: "<dl><dt>Term</dt><dd><p>One.</p><p>Two.</p></dd></dl>",
     });
     expect(preview?.assistantText).toBe("Term One. Two.");
+  });
+});
+
+describe("deriveTimelineMinimapItems", () => {
+  it("reads the final reply from a folded request-turn group", () => {
+    const at = "2026-01-01T00:00:00Z";
+    const user = {
+      kind: "message",
+      id: "user-row",
+      createdAt: at,
+      message: {
+        id: MessageId.make("user-message"),
+        role: "user",
+        text: "Ship it",
+        runId: null,
+        createdAt: at,
+        updatedAt: at,
+        streaming: false,
+      },
+    } as MessagesTimelineRow;
+    const group = {
+      kind: "request-turn-group",
+      id: "request-turn-group:run-1",
+      createdAt: at,
+      runId: "run-1",
+      hops: [
+        {
+          reply: {
+            message: {
+              id: MessageId.make("assistant-message"),
+              role: "assistant",
+              text: "Shipped",
+              runId: "run-1",
+              createdAt: at,
+              updatedAt: at,
+              streaming: false,
+            },
+          },
+        },
+      ],
+    } as unknown as MessagesTimelineRow;
+
+    expect(deriveTimelineMinimapItems([user, group])).toEqual([
+      expect.objectContaining({ assistantText: "Shipped" }),
+    ]);
   });
 });

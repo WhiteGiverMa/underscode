@@ -10,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import { afterAll, beforeEach, vi } from "vite-plus/test";
 
 const clerkStateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-desktop-clerk-"));
@@ -72,6 +73,7 @@ const layerDesktopClerk = (
   listeners = new Map<string, (...args: unknown[]) => void>(),
   stateDir = clerkStateDir,
   pathLayer = NodePathLayer.layerPosix,
+  userDataDirectoryOverride: Option.Option<string> = Option.none(),
 ) => {
   const branding = DesktopEnvironment.resolveDesktopAppBranding({
     isDevelopment,
@@ -85,6 +87,7 @@ const layerDesktopClerk = (
     displayName: branding.displayName,
     appDataDirectory: "/tmp/app-data",
     platform,
+    userDataDirectoryOverride,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
 
   const electronApp = {
@@ -139,23 +142,34 @@ describe("DesktopClerk", () => {
       isDevelopment: false,
       platform: "darwin" as const,
       userData: "/tmp/app-data/t3code-v2",
+      userDataDirectoryOverride: Option.none(),
     },
     {
       name: "packaged Windows",
       isDevelopment: false,
       platform: "win32" as const,
       userData: "/tmp/app-data/t3code-v2",
+      userDataDirectoryOverride: Option.none(),
     },
     {
       name: "development",
       isDevelopment: true,
       platform: "win32" as const,
       userData: "/tmp/app-data/t3code-dev",
+      userDataDirectoryOverride: Option.none(),
+    },
+    {
+      name: "explicit user data override",
+      isDevelopment: false,
+      platform: "darwin" as const,
+      userData: "/tmp/Isolated T3 Profile",
+      userDataDirectoryOverride: Option.some("/tmp/Isolated T3 Profile"),
     },
   ])(
     "creates the bridge before startup can yield to the event loop ($name)",
-    ({ isDevelopment, platform, userData }) => {
+    ({ isDevelopment, platform, userData, userDataDirectoryOverride }) => {
       const events: string[] = [];
+      const stateDir = "/tmp/t3-desktop-clerk-test";
       storageMock.mockReturnValue(storageAdapter);
       createClerkBridgeMock.mockImplementation(() => {
         events.push("createClerkBridge");
@@ -165,7 +179,17 @@ describe("DesktopClerk", () => {
       Effect.runSync(
         Effect.scoped(
           Layer.build(
-            layerDesktopClerk(isDevelopment, events, platform, DesktopPreReadyFileSystem.layer),
+            layerDesktopClerk(
+              isDevelopment,
+              events,
+              platform,
+              DesktopPreReadyFileSystem.layer,
+              undefined,
+              undefined,
+              stateDir,
+              NodePathLayer.layerPosix,
+              userDataDirectoryOverride,
+            ),
           ),
         ),
       );
@@ -178,7 +202,7 @@ describe("DesktopClerk", () => {
         "createClerkBridge",
       ]);
       assert.deepEqual(storageMock.mock.calls, [
-        [{ path: NodePath.join(NodePath.resolve(clerkStateDir), "clerk") }],
+        [{ path: NodePath.posix.join(stateDir, "clerk") }],
       ]);
       assert.strictEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.storage, storageAdapter);
     },

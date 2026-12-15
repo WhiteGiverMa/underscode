@@ -834,6 +834,12 @@ export interface PendingBackgroundWorkPresentation {
   readonly waiting: boolean;
 }
 
+export interface ComposerBackgroundWorkPresentation extends PendingBackgroundWorkPresentation {
+  readonly subagentCount: number;
+  readonly shellCount: number;
+  readonly backgroundTaskCount: number;
+}
+
 function joinWithAnd(parts: ReadonlyArray<string>, resolve: M): string {
   if (parts.length <= 1) return parts.join("");
   return resolve(msg`${{ items: parts.slice(0, -1).join(", ") }} and ${{ last: parts.at(-1)! }}`);
@@ -980,6 +986,52 @@ export function splitPendingBackgroundWork(
       tasks.filter((task) => task.needsUserAction !== true),
       resolve,
     ),
+  };
+}
+
+/** Compact composer counts; the detailed list keeps each task's own label and kind. */
+export function presentComposerBackgroundWork(
+  tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+  resolve: M = mSource,
+): ComposerBackgroundWorkPresentation | null {
+  const pending = presentPendingBackgroundWork(tasks, resolve);
+  if (pending === null) return null;
+
+  let subagentCount = 0;
+  let shellCount = 0;
+  let backgroundTaskCount = 0;
+  for (const task of tasks) {
+    switch (task.kind) {
+      case "subagent":
+        subagentCount += 1;
+        break;
+      case "command":
+      case "monitor":
+        shellCount += 1;
+        break;
+      case "background_task":
+        backgroundTaskCount += 1;
+        break;
+    }
+  }
+  const groups: Array<string> = [];
+  if (subagentCount > 0) {
+    groups.push(resolve(BACKGROUND_WORK_KINDS.subagent.count({ count: subagentCount })));
+  }
+  if (shellCount > 0) {
+    groups.push(resolve(BACKGROUND_WORK_KINDS.command.count({ count: shellCount })));
+  }
+  if (backgroundTaskCount > 0) {
+    groups.push(
+      resolve(BACKGROUND_WORK_KINDS.background_task.count({ count: backgroundTaskCount })),
+    );
+  }
+  return {
+    ...pending,
+    title: groups.join(" · "),
+    subagentCount,
+    shellCount,
+    backgroundTaskCount,
   };
 }
 

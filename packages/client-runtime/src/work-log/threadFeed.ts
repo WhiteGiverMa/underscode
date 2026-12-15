@@ -72,6 +72,7 @@ import { idleCompactionOf, isCompactionCommandMessage, RunId, ThreadId } from "@
 import {
   classifyToolActivity,
   collectToolFilePaths,
+  isCodeEngineExecTool,
   isJavaScriptReplTool,
 } from "@t3tools/shared/toolActivity";
 import {
@@ -320,6 +321,14 @@ export function workEntryRowLabel(
   expanded = false,
   resolve: M = mSource,
 ): string {
+  if (
+    entry.structuredPayload?.type === "dynamic_tool" &&
+    isCodeEngineExecTool(
+      entry.structuredPayload.toolName,
+      entry.structuredPayload.nativeItemRef?.driver,
+    )
+  )
+    return entry.label;
   if (entry.itemType === "fork") return entry.label;
   if (entry.questionAnswer) {
     const heading = getQuestionTextPreview(entry.questionAnswer);
@@ -637,7 +646,10 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
     case "assistant_message":
       return "message";
     case "dynamic_tool":
-      return isJavaScriptReplTool(item.toolName) ? "code" : "wrench";
+      return isCodeEngineExecTool(item.toolName, item.nativeItemRef?.driver) ||
+        isJavaScriptReplTool(item.toolName)
+        ? "code"
+        : "wrench";
     case "subagent":
       return "hammer";
     case "system_notice":
@@ -695,10 +707,23 @@ function itemSummary(
   if (item.type === "compaction") return contextCompactionLabel(item, resolve, locale);
   const title =
     (item.type === "dynamic_tool"
-      ? dynamicToolTitle(item.toolName, item.input, item.title, resolve)
+      ? dynamicToolTitle(
+          item.toolName,
+          item.input,
+          item.title,
+          resolve,
+          item.output,
+          item.nativeItemRef?.driver,
+        )
       : undefined) ?? item.title?.trim();
   if (item.type === "subagent")
     return formatSubagentDisplayTitle(title || resolve(msg("Subagent")));
+  if (
+    title &&
+    item.type === "dynamic_tool" &&
+    isCodeEngineExecTool(item.toolName, item.nativeItemRef?.driver)
+  )
+    return title;
   if (title) return toolPresentation?.displayName ?? capitalizePhrase(title);
   switch (item.type) {
     case "reasoning":
@@ -917,8 +942,9 @@ function toWorkLogEntry(
     case "dynamic_tool":
       return {
         ...common,
-        toolTitle:
-          title ?? item.toolName ?? resolve(msg({ context: "noun, an agent tool call" })`Tool`),
+        toolTitle: isCodeEngineExecTool(item.toolName, item.nativeItemRef?.driver)
+          ? summary
+          : (title ?? item.toolName ?? resolve(msg({ context: "noun, an agent tool call" })`Tool`)),
         toolData: { input: item.input, output: item.output },
       };
     default:
@@ -3089,6 +3115,12 @@ function liveToolActivitySummary(
   windowsHost: boolean,
   resolve: M,
 ): string {
+  const item = activity.workEntry.structuredPayload;
+  if (
+    item?.type === "dynamic_tool" &&
+    isCodeEngineExecTool(item.toolName, item.nativeItemRef?.driver)
+  )
+    return activity.summary;
   const status = liveActivityToolStatus(activity.lifecycleStatus, presentTense);
   if (activity.workEntry.itemType === "reasoning") {
     return compactWorkEntryText(

@@ -235,9 +235,24 @@ export const getLocalEnvironmentBootstraps = DesktopIpc.makeSyncIpcMethod({
       }
       const { bootstrap, httpBaseUrl } = config.value;
       const runningDistro = config.value.runningDistro ?? null;
+      const instanceLabel = yield* instance.label;
+      const configuredWslLabel =
+        runningDistro === null ? undefined : config.value.env.T3CODE_ENVIRONMENT_LABEL?.trim();
+      const preserveCustomInstanceLabel =
+        runningDistro !== null &&
+        instanceLabel !== "WSL" &&
+        instanceLabel !== "WSL (default distro)" &&
+        instanceLabel.toLowerCase() !== `wsl (${runningDistro.toLowerCase()})`;
       bootstraps.push({
         id: instance.id,
-        label: runningDistro === null ? yield* instance.label : `WSL (${runningDistro})`,
+        label:
+          runningDistro === null
+            ? instanceLabel
+            : configuredWslLabel && configuredWslLabel.length > 0
+              ? configuredWslLabel
+              : preserveCustomInstanceLabel
+                ? instanceLabel
+                : `WSL (${runningDistro})`,
         runningDistro,
         httpBaseUrl: httpBaseUrl.href,
         wsBaseUrl: toWebSocketBaseUrl(httpBaseUrl),

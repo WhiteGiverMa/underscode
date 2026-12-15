@@ -5,7 +5,7 @@ import {
   toolGroupAction,
 } from "@t3tools/client-runtime/work-log/presentation";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
-import { isJavaScriptReplTool } from "@t3tools/shared/toolActivity";
+import { isCodeEngineExecTool, isJavaScriptReplTool } from "@t3tools/shared/toolActivity";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import type { MessageResolver } from "../../i18n/messages";
 import { type TimelineWorkEntry, type TimelineRow } from "./timelineRowContext";
@@ -155,7 +155,7 @@ ${{ input: JSON.stringify(input, null, 2) }}`),
   return blocks.length > 0 ? blocks.join("\n\n") : null;
 }
 
-export function workEntryIconName(workEntry: TimelineWorkEntry, m: M): WorkEntryIconName {
+export function workEntryIconName(workEntry: TimelineWorkEntry, m: M = mSource): WorkEntryIconName {
   if (workEntry.structuredPayload?.type === "notification") {
     if (workEntry.structuredPayload.outcome === "failed") return "circle-alert";
     const source = workEntry.structuredPayload.source;
@@ -189,7 +189,12 @@ export function workEntryIconName(workEntry: TimelineWorkEntry, m: M): WorkEntry
   if (workEntry.toolSurface) return workEntry.toolSurface;
   if (
     workEntry.structuredPayload?.type === "dynamic_tool" &&
-    isJavaScriptReplTool(workEntry.structuredPayload.toolName)
+    (isCodeEngineExecTool(
+      workEntry.structuredPayload.toolName,
+      workEntry.structuredPayload.nativeItemRef?.driver ??
+        workEntry.projectedItem?.item.nativeItemRef?.driver,
+    ) ||
+      isJavaScriptReplTool(workEntry.structuredPayload.toolName))
   )
     return "code";
   const toolPresentation = resolveWorkEntryToolPresentation(workEntry, undefined, m);

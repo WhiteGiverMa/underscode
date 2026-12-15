@@ -7818,7 +7818,15 @@
       "plural",
       {
         "other": [
-          ["term", "select", { "cr": "변경 요청", "mr": "병합 요청", "other": "풀 리퀘스트" }],
+          [
+            "term",
+            "select",
+            {
+              "cr": "변경 요청",
+              "mr": "병합 요청",
+              "other": "풀 리퀘스트"
+            }
+          ],
           " ",
           ["count"],
           "개"
@@ -12852,9 +12860,15 @@
   "3e42814d5a07cf27": "연결",
   "2fa87a620c5db1e0": "풀 리퀘스트 연결",
   "d623762e04508b76": [
-    { "i": 1, "v": "v" },
+    {
+      "i": 1,
+      "v": "v"
+    },
     " 님이 ",
-    { "i": 2, "v": "v" },
+    {
+      "i": 2,
+      "v": "v"
+    },
     "(으)로 병합하려고 합니다"
   ],
   "0c29d9cc83d6b7a4": "관리자 액세스를 저장할 수 없습니다",
@@ -14396,7 +14410,14 @@
   "90084d8fffa782d8": "내가 연결함",
   "d7ed527e069220cf": "이 스레드에서 생성됨",
   "8f6d43742110dd63": "에이전트가 연결함",
-  "a3d03da7c8b9912e": [{ "i": 1, "v": "v" }, " ", "연결됨"],
+  "a3d03da7c8b9912e": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "연결됨"
+  ],
   "3b86a20ad2f01d95": "스택에서 발견됨",
   "edd5611a96a67013": "무시됨",
   "3d6039f3e56f6448": "호스트 상태 대기 중",
@@ -14428,8 +14449,24 @@
   "4b45e056cfaefaf6": "스레드에서 제외",
   "5f029a6440de2840": "연결된 항목을 사용할 수 없음",
   "f4c3f09d10b451b3": "스레드의 환경을 사용할 수 없습니다.",
-  "d2645d42c8609ac7": [["count", "plural", { "other": [["count"], "개 연결됨"] }]],
-  "5b244ccb8a5d771e": [["count", "plural", { "other": [["count"], "개 열림"] }]],
+  "d2645d42c8609ac7": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개 연결됨"]
+      }
+    ]
+  ],
+  "5b244ccb8a5d771e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": [["count"], "개 열림"]
+      }
+    ]
+  ],
   "106c1bf3308a8c33": "지켜보는 중: 검사가 끝나거나, 누군가 댓글을 달거나, 브랜치가 충돌하면 에이전트가 깨어납니다",
   "15a560968264b0ed": "열기",
   "a4e0e1e0bad3dcd8": "연결된 풀 리퀘스트 없음",
@@ -15072,7 +15109,15 @@
   "e05df18a60c4310e": "공유 정책",
   "1a242d5421628927": "구독한 간격이 도래한 후 백그라운드 작업 실행 여부를 제어합니다.",
   "77fdf9a4e5c0285d": "백그라운드에서 원격 브랜치 상태를 새로 고칩니다.",
-  "f611fca39aa67e8f": [["count", "plural", { "other": "초" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "other": "초"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "제공자 상태 확인 간격",
   "bae66b38e31db722": "제공자 사용 가능 여부, 버전, 인증 상태를 새로 고칩니다. 모델 카탈로그 업데이트는 제공자 업데이트 확인을 따릅니다.",
   "4105164e21ea3baf": "호스트 전원 모니터",
@@ -18017,9 +18062,6 @@
   "f636a06002e8be68": "바로 종료",
   "3f661cf6f276edfa": "길게 누르기",
   "555bc7814e684f24": "두 번 누르기",
-  "99143ca58211f28b": "성공한 항목 숨기기",
-  "729aee320c60dae6": "모두 숨기기",
-  "4163cfa6a394f351": "Zen",
   "85ac30df7483e3fa": "상태만",
   "f3941fb9826ff5bc": "상태 및 메시지",
   "a6256e93c82bea1a": "모두",
@@ -18080,7 +18122,6 @@
   "707775b217e0ff0b": "보내기 단축키",
   "606a5e428d8689d7": "후속 메시지 동작",
   "a31a6194d7041928": "서브에이전트와 사이드 채팅을 여는 위치",
-  "9ef3a733ac26bb62": "채팅의 도구 호출",
   "a9790e6e86fd66cb": "화면 낭독기 알림",
   "b885cead8901c361": "화면 낭독기 창 제목",
   "6e01051c277edcf0": "응답 스트리밍",
@@ -18168,8 +18209,6 @@
   "8467ff4782eb3d00": "사이드 패널",
   "2843b5e02c1d158e": "메인 보기",
   "67ade6d93560c517": "화면 낭독기",
-  "f81a46ae2bdf1781": "에이전트가 실행하는 명령, 편집, 검색을 숨깁니다. 성공한 항목 숨기기는 실패를 남겨 둡니다. Zen은 최종 답변만 표시합니다. 승인, 질문, 오류는 항상 표시됩니다.",
-  "d9507e2ba61f5d8a": "채팅의 도구 호출 기본값으로 재설정",
   "c805c04e419a7bda": "화면 낭독기가 열린 스레드에서 듣는 내용입니다. 턴 시작, 응답 필요, 종료를 알립니다. 상태 및 메시지는 에이전트가 마지막 메시지 전에 작성한 내용을 추가하고, 모두는 각 단계를 추가합니다.",
   "968e6c674606ef15": "화면 낭독기 알림 기본값으로 재설정",
   "e105b889a58b66db": "앱을 전환할 때 화면 낭독기가 먼저 읽도록 창 제목을 스레드 상태(예: 승인 필요)와 이름으로 시작합니다. 작업 표시줄, 화면 공유, 시간 추적기에도 표시됩니다.",
@@ -20129,7 +20168,6 @@
   "cac7d70a0cd22347": "숨기기 접기 실행 중 모니터링 스레드 인박스 사이드바 선반 작업 중",
   "743dda5e37bdd614": "베타 폴더 프로젝트 트리 클래식 사이드바",
   "43eeee8c6cc810b8": "베타 단순 사이드바 폴더 행 여러 줄 브랜치 풀 리퀘스트 세부 정보",
-  "87826b0c9c56666e": "숨기기 도구 호출 명령 편집 검색 작업 로그 활동 조용한 채팅 젠 최종 답변만",
   "c5fe746ec731243f": "접근성 a11y 화면 낭독기 nvda jaws voiceover orca 내레이터 음성 알림 소리 내어 읽기 메시지 활동 단계",
   "6a6e92b79568d715": "접근성 a11y 화면 낭독기 nvda jaws voiceover orca 내레이터 창 제목 탭 제목 alt tab 작업 표시줄 스레드 상태 순서 작업 중 승인",
   "88a0f175a2ee5030": "베타 공유 게스트 초대 링크 팀원 지켜보기 T3 Connect 터널",
@@ -22296,8 +22334,24 @@
   "f98a3eced4876b0c": "취미와 생활",
   "99787fcc8906b220": "이모지",
   "9f218771174cc38d": "모노그램",
-  "d181b3bad4079daa": [["count", "plural", { "other": ["T3 피드백 ", ["count"], "건을 작성함"] }]],
-  "e7c9da1231bedb7a": [["count", "plural", { "other": ["T3 피드백 ", ["count"], "건 작성 시도"] }]],
+  "d181b3bad4079daa": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 피드백 ", ["count"], "건을 작성함"]
+      }
+    ]
+  ],
+  "e7c9da1231bedb7a": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 피드백 ", ["count"], "건 작성 시도"]
+      }
+    ]
+  ],
   "99d5c1ebf7b55fa5": [
     [
       "status",
@@ -22312,8 +22366,197 @@
       }
     ]
   ],
-  "7691b8f075264bbf": [["count", "plural", { "other": ["T3 도구 ", ["count"], "회 검색함"] }]],
-  "8da6d26f2524bdc3": [["count", "plural", { "other": ["T3 도구 검색 ", ["count"], "회 시도"] }]],
+  "7691b8f075264bbf": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 도구 ", ["count"], "회 검색함"]
+      }
+    ]
+  ],
+  "8da6d26f2524bdc3": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["T3 도구 검색 ", ["count"], "회 시도"]
+      }
+    ]
+  ],
+  "77cfcdf0c342b880": "세션 사용량",
+  "c76b30341f69d1a5": "입력 / 출력",
+  "7f3aee19a8eec228": ["입력 ", ["input"], " / 출력 ", ["output"], " 토큰"],
+  "1adfdd96198cbffa": "캐시 적중률",
+  "397d5702cad3a3dd": "비용",
+  "d0491cae0d477a73": "Thinking process",
+  "4baa19527f1fa2b9": "Think",
+  "24bd099886d7c66c": "Context",
+  "b2489e89336d3ac5": "Uncached",
+  "fba909f7151ca475": "Request in progress",
+  "8778fefa9886ef9e": "Total context input (uncached + read + write)",
+  "d8e463c59c12556f": "Prefix cache miss (0% hit)",
+  "36b98f7dba1cb684": "Cache read tokens and hit rate",
+  "318afdde6b153798": "Cache write tokens",
+  "f58fc3ead6fca690": "Output tokens (includes thinking)",
+  "0f4cb377f30536f8": "Request cost",
+  "9c49f3af6981fcdf": "Output throughput (tokens/s)",
+  "0ba9100ac25a75c3": "Request duration",
+  "31933c632b9fa56e": ["Worked ", ["duration"]],
+  "cb49673b45947296": "Completed",
+  "78f3f23a9f167c99": [["count"], " requests"],
+  "6d9e35f578d63286": "User",
+  "9e7efc7aa9e65225": "Assistant",
+  "d6ce7733a9f95c94": "Tool result",
+  "af8cf253663d2106": "System prompt",
+  "b9fbaa66e0d4cfe7": "System and tools",
+  "db32187778ba0cf4": ["Turn ", ["number"]],
+  "29f58b1010eb245a": "Unattributed",
+  "3e38a1728bc3bed7": "추론",
+  "82e3356ebdc2bca0": "Reconstructed history",
+  "eca07286affcc8d6": "Session details",
+  "25c6ecec7736869e": ["타임라인 상세도: ", ["preset"]],
+  "5a4988e07833fe75": "요청 카드: 켜짐",
+  "3724b203c6fd41c1": "요청 카드: 꺼짐",
+  "afe68f77181062a0": "타임라인 상세도",
+  "e90a5d84eaf5045d": "요청 카드 전환",
+  "b447d6cc43e835b5": "켜짐",
+  "241603ef5e500e0e": "코멘터리",
+  "ce7e66def2e69f2d": "끔",
+  "23246965362dfb72": "넘침 시",
+  "fa9792ed49a32fc5": "타임라인: 상세도 순환",
+  "e64ee6acfd18470d": "타임라인: 요청 카드 전환",
+  "809ffc98cbba4fcb": "요청 카드",
+  "08596098da1a7f14": "하단에서 접기",
+  "7f40d688f4953228": "세션 타임라인에 표시할 세부 수준을 선택합니다. 승인, 질문 및 오류는 항상 표시됩니다.",
+  "798baf010bfc580e": "타임라인 상세도를 기본값으로 재설정",
+  "91472e663033e920": [["preset"], ":"],
+  "ea7b3496edb9b3bb": "각 모델 요청의 사고 과정, 도구 호출 및 토큰 사용량을 요청 카드로 묶습니다.",
+  "fa04bd1bb1236aa4": "요청 카드를 기본값으로 재설정",
+  "b70161807d1d8e4f": "펼쳐진 활동 블록이 화면 하단 가장자리를 넘어갈 때 하단에 빠른 접기 버튼을 표시합니다.",
+  "6a02178bd4e17abb": "하단에서 접기를 기본값으로 재설정",
+  "2418e32afde270c2": "접기",
+  "b6ea4a10ee70ff5d": "타임라인 요청 카드 사용량 작업 로그",
+  "d54573db30385026": "타임라인 하단 접기 끔 넘침 항상",
+  "6017d3dd6cbd239f": "길게 눌러 중지",
+  "d5e4a9aa183b9e3f": "타임라인에서 찾기",
+  "e8c8cb88b1b5598b": "중지는 현재 턴과 해당 백그라운드 작업을 중단합니다.",
+  "2c7a1c1033e31709": "표시 위치:",
+  "ff5854aa02574f5e": "왼쪽",
+  "211ff80603fc2216": "가운데",
+  "1489d709f5d74bca": "오른쪽",
+  "155057f66b03160d": "스타일:",
+  "4c44b3387b645081": "간결",
+  "0a885c392172b070": "필",
+  "17b875b68b15c9d7": "끝까지 스크롤",
+  "fc2d0ff1ecbcc05e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["사용자에게 ", ["count"], "번 알림"],
+        "other": ["사용자에게 ", ["count"], "번 알림"]
+      }
+    ]
+  ],
+  "270535ede02d5a14": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["사용자에게 ", ["count"], "번 알림 시도"],
+        "other": ["사용자에게 ", ["count"], "번 알림 시도"]
+      }
+    ]
+  ],
+  "d98137e526dfbb4d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "사용자에게 알림",
+        "declined": "사용자 알림 거부됨",
+        "failed": "사용자 알림 실패",
+        "inProgress": "사용자에게 알리는 중",
+        "other": "사용자에게 알리는 중",
+        "stopped": "사용자 알림 중지됨"
+      }
+    ]
+  ],
+  "fa1acaf626433c37": "에이전트 알림",
+  "817dfe5975e5d1c8": "작업 표시줄 주의 알림을 기본값으로 재설정",
+  "7fd63f7217834352": "작업 표시줄 주의 알림",
+  "0ca780eb2b54bb2c": "에이전트 콕 찌르기 알림을 기본값으로 재설정",
+  "2834547fc102d448": "에이전트 콕 찌르기 알림",
+  "f58f621806f960f6": "창이 비활성 상태일 때 스레드가 완료되거나 실패하거나 승인 또는 입력을 기다리면 작업 표시줄 아이콘을 깜빡이고 시스템 알림음을 울립니다.",
+  "e772f98ac8e28673": "에이전트가 사용자의 확인이 필요할 때 소리, 알림, 작업 표시줄 깜빡임으로 명시적인 콕 찌르기 알림을 보낼 수 있도록 허용합니다.",
+  "f40e83209cb4c1f0": "작업 표시줄 깜빡임 독 벨 소리 비활성 완료 입력 승인 실패 주의",
+  "7c7b8381e411e437": "콕 찌르기 poke 알림 주의 에이전트 도구 소리 작업 표시줄",
+  "7c2996d9d5b368c2": [["count"], "개 작업"],
+  "420d636ca848b841": ["웨이브 ", ["wave"]],
+  "315a5a9d757eb279": "Code Engine 소스 코드",
+  "735a55c3c72f005f": "Code Engine 출력",
+  "659daa565f6092db": "출력 복사",
+  "781a540523f29026": "(출력 없음)",
+  "ff10f1d74de2e57d": "트레이스 접기",
+  "968c5d9dcb42d444": ["다른 ", ["count"], "개 트레이스 펼치기"],
+  "318f19986a2c177b": ["이전 트레이스 ", ["count"], "개 생략됨"],
+  "c6f40dc8fb84f5f5": ["종료 코드 ", ["code"]],
+  "0452027d25cecd99": "명령 출력",
+  "2a114c4f5385d50d": "출력을 불러오는 중…",
+  "5d3da5cb08b16c80": ["출력을 불러올 수 없습니다: ", ["error"]],
+  "31d0ce6c2ab239dd": ["(출력 없음, 종료 코드 ", ["code"], ")"],
+  "24656ba7ebeeb843": "출력을 복사하는 중 클립보드 API를 사용할 수 없습니다.",
+  "a0545b5a7915aa9c": "출력을 클립보드에 복사하지 못했습니다.",
+  "14374bf4b44ea64c": "코드를 복사하는 중 클립보드 API를 사용할 수 없습니다.",
+  "5f5cb4cbeefe67a0": "코드를 클립보드에 복사하지 못했습니다.",
+  "754941db1678adf8": "실행",
+  "808fcfd88b6b94c3": "코드 보기",
+  "b80e9713e39ec97d": ["출력 ", ["count"], "줄"],
+  "12116081ceccc778": ["스킬 ", ["path"], " 읽음 외 ", ["count"], "개"],
+  "0d6a8b3e56a20c4e": ["스킬 ", ["path"], " 읽음"],
+  "a8741f5db9d12e7a": "그룹화",
+  "dbb9037afdecdce9": "전체 펼침",
+  "a55c8d86c4596364": "사고 과정과 도구 호출을 접을 수 있는 활동 블록으로 묶습니다.",
+  "c8cc7f5029f84ef0": "사고 과정과 도구 호출을 인라인으로 표시하고 출력은 접어 둡니다.",
+  "eb87e2c1962cf8d9": "셸 출력, 편집, 사고 과정을 포함한 모든 활동을 인라인으로 펼쳐 표시합니다.",
+  "9bd8769988bcc967": "표시",
+  "452e5c893507735f": "어시스턴트의 중간 설명을 캔버스에 그대로 두거나 그룹화 모드일 때 활동과 함께 묶습니다.",
+  "951cf9bd66b5d708": "설명 위치를 기본값으로 재설정",
+  "e762c9ce840ac08b": "채팅의 도구 호출 명령 편집 검색 작업 로그 활동 그룹화 펼침 전체 그룹 접기",
+  "20cebf648e96bf67": "타임라인 설명 표시 그룹화 어시스턴트 업데이트",
+  "fe5a2e3b10fd8f07": "Core capabilities packaged as built-in extensions. They stay installed and expose extension points to the workspace.",
+  "a2a625a7573906f7": "Built-in",
+  "59f8d9dbdf8d6215": "Always on",
+  "c45308ac76639e7d": "Provides:",
+  "f41fbfb47a1f29c7": "Uses:",
+  "7d5e182467672d61": "Extensions",
+  "55f4fdf478dbcfc9": "extensions plugins built-in floating dock bottom collapse extension points",
+  "4022ef902af0bf61": "Timeline Floating Dock",
+  "c80e5dce419ce602": "extensions plugins floating dock pills slots layout direction reset",
+  "a687551b95a91cbc": "Bottom Boundary Collapse",
+  "81867eb8da70ca5a": "extensions plugins bottom boundary collapse off overflow always dock",
+  "2c3185562a414aea": "Shows a quick collapse pill in the floating dock when an expanded activity block spans past the bottom edge of the viewport.",
+  "648bedd723ded339": "Reset bottom boundary collapse to default",
+  "a4a1227ce75cebfa": "Manages the left, center, and right floating pill slots, stacking direction, and persisted layout at the bottom of the timeline.",
+  "8d072963b1de2e35": "Reset layout",
+  "2f9e285dc2241665": "Vertical",
+  "c5a6f76617c40874": "Horizontal",
+  "8c7c5f0051b11d9b": "Empty",
+  "16ee678ffb16c960": "가로",
+  "1d6bcc11f9e5ed16": "뒤로 이동",
+  "87d6061182df8bb4": "세로",
+  "8beffd98c6abbfdf": "앞으로 이동",
+  "a1b8c4e5f0b9502a": "레이아웃:",
+  "e5c95e2f9535f66e": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["도구 호출 ", ["count"], "회"]
+      }
+    ]
+  ],
   "0bbbf11cb77ddc50": [
     [
       "status",

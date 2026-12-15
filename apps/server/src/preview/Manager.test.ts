@@ -43,7 +43,9 @@ it.layer(layer)("PreviewManager", (it) => {
       const manager = yield* PreviewManager.PreviewManager;
       const collector = yield* collectEvents;
 
+      expect(yield* manager.hasOpenSessions).toBe(false);
       const snapshot = yield* manager.open({ threadId, url: "localhost:5173" });
+      expect(yield* manager.hasOpenSessions).toBe(true);
       expect(snapshot.tabId.startsWith("tab_")).toBe(true);
       expect(snapshot.navStatus._tag).toBe("Loading");
       if (snapshot.navStatus._tag === "Loading") {

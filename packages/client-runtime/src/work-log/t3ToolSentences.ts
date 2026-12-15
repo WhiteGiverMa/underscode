@@ -2025,4 +2025,21 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
         )}`,
     },
   ],
+  [
+    "Notify\nNotifying\nNotified\nthe user",
+    {
+      detail: ({ status }: { status: string }) =>
+        msg`${select(
+          { status },
+          {
+            inProgress: "Notifying the user",
+            completed: "Notified the user",
+            failed: "Failed to notify the user",
+            declined: "Declined to notify the user",
+            stopped: "Stopped notifying the user",
+            other: "Notifying the user",
+          },
+        )}`,
+    },
+  ],
 ]);

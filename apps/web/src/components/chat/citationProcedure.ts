@@ -114,12 +114,17 @@ export function resolveCitationPhase(input: {
   // The history store can hold the message a render before the entries do.
   if (!source) return { _tag: "loading" };
   if (source.kind === "message" && source.message.role !== "assistant") return { _tag: "failed" };
-  const row = input.rows.find(
-    (candidate) =>
-      (candidate.kind === "message" && candidate.message.id === input.messageId) ||
-      ((candidate.kind === "sent-message" || candidate.kind === "proposed-plan") &&
-        candidate.id === input.messageId),
-  );
+  const row =
+    input.rows.find(
+      (candidate) =>
+        (candidate.kind === "message" && candidate.message.id === input.messageId) ||
+        ((candidate.kind === "sent-message" || candidate.kind === "proposed-plan") &&
+          candidate.id === input.messageId),
+    ) ??
+    input.rows.find(
+      (candidate) =>
+        candidate.kind === "request-hop" && candidate.reply?.message.id === input.messageId,
+    );
   if (row) return { _tag: "ready", rowId: row.id };
   return { _tag: "expanding" };
 }

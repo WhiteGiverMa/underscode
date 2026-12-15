@@ -1,4 +1,5 @@
-import { T, Var, useGT } from "gt-react";
+import { T, Var, useGT, useMessages } from "gt-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type {
   EnvironmentId,
@@ -29,7 +30,10 @@ import { useRenderedAppearance } from "../../hooks/useTheme";
 import { cn } from "../../lib/utils";
 import { useDiffThemeName } from "../../lib/diffRendering";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
+import { toolCallDiff } from "../../lib/toolCallDiff";
+import { useThreadCheckpointSummaries } from "../../state/entities";
 import { useTurnItemDetail } from "../../state/queries";
+import type { TurnDiffSummary } from "../../types";
 import { Button } from "../ui/button";
 import ChatMarkdown from "../ChatMarkdown";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
@@ -46,6 +50,7 @@ import {
   fileReadNotFoundText,
   fileSearchInspectorShowsPattern,
   labelNamesFile,
+  resolveFileChangeCheckpointFallback,
 } from "./V2ItemInspector.logic";
 
 interface V2ItemInspectorProps {
@@ -54,6 +59,7 @@ interface V2ItemInspectorProps {
   readonly cwd?: string | undefined;
   readonly workspaceRoot?: string | undefined;
   readonly onOpenToolDiff?: ((target: ToolCallDiffTarget) => void) | undefined;
+  readonly checkpoints?: ReadonlyArray<TurnDiffSummary> | undefined;
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
   readonly source?: TurnItemSource | undefined;
   readonly rowLabel?: string | undefined;
@@ -133,7 +139,7 @@ function StructuredValue({
   );
 }
 
-function useFetchedTurnItem(
+export function useFetchedTurnItem(
   projectedItem: OrchestrationV2ProjectedTurnItem,
   environmentId: EnvironmentId,
   source: TurnItemSource | undefined,
@@ -141,7 +147,12 @@ function useFetchedTurnItem(
 ) {
   const gt = useGT();
   const wireItem = projectedItem.item;
-  const fetches = !skip && turnItemNeedsDetailFetch(wireItem);
+  const needsFileChangeDiffFetch =
+    wireItem.type === "file_change" &&
+    !wireItem.diffStr?.trim() &&
+    wireItem.oldStr === undefined &&
+    wireItem.newStr === undefined;
+  const fetches = !skip && (turnItemNeedsDetailFetch(wireItem) || needsFileChangeDiffFetch);
   const detail = useTurnItemDetail(
     fetches
       ? {
@@ -157,6 +168,7 @@ function useFetchedTurnItem(
   const item = fetchedItem?.type === wireItem.type ? fetchedItem : wireItem;
   return {
     item,
+    detailPending: fetches && detail.isPending,
     output: {
       output: turnItemOutputText(item),
       images: turnItemOutputImages(item),
@@ -183,7 +195,9 @@ interface ToolOutputState {
   readonly onImageExpand?: ((preview: ExpandedImagePreview) => void) | undefined;
 }
 
-function ToolOutputImages(props: ToolOutputState) {
+export function ToolOutputImages(
+  props: Pick<ToolOutputState, "images" | "environmentId" | "onImageExpand">,
+) {
   const gt = useGT();
   return props.images.map((resource) => (
     <ChatMarkdownAssetImage
@@ -375,8 +389,116 @@ function ToolCallBody(
   );
 }
 
+function stripSingleFileDiffHeaders(patch: string): string {
+  const lines = patch.split(/\r?\n/);
+  const firstHunkIndex = lines.findIndex((line) => line.startsWith("@@"));
+  if (firstHunkIndex <= 0) return patch;
+  const headerOnly = lines
+    .slice(0, firstHunkIndex)
+    .every(
+      (line) =>
+        line.startsWith("diff --git ") ||
+        line.startsWith("Index: ") ||
+        line.startsWith("=== ") ||
+        line.startsWith("--- ") ||
+        line.startsWith("+++ ") ||
+        line.startsWith("new file mode ") ||
+        line.startsWith("deleted file mode ") ||
+        line.startsWith("old mode ") ||
+        line.startsWith("new mode ") ||
+        line.startsWith("index ") ||
+        line.startsWith("similarity index ") ||
+        line.startsWith("rename from ") ||
+        line.startsWith("rename to "),
+    );
+  return headerOnly ? lines.slice(firstHunkIndex).join("\n") : patch;
+}
+
+function FileChangeCompactDiff(props: {
+  readonly item: Extract<OrchestrationV2TurnItem, { type: "file_change" }>;
+  readonly preview: ReturnType<typeof toolCallDiff>;
+  readonly singleFileHeaderShown: boolean;
+}) {
+  const { patch, content } = props.preview;
+  const trimmedPatch = patch?.trim() ?? "";
+  if (trimmedPatch.length > 0) {
+    const displayPatch =
+      props.singleFileHeaderShown && (props.item.changes?.length ?? 0) <= 1
+        ? stripSingleFileDiffHeaders(trimmedPatch)
+        : trimmedPatch;
+    const lines = displayPatch.split(/\r?\n/);
+    const hasDiffSyntax = lines.some(
+      (line) =>
+        line.startsWith("@@") ||
+        line.startsWith("diff --git ") ||
+        line.startsWith("+++ ") ||
+        line.startsWith("--- "),
+    );
+    if (!hasDiffSyntax && props.item.status === "failed") {
+      return <StructuredValue value={trimmedPatch} />;
+    }
+    const seenLineCounts = new Map<string, number>();
+    const keyedLines = lines.map((line) => {
+      const seen = (seenLineCounts.get(line) ?? 0) + 1;
+      seenLineCounts.set(line, seen);
+      return { key: `${seen}:${line}`, line };
+    });
+    return (
+      <pre
+        data-file-change-diff
+        className={cn(
+          "max-h-72 overflow-auto rounded-md border border-border/50 bg-code/60 py-1.5 group-data-[density=compact]/tool-card:rounded-none group-data-[density=compact]/tool-card:border-0 group-data-[density=compact]/tool-card:bg-transparent",
+          monoClassName,
+        )}
+      >
+        {keyedLines.map(({ key, line }) => {
+          const isAdd = line.startsWith("+") && !line.startsWith("+++ ");
+          const isDel = line.startsWith("-") && !line.startsWith("--- ");
+          const isHunk = line.startsWith("@@");
+          const isFileHeader =
+            line.startsWith("diff --git ") ||
+            line.startsWith("Index: ") ||
+            line.startsWith("--- ") ||
+            line.startsWith("+++ ");
+          return (
+            <div
+              key={key}
+              className={cn(
+                "px-2",
+                isAdd
+                  ? "bg-diff-addition/10 text-diff-addition"
+                  : isDel
+                    ? "bg-diff-deletion/10 text-diff-deletion"
+                    : isHunk || isFileHeader
+                      ? "text-muted-foreground"
+                      : "text-foreground/85",
+              )}
+            >
+              {line || " "}
+            </div>
+          );
+        })}
+      </pre>
+    );
+  }
+  if (content.length > 0) {
+    return (
+      <div className="space-y-1.5" data-file-change-diff>
+        {content.map((section) => (
+          <div key={section.label} className="space-y-0.5">
+            <div className="text-2xs text-muted-foreground">{section.label}</div>
+            <StructuredValue value={section.text} />
+          </div>
+        ))}
+      </div>
+    );
+  }
+  return null;
+}
+
 export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspectorProps) {
   const gt = useGT();
+  const m = useMessages();
   // Command rows stream their output, including the final output, from the server.
   const environmentStreamsOutput = useCommandOutputStreaming(props.environmentId);
   const streamsOutput =
@@ -391,8 +513,30 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
     streamsOutput,
   );
   const item = fetched.item;
+  const threadCheckpointRef =
+    item.type === "file_change" && props.checkpoints === undefined
+      ? scopeThreadRef(props.environmentId, props.projectedItem.sourceThreadId)
+      : null;
+  const atomCheckpoints = useThreadCheckpointSummaries(threadCheckpointRef);
+  const effectiveCheckpoints = props.checkpoints ?? atomCheckpoints;
   const filePaths =
     item.type === "file_change" ? fileChangeInspectorPaths(item, props.workspaceRoot) : null;
+  const fileChangePreview =
+    item.type === "file_change" ? toolCallDiff(item, props.workspaceRoot, m) : null;
+  const hasInlineFileDiff =
+    fileChangePreview !== null &&
+    (Boolean(fileChangePreview.patch?.trim()) || fileChangePreview.content.length > 0);
+  const checkpointFallback =
+    item.type === "file_change" && !hasInlineFileDiff
+      ? resolveFileChangeCheckpointFallback({
+          item,
+          workspaceRoot: props.workspaceRoot,
+          checkpoints: effectiveCheckpoints,
+        })
+      : null;
+  const canOpenFileDiff =
+    Boolean(props.onOpenToolDiff) &&
+    (fetched.detailPending || hasInlineFileDiff || checkpointFallback !== null);
   const showFileChangeCounts =
     item.type === "file_change" && (item.additions !== undefined || item.deletions !== undefined);
   const rowNamesFile =
@@ -404,7 +548,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
       {item.type === "reasoning" && (item.text || outputState.pending || outputState.error) ? (
         <div className="space-y-1.5">
           {item.text ? (
-            <div className="rounded-md border border-border/45 bg-muted/15 p-2 italic text-muted-foreground">
+            <div className="italic text-muted-foreground">
               <ChatMarkdown
                 text={item.text}
                 cwd={props.cwd}
@@ -457,7 +601,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
               {filePaths.filePath}
             </div>
           ) : null}
-          {showFileChangeCounts || props.onOpenToolDiff ? (
+          {showFileChangeCounts || canOpenFileDiff ? (
             <div className="flex items-center gap-2">
               {showFileChangeCounts ? (
                 <span
@@ -472,7 +616,7 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
                   </span>
                 </span>
               ) : null}
-              {props.onOpenToolDiff ? (
+              {canOpenFileDiff ? (
                 <Button
                   size="xs"
                   variant="outline"
@@ -481,6 +625,9 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
                       threadId: props.projectedItem.sourceThreadId,
                       itemId: props.projectedItem.sourceItemId,
                       revision: turnItemDetailRevision(item),
+                      ...(!fetched.detailPending && !hasInlineFileDiff && checkpointFallback
+                        ? { fallbackTurnDiff: checkpointFallback }
+                        : {}),
                     })
                   }
                 >
@@ -489,8 +636,12 @@ export const V2ItemInspector = memo(function V2ItemInspector(props: V2ItemInspec
               ) : null}
             </div>
           ) : null}
-          {item.status === "failed" && item.diffStr?.trim() ? (
-            <StructuredValue value={item.diffStr} />
+          {fileChangePreview ? (
+            <FileChangeCompactDiff
+              item={item}
+              preview={fileChangePreview}
+              singleFileHeaderShown={Boolean(filePaths.filePath)}
+            />
           ) : null}
         </div>
       ) : null}

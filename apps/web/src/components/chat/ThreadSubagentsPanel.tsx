@@ -87,6 +87,11 @@ import { phaseElapsed } from "./ThreadLineageWorkflowRow";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { EnvironmentSubagentAvatar } from "./V2LifecycleRow";
 import {
+  findSubagentTurnItemId,
+  findTimelineRow,
+  scrollToTimelineItem,
+} from "./timelineItemLocator";
+import {
   resolvePanelSubagentStopTarget,
   toSubagentElapsedInput,
   type PanelSubagentStopTarget,
@@ -119,6 +124,13 @@ interface PanelCtxValue {
   readonly canOperateWorkflow: boolean;
   readonly openSideThread: (threadId: ThreadId, intent: SideThreadOpenIntent) => void;
   readonly openInMain: (threadId: ThreadId) => void;
+  readonly locateSubagentOptions: (matcher: {
+    readonly subagentId?: string | null | undefined;
+    readonly childThreadId?: ThreadId | null | undefined;
+  }) => {
+    readonly canLocateInTimeline?: (() => boolean) | undefined;
+    readonly onLocateInTimeline?: (() => void) | undefined;
+  };
   readonly stopTarget: (stopKey: string, target: PanelSubagentStopTarget) => void;
 }
 
@@ -183,7 +195,7 @@ function RowActionButton(props: {
   );
 }
 
-function SubagentRowTrailing(props: {
+export function SubagentRowTrailing(props: {
   readonly status: ThreadSubagentOverviewRow["status"];
   readonly active: boolean;
   readonly attention?: string | null;
@@ -222,7 +234,7 @@ function SubagentRowTrailing(props: {
   );
 }
 
-function SubagentRowLayout(props: {
+export function SubagentRowLayout(props: {
   readonly rowId?: string;
   readonly depth: number;
   readonly rail?: boolean;
@@ -411,7 +423,14 @@ function RemoteSubagentRow(props: {
           ) : null
         }
         updatedAt={!row.active && row.updatedAt ? DateTime.formatIso(row.updatedAt) : null}
-        triggerProps={opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : null}
+        triggerProps={
+          opener
+            ? trigger(opener.open, {
+                panel: opener.mode === "linked",
+                ...ctx.locateSubagentOptions({ subagentId: subagent.id }),
+              })
+            : null
+        }
         tooltip={
           <TooltipPopup side="left">
             <span className="block font-medium">{title}</span>
@@ -510,8 +529,16 @@ function SubagentRowItem(props: {
     stopTarget?.kind === "workflow"
       ? stopTarget.input.subagentId
       : (childThreadId ?? subagent?.id ?? row.key);
-  const openTrigger = (id: ThreadId | null) =>
-    id !== null ? trigger((intent) => ctx.openSideThread(id, intent)) : null;
+  const openTrigger = (id: ThreadId | null, targetSubagentId?: string | null) =>
+    id !== null
+      ? trigger(
+          (intent) => ctx.openSideThread(id, intent),
+          ctx.locateSubagentOptions({
+            subagentId: targetSubagentId ?? subagent?.id,
+            childThreadId: id,
+          }),
+        )
+      : null;
   const openDot = (id: ThreadId | null) =>
     id !== null && ctx.openSurfaceIds.has(`thread:${id}`) ? (
       <span className="size-1.5 shrink-0 rounded-full bg-primary/70" />
@@ -813,13 +840,30 @@ function SubagentRowItem(props: {
   );
 }
 
-export function ThreadSubagentsPanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+export function ThreadSubagentsPanel({
+  threadRef,
+  onLocateTimelineEntry,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onLocateTimelineEntry?: ((entryId: string) => void) | undefined;
+}) {
   const configs = useServerConfigs();
   if (configs.get(threadRef.environmentId) === undefined) return null;
-  return <EnabledThreadSubagentsPanel threadRef={threadRef} />;
+  return (
+    <EnabledThreadSubagentsPanel
+      threadRef={threadRef}
+      onLocateTimelineEntry={onLocateTimelineEntry}
+    />
+  );
 }
 
-function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
+function EnabledThreadSubagentsPanel({
+  threadRef,
+  onLocateTimelineEntry,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onLocateTimelineEntry?: ((entryId: string) => void) | undefined;
+}) {
   const gt = useGT();
   const m = useMessages();
   const navigate = useNavigate();
@@ -952,6 +996,21 @@ function EnabledThreadSubagentsPanel({ threadRef }: { readonly threadRef: Scoped
             if (target === "panel") focusOpenedPanelThread(threadRef, targetThreadId);
           },
           openInMain,
+          locateSubagentOptions: (matcher) => {
+            const itemId = findSubagentTurnItemId(projection?.turnItems, matcher);
+            if (itemId === undefined) return {};
+            return {
+              canLocateInTimeline: () =>
+                onLocateTimelineEntry !== undefined || findTimelineRow(threadId, itemId) !== null,
+              onLocateInTimeline: () => {
+                if (onLocateTimelineEntry) {
+                  onLocateTimelineEntry(itemId);
+                  return;
+                }
+                scrollToTimelineItem(threadId, itemId);
+              },
+            };
+          },
           stopTarget: (stopKey, target) => void stopTarget(stopKey, target),
         }}
       >

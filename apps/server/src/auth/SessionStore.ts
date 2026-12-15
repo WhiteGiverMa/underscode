@@ -485,6 +485,7 @@ export class SessionStore extends Context.Service<
     ) => Effect.Effect<number, SessionCredentialInternalError>;
     readonly markConnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
     readonly markDisconnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
+    readonly connectedSocketCount: Effect.Effect<number>;
   }
 >()("t3/auth/SessionStore") {}
 
@@ -705,6 +706,14 @@ const make = Effect.gen(function* () {
       ),
       Effect.withSpan("SessionStore.markDisconnected"),
     );
+
+  const connectedSocketCount = Ref.get(connectedSessionsRef).pipe(
+    Effect.map((sessions) => {
+      let count = 0;
+      for (const sockets of sessions.values()) count += sockets;
+      return count;
+    }),
+  );
 
   const encodeClaims = Schema.encodeEffect(Schema.fromJsonString(SessionClaims));
   const signClaims = Effect.fnUntraced(function* (claims: SessionClaims) {
@@ -1355,6 +1364,7 @@ const make = Effect.gen(function* () {
     revokeByProofKey,
     markConnected,
     markDisconnected,
+    connectedSocketCount,
   });
 });
 

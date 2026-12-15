@@ -6,6 +6,8 @@ import * as NodeUtil from "node:util";
 import { pipe } from "effect/Function";
 
 import type { UsageRecord } from "@t3tools/provider-core/server/usage";
+import type { SessionPromptSnapshot } from "@t3tools/contracts";
+import { antigravityManagedPath, antigravityProfileRoot } from "../acp/AntigravityProfilePaths.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -268,6 +270,80 @@ function blob(value: unknown): Uint8Array {
   return value;
 }
 
+/** ChatModelMetadata.message_prompts is ordered. Its native window estimate and billed input have different denominators. */
+export function decodeAntigravityPromptSnapshot(data: Uint8Array): SessionPromptSnapshot | null {
+  const chat = nested(fields(data), 1);
+  const window = nested(nested(chat, 9), 10);
+  const usedTokens = numberAt(window, 1);
+  if (!usedTokens) return null;
+  const messages: Array<SessionPromptSnapshot["messages"][number]> = [];
+  for (const value of chat.get(2) ?? []) {
+    const msg = fields(blob(value));
+    const source = numberAt(msg, 2);
+    const kind =
+      msg.has(7) || source === 4
+        ? "toolResult"
+        : msg.has(6)
+          ? "toolCall"
+          : source === 1
+            ? "user"
+            : source === 2
+              ? "assistant"
+              : source === 5
+                ? "system"
+                : source === 6
+                  ? "context"
+                  : "other";
+    messages.push({
+      position: messages.length + 1,
+      kind,
+      tokens: msg.has(4) ? numberAt(msg, 4) : null,
+    });
+  }
+  const systemGroups = (nested(window, 3).get(1) ?? []).flatMap((bytes) => {
+    const group = fields(blob(bytes));
+    if (numberAt(group, 3) !== 1 || numberAt(group, 2) === 7) return [];
+    const name = textAt(group, 1);
+    return name && group.has(4) ? [{ name, tokens: numberAt(group, 4) }] : [];
+  });
+  return { usedTokens, maxTokens: numberAt(window, 4) || null, messages, systemGroups };
+}
+
+export const readAntigravityPromptSnapshot = Effect.fn("readAntigravityPromptSnapshot")(function* (
+  profile: string,
+  sessionId: string,
+) {
+  if (!Schema.is(Schema.String.check(Schema.isUUID(4)))(sessionId)) return null;
+  const file = yield* Effect.promise(async () => {
+    const root = await antigravityProfileRoot(profile);
+    return (
+      root &&
+      (await antigravityManagedPath(
+        root,
+        ["antigravity-acp", "conversations", `${sessionId}.db`],
+        "file",
+      ))
+    );
+  });
+  if (!file) return null;
+  return yield* Effect.try({
+    try: () => {
+      const db = new NodeSqlite.DatabaseSync(file.path, { readOnly: true });
+      try {
+        const row = db
+          .prepare(
+            "SELECT CASE WHEN length(data) <= 33554432 THEN data END AS data FROM gen_metadata ORDER BY idx DESC LIMIT 1",
+          )
+          .get() as { data?: unknown } | undefined;
+        return row?.data instanceof Uint8Array ? decodeAntigravityPromptSnapshot(row.data) : null;
+      } finally {
+        db.close();
+      }
+    },
+    catch: (cause) => new AntigravityDatabaseDecodeError({ path: file.path, cause }),
+  }).pipe(Effect.orElseSucceed(() => null));
+});
+
 export interface UsageCandidate {
   record: UsageRecord;
   modelId: number;
@@ -419,6 +495,11 @@ const readDatabase = Effect.fn("readDatabase")(function* (
   );
 });
 
+// Antigravity's ModelUsage is proto3, so a zero cache-read counter (field 5) is omitted on the
+// wire rather than encoded explicitly; any record that reports input tokens reports cache reads.
+const hasAntigravityInputUsage = (totals: UsageRecord["totals"]): boolean =>
+  totals.uncachedInputTokens + totals.cachedInputTokens + totals.cacheCreationTokens > 0;
+
 function usageCandidates(
   sessionId: string,
   generations: ReadonlyArray<{ idx: number; entry: Metadata }>,
@@ -470,6 +551,7 @@ function usageCandidates(
           timestampMs: entry.timestampMs ?? trajectoryTimestamp ?? fallbackTimestamp,
           model,
           totals,
+          ...(hasAntigravityInputUsage(totals) ? { cacheReadReported: true } : {}),
           reportedCostUsd: null,
           speed: "standard",
           dedupeKey: keys[0] ?? `antigravity:${sessionId}:${source}:${index}:${usageIndex}`,
@@ -686,19 +768,21 @@ export function decodeAntigravityUsageCache(document: unknown): Map<string, Cach
         valid = false;
         break;
       }
+      const totals = {
+        uncachedInputTokens,
+        cachedInputTokens,
+        cacheCreationTokens,
+        outputTokens,
+        reasoningTokens,
+      };
       candidates.push({
         record: {
           provider: "antigravity",
           sessionId,
           timestampMs,
           model,
-          totals: {
-            uncachedInputTokens,
-            cachedInputTokens,
-            cacheCreationTokens,
-            outputTokens,
-            reasoningTokens,
-          },
+          totals,
+          ...(hasAntigravityInputUsage(totals) ? { cacheReadReported: true } : {}),
           reportedCostUsd: null,
           speed: "standard",
           dedupeKey,
@@ -769,6 +853,9 @@ const resolveCandidates = Effect.fn("readAntigravityUsage.resolveCandidates")(fu
       ...first.record,
       model: bestModel.record.model,
       timestampMs: bestTime.record.timestampMs,
+      ...(target.record.cacheReadReported || source.record.cacheReadReported
+        ? { cacheReadReported: true }
+        : {}),
       totals: {
         uncachedInputTokens: Math.max(x.uncachedInputTokens, y.uncachedInputTokens),
         cachedInputTokens: Math.max(x.cachedInputTokens, y.cachedInputTokens),

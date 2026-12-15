@@ -1,8 +1,10 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { AuthDiagnosticsReadScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { type ComponentProps, useLayoutEffect } from "react";
 import { useIncrementalTimelineEntries } from "../../hooks/useIncrementalTimelineEntries";
 import type { TimelineEntriesInput, TimelineEntry } from "../../session-logic";
-import { useTimelineVisibleTurnItems } from "../../state/entities";
+import { useThreadShell, useTimelineVisibleTurnItems } from "../../state/entities";
+import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
 import {
   peekRememberedThreadTimeline,
   rememberReadyThreadTimeline,
@@ -10,6 +12,7 @@ import {
   timelineHasEphemeralPreviewUrls,
 } from "../ChatView.logic";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { sessionUsageQuery } from "./ThreadDetailsUsage";
 
 /**
  * The timeline with the streamed text. ChatView reads the thread through its quiet
@@ -37,6 +40,23 @@ export function ThreadTimeline({
 }) {
   const visibleTurnItems = useTimelineVisibleTurnItems(threadDetailRef);
   const remembered = peekRememberedThreadTimeline<ReadonlyArray<TimelineEntry>>(activeThreadKey);
+  const canReadDiagnostics = useEnvironmentScope(
+    threadDetailRef?.environmentId ?? null,
+    AuthDiagnosticsReadScope,
+  );
+  const providerThreadId = useThreadShell(threadDetailRef)?.activeProviderThreadId;
+  const sessionUsage = useEnvironmentQuery(
+    canReadDiagnostics && threadDetailRef && providerThreadId
+      ? sessionUsageQuery({
+          environmentId: threadDetailRef.environmentId,
+          input: {
+            threadId: threadDetailRef.threadId,
+            providerThreadId,
+            requests: true,
+          },
+        })
+      : null,
+  );
   const serverEntries = useIncrementalTimelineEntries(
     activeThreadKey,
     {
@@ -60,6 +80,12 @@ export function ThreadTimeline({
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
   return (
-    <MessagesTimeline {...timelineProps} syncing={syncing} timelineEntries={displayedEntries} />
+    <MessagesTimeline
+      {...timelineProps}
+      sessionProviderThreadId={providerThreadId}
+      sessionRequests={sessionUsage.data?.requests ?? null}
+      syncing={syncing}
+      timelineEntries={displayedEntries}
+    />
   );
 }

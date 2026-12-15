@@ -25,13 +25,21 @@ import { createContext, type MouseEvent, type ReactNode } from "react";
 import { type LegendListRef } from "@legendapp/list/react";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import type { PendingApproval } from "../../session-logic";
-import { type ChatFileAttachment } from "../../types";
+import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import { type ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
 import { type AssistantCitationTarget } from "./AssistantCitationSource";
-import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./MessagesTimeline.logic";
+import { type MessagesTimelineRow } from "./MessagesTimeline.logic";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
+import type { BottomBoundaryCollapseRegistration } from "./bottomBoundaryCollapse.logic";
+import type { TimelineDisclosureRuntime } from "./timelineDisclosureStore";
+import type { TimelineDetailPolicy } from "./transcriptPolicy";
+
+export interface TimelineDisclosureToggleOptions {
+  readonly preservePosition?: boolean;
+  readonly collapsing?: boolean;
+}
 
 /**
  * Where an expanded row reads an item's detail and a command's output. The owner's rows read them
@@ -77,6 +85,7 @@ export interface TimelineRowSharedState {
   onImageExpand: (preview: ExpandedImagePreview) => void;
   displayThreadKey?: string;
   onOpenToolDiff: ((target: ToolCallDiffTarget) => void) | undefined;
+  turnDiffSummaries?: ReadonlyArray<TurnDiffSummary> | undefined;
   /**
    * Draws a published HTML visual. Unset, the row loads it from the environment; the guest page
    * loads it through its own route.
@@ -96,19 +105,37 @@ export interface TimelineRowSharedState {
   onForkFromRun:
     | ((input: { readonly sourceThreadId: ThreadId; readonly runId: RunId }) => Promise<void>)
     | undefined;
-  onToggleTurnFold: (runId: RunId) => void;
-  onToggleAttemptFold: (attemptId: RunAttemptId) => void;
+  onToggleAttemptGroup: (
+    attemptId: RunAttemptId,
+    options?: TimelineDisclosureToggleOptions,
+  ) => void;
   onFileOpen: (attachment: ChatFileAttachment) => void;
   onFileDownload: (attachment: ChatFileAttachment) => void;
   openPullRequest: (event: MouseEvent<HTMLElement>, url: string) => void;
-  onToggleWorkGroup: (groupId: string, anchorKey: string) => void;
-  onToggleWorkEntry: (anchorKey: string) => void;
+  onToggleWorkGroup: (groupId: string, anchorKey?: string) => void;
+  onToggleWorkEntry: (anchorKey: string, options?: TimelineDisclosureToggleOptions) => void;
   onCancelWorktreeSetup: (() => void) | null;
   retryableWorkspacePreparationRunIds: ReadonlySet<RunId>;
   onRetryWorkspacePreparation: ((runId: RunId) => void) | null;
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
-  workGroupViewState: WorkGroupViewState;
+  /** Resolved client timeline detail policy for reactive card/thought collapse defaults. */
+  detailPolicy?: TimelineDetailPolicy | undefined;
+  /** Stable per-node disclosure subscription shared across flat and capsule layers. */
+  disclosureRuntime?: TimelineDisclosureRuntime | undefined;
+  onToggleDisclosure?:
+    | ((
+        nodeId: string,
+        currentExpanded: boolean,
+        anchorKey?: string,
+        options?: TimelineDisclosureToggleOptions,
+      ) => void)
+    | undefined;
+  registerCollapsibleBlock?:
+    | ((registration: BottomBoundaryCollapseRegistration) => () => void)
+    | undefined;
+  bottomCollapseEnabled?: boolean | undefined;
+  refreshBottomBoundaryCollapse?: (() => void) | undefined;
 }
 
 export interface TimelineRowActivityState {
@@ -121,17 +148,11 @@ export interface TimelineRowActivityState {
   providerStarting: NonNullable<ThreadRunSummary["providerStarting"]> | null;
   latestRunId: RunId | null;
   backgroundWorktreeSetup: WorktreeSetupSnapshot | null;
-  liveAnswerPreview: string | null;
 }
 
 export const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);
 
 export const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
-
-export interface WorkGroupViewState {
-  scrollPositions: Map<string, WorkGroupScrollAnchor>;
-  expandedEntries: Set<string>;
-}
 
 /** One image the group's agent viewed; `item` is null until its URL resolves. */
 export interface WorkGroupViewedImage {
@@ -140,9 +161,8 @@ export interface WorkGroupViewedImage {
 }
 
 export const WorkGroupViewCtx = createContext<{
-  state: WorkGroupViewState;
   viewedImages: ReadonlyArray<WorkGroupViewedImage>;
-  onToggleEntry: () => void;
+  onToggleEntry: (options?: TimelineDisclosureToggleOptions) => void;
 } | null>(null);
 
 export type TimelineWorkEntry = Extract<

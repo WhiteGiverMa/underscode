@@ -45,7 +45,7 @@ import {
   usePendingReviewComments,
   usePullRequestReviewStore,
 } from "./pullRequestReviewStore";
-import { useInlineActionConfirm } from "./useInlineActionConfirm";
+import { useInlineActionConfirm } from "~/hooks/useInlineActionConfirm";
 
 import type { ChangeRequestTermKind } from "./changeRequestTerm";
 

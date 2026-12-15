@@ -8242,7 +8242,11 @@
           [
             "term",
             "select",
-            { "cr": "change request", "mr": "merge request", "other": "pull request" }
+            {
+              "cr": "change request",
+              "mr": "merge request",
+              "other": "pull request"
+            }
           ]
         ],
         "other": [
@@ -8251,7 +8255,11 @@
           [
             "term",
             "select",
-            { "cr": "change requests", "mr": "merge requests", "other": "pull requests" }
+            {
+              "cr": "change requests",
+              "mr": "merge requests",
+              "other": "pull requests"
+            }
           ]
         ]
       }
@@ -13378,7 +13386,17 @@
   "ec4bf0bce12d6b9c": "Linking...",
   "3e42814d5a07cf27": "Link",
   "2fa87a620c5db1e0": "Link pull request",
-  "d623762e04508b76": [{ "i": 1, "v": "v" }, " wants to merge into ", { "i": 2, "v": "v" }],
+  "d623762e04508b76": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wants to merge into ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "0c29d9cc83d6b7a4": "Could not save maintainer access",
   "0132728080519974": [
     "Failed to copy ",
@@ -15051,7 +15069,14 @@
   "90084d8fffa782d8": "Linked by you",
   "d7ed527e069220cf": "Created from this thread",
   "8f6d43742110dd63": "Linked by the agent",
-  "a3d03da7c8b9912e": ["linked", " ", { "i": 1, "v": "v" }],
+  "a3d03da7c8b9912e": [
+    "linked",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "3b86a20ad2f01d95": "Found in the stack",
   "edd5611a96a67013": "Dismissed",
   "3d6039f3e56f6448": "Waiting for host state",
@@ -15083,10 +15108,24 @@
   "5f029a6440de2840": "Linked items unavailable",
   "f4c3f09d10b451b3": "The thread's environment is not available.",
   "d2645d42c8609ac7": [
-    ["count", "plural", { "one": [["count"], " linked"], "other": [["count"], " linked"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " linked"],
+        "other": [["count"], " linked"]
+      }
+    ]
   ],
   "5b244ccb8a5d771e": [
-    ["count", "plural", { "one": [["count"], " open"], "other": [["count"], " open"] }]
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " open"],
+        "other": [["count"], " open"]
+      }
+    ]
   ],
   "106c1bf3308a8c33": "Watching: the agent wakes when checks finish, someone comments, or the branch conflicts",
   "15a560968264b0ed": "Open",
@@ -15773,7 +15812,16 @@
   "e05df18a60c4310e": "Shared policy",
   "1a242d5421628927": "Controls whether background work may run after a subscribed interval fires.",
   "77fdf9a4e5c0285d": "Refresh remote branch status in the background.",
-  "f611fca39aa67e8f": [["count", "plural", { "one": "second", "other": "seconds" }]],
+  "f611fca39aa67e8f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": "second",
+        "other": "seconds"
+      }
+    ]
+  ],
   "ec045fc4902f8611": "Provider health interval",
   "bae66b38e31db722": "Refresh provider availability, versions, and auth state. Model catalog updates follow Provider update checks.",
   "4105164e21ea3baf": "Host power monitor",
@@ -18802,9 +18850,6 @@
   "f636a06002e8be68": "Direct",
   "3f661cf6f276edfa": "Hold",
   "555bc7814e684f24": "Double press",
-  "99143ca58211f28b": "Hide successful",
-  "729aee320c60dae6": "Hide all",
-  "4163cfa6a394f351": "Zen",
   "85ac30df7483e3fa": "Status only",
   "f3941fb9826ff5bc": "Status and messages",
   "a6256e93c82bea1a": "Everything",
@@ -18866,7 +18911,6 @@
   "707775b217e0ff0b": "Send shortcut",
   "606a5e428d8689d7": "Follow-up behavior",
   "a31a6194d7041928": "Open subagents and side chats in",
-  "9ef3a733ac26bb62": "Tool calls in chat",
   "a9790e6e86fd66cb": "Screen reader announcements",
   "b885cead8901c361": "Screen reader window title",
   "6e01051c277edcf0": "Response streaming",
@@ -18954,8 +18998,6 @@
   "8467ff4782eb3d00": "Side panel",
   "2843b5e02c1d158e": "Main view",
   "67ade6d93560c517": "Screen reader",
-  "f81a46ae2bdf1781": "Hide the commands, edits, and searches agents run. Hide successful keeps failures. Zen shows only final answers. Approvals, questions, and errors always show.",
-  "d9507e2ba61f5d8a": "Reset tool calls in chat to default",
   "c805c04e419a7bda": "What a screen reader hears from the open thread: a turn starting, needing you, and ending. Status and messages adds what the agent writes before its last message. Everything adds each step.",
   "968e6c674606ef15": "Reset screen reader announcements to default",
   "e105b889a58b66db": "Start the window title with the thread's status, like Needs approval, and its name, so screen readers read them first when you switch apps. Taskbars, shared screens, and time trackers see it too.",
@@ -20918,7 +20960,6 @@
   "cac7d70a0cd22347": "hide fold running monitoring threads inbox sidebar shelf",
   "743dda5e37bdd614": "beta folders project tree classic sidebar",
   "43eeee8c6cc810b8": "beta boring sidebar folder rows multiline branch pull request details",
-  "87826b0c9c56666e": "hide tool calls commands edits searches work log activity quiet chat zen final answers only",
   "c5fe746ec731243f": "accessibility a11y screen reader nvda jaws voiceover orca narrator speech announce read aloud messages activity steps",
   "6a6e92b79568d715": "accessibility a11y screen reader nvda jaws voiceover orca narrator window title tab title alt tab taskbar thread status order working approval",
   "88a0f175a2ee5030": "beta share guest invite link teammate watch t3 connect tunnel",
@@ -23255,6 +23296,180 @@
       {
         "one": ["Tried to search T3 tools ", ["count"], " time"],
         "other": ["Tried to search T3 tools ", ["count"], " times"]
+      }
+    ]
+  ],
+  "77cfcdf0c342b880": "Session usage",
+  "c76b30341f69d1a5": "Input / output",
+  "7f3aee19a8eec228": [["input"], " input / ", ["output"], " output tokens"],
+  "1adfdd96198cbffa": "Cache hit rate",
+  "397d5702cad3a3dd": "Cost",
+  "d0491cae0d477a73": "Thinking process",
+  "4baa19527f1fa2b9": "Think",
+  "24bd099886d7c66c": "Context",
+  "b2489e89336d3ac5": "Uncached",
+  "fba909f7151ca475": "Request in progress",
+  "8778fefa9886ef9e": "Total context input (uncached + read + write)",
+  "d8e463c59c12556f": "Prefix cache miss (0% hit)",
+  "36b98f7dba1cb684": "Cache read tokens and hit rate",
+  "318afdde6b153798": "Cache write tokens",
+  "f58fc3ead6fca690": "Output tokens (includes thinking)",
+  "0f4cb377f30536f8": "Request cost",
+  "9c49f3af6981fcdf": "Output throughput (tokens/s)",
+  "0ba9100ac25a75c3": "Request duration",
+  "31933c632b9fa56e": ["Worked ", ["duration"]],
+  "cb49673b45947296": "Completed",
+  "78f3f23a9f167c99": [["count"], " requests"],
+  "6d9e35f578d63286": "User",
+  "9e7efc7aa9e65225": "Assistant",
+  "d6ce7733a9f95c94": "Tool result",
+  "af8cf253663d2106": "System prompt",
+  "b9fbaa66e0d4cfe7": "System and tools",
+  "db32187778ba0cf4": ["Turn ", ["number"]],
+  "29f58b1010eb245a": "Unattributed",
+  "3e38a1728bc3bed7": "Reasoning",
+  "82e3356ebdc2bca0": "Reconstructed history",
+  "eca07286affcc8d6": "Session details",
+  "25c6ecec7736869e": ["Timeline detail: ", ["preset"]],
+  "5a4988e07833fe75": "Request cards: On",
+  "3724b203c6fd41c1": "Request cards: Off",
+  "afe68f77181062a0": "Timeline detail",
+  "e90a5d84eaf5045d": "Toggle request cards",
+  "b447d6cc43e835b5": "On",
+  "241603ef5e500e0e": "Commentary",
+  "ce7e66def2e69f2d": "Off",
+  "23246965362dfb72": "Overflow",
+  "fa9792ed49a32fc5": "Timeline: Cycle Detail",
+  "e64ee6acfd18470d": "Timeline: Toggle Request Cards",
+  "809ffc98cbba4fcb": "Request cards",
+  "08596098da1a7f14": "Collapse at bottom",
+  "7f40d688f4953228": "Choose how much detail appears in the session timeline. Approvals, questions, and errors always show.",
+  "798baf010bfc580e": "Reset timeline detail to default",
+  "91472e663033e920": [["preset"], ":"],
+  "ea7b3496edb9b3bb": "Wrap each model request's thinking, tool calls, and token usage in a request card.",
+  "fa04bd1bb1236aa4": "Reset request cards to default",
+  "b70161807d1d8e4f": "Show a quick collapse button at the bottom of the viewport when an expanded activity block spans past the bottom edge.",
+  "6a02178bd4e17abb": "Reset collapse at bottom to default",
+  "2418e32afde270c2": "Collapse",
+  "b6ea4a10ee70ff5d": "timeline request hop cards usage footer wrapper native work log",
+  "d54573db30385026": "timeline bottom boundary collapse bar off overflow always expanded activity block",
+  "6017d3dd6cbd239f": "Hold to stop",
+  "d5e4a9aa183b9e3f": "Locate in timeline",
+  "e8c8cb88b1b5598b": "Stop interrupts the current turn and its background work.",
+  "2c7a1c1033e31709": "Show at:",
+  "ff5854aa02574f5e": "Left",
+  "211ff80603fc2216": "Center",
+  "1489d709f5d74bca": "Right",
+  "155057f66b03160d": "Style:",
+  "4c44b3387b645081": "Compact",
+  "0a885c392172b070": "Pill",
+  "17b875b68b15c9d7": "Scroll to end",
+  "fc2d0ff1ecbcc05e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Notified the user ", ["count"], " time"],
+        "other": ["Notified the user ", ["count"], " times"]
+      }
+    ]
+  ],
+  "270535ede02d5a14": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to notify the user ", ["count"], " time"],
+        "other": ["Tried to notify the user ", ["count"], " times"]
+      }
+    ]
+  ],
+  "d98137e526dfbb4d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Notified the user",
+        "declined": "Declined to notify the user",
+        "failed": "Failed to notify the user",
+        "inProgress": "Notifying the user",
+        "other": "Notifying the user",
+        "stopped": "Stopped notifying the user"
+      }
+    ]
+  ],
+  "fa1acaf626433c37": "Agent notification",
+  "817dfe5975e5d1c8": "Reset taskbar attention alerts to default",
+  "7fd63f7217834352": "Taskbar attention alerts",
+  "0ca780eb2b54bb2c": "Reset agent poke notifications to default",
+  "2834547fc102d448": "Agent poke notifications",
+  "f58f621806f960f6": "Flash the taskbar icon and ring a system alert when a thread finishes, fails, or waits for approval or input while this window is unfocused.",
+  "e772f98ac8e28673": "Allow agents to send an explicit poke alert with a sound, notification, and taskbar flash when they need your attention.",
+  "f40e83209cb4c1f0": "flash taskbar dock bounce bell sound unfocused completion input approval failure attention",
+  "7c7b8381e411e437": "poke nudge notify attention alert agent tool sound flash taskbar",
+  "7c2996d9d5b368c2": [["count"], " ops"],
+  "420d636ca848b841": ["wave ", ["wave"]],
+  "315a5a9d757eb279": "Code engine source",
+  "735a55c3c72f005f": "Code engine output",
+  "659daa565f6092db": "Copy output",
+  "781a540523f29026": "(no output)",
+  "ff10f1d74de2e57d": "Collapse traces",
+  "968c5d9dcb42d444": ["Expand other ", ["count"], " traces"],
+  "318f19986a2c177b": [["count"], " earlier traces omitted"],
+  "c6f40dc8fb84f5f5": ["Exit ", ["code"]],
+  "0452027d25cecd99": "Command output",
+  "2a114c4f5385d50d": "Loading output…",
+  "5d3da5cb08b16c80": ["Couldn't load output: ", ["error"]],
+  "31d0ce6c2ab239dd": ["(no output, exit code ", ["code"], ")"],
+  "24656ba7ebeeb843": "Clipboard API is unavailable while copying output.",
+  "a0545b5a7915aa9c": "Failed to copy output to the clipboard.",
+  "14374bf4b44ea64c": "Clipboard API is unavailable while copying code.",
+  "5f5cb4cbeefe67a0": "Failed to copy code to the clipboard.",
+  "754941db1678adf8": "Execute",
+  "808fcfd88b6b94c3": "View code",
+  "b80e9713e39ec97d": ["Output ", ["count"], " lines"],
+  "12116081ceccc778": ["Read skill ", ["path"], " +", ["count"], " more"],
+  "0d6a8b3e56a20c4e": ["Read skill ", ["path"]],
+  "a8741f5db9d12e7a": "Grouped",
+  "dbb9037afdecdce9": "Full",
+  "a55c8d86c4596364": "Group thinking and tool calls into collapsible activity blocks.",
+  "c8cc7f5029f84ef0": "Show thinking and tool calls inline with outputs collapsed.",
+  "eb87e2c1962cf8d9": "Show all activity inline with shell output, edits, and thinking expanded.",
+  "9bd8769988bcc967": "Visible",
+  "452e5c893507735f": "Keep intermediate assistant commentary on the canvas, or group it with activity when grouped.",
+  "951cf9bd66b5d708": "Reset commentary placement to default",
+  "e762c9ce840ac08b": "tool calls in chat commands edits searches work log activity grouped expanded full group collapse",
+  "20cebf648e96bf67": "timeline commentary visible grouped assistant updates",
+  "fe5a2e3b10fd8f07": "Core capabilities packaged as built-in extensions. They stay installed and expose extension points to the workspace.",
+  "a2a625a7573906f7": "Built-in",
+  "59f8d9dbdf8d6215": "Always on",
+  "c45308ac76639e7d": "Provides:",
+  "f41fbfb47a1f29c7": "Uses:",
+  "7d5e182467672d61": "Extensions",
+  "55f4fdf478dbcfc9": "extensions plugins built-in floating dock bottom collapse extension points",
+  "4022ef902af0bf61": "Timeline Floating Dock",
+  "c80e5dce419ce602": "extensions plugins floating dock pills slots layout direction reset",
+  "a687551b95a91cbc": "Bottom Boundary Collapse",
+  "81867eb8da70ca5a": "extensions plugins bottom boundary collapse off overflow always dock",
+  "2c3185562a414aea": "Shows a quick collapse pill in the floating dock when an expanded activity block spans past the bottom edge of the viewport.",
+  "648bedd723ded339": "Reset bottom boundary collapse to default",
+  "a4a1227ce75cebfa": "Manages the left, center, and right floating pill slots, stacking direction, and persisted layout at the bottom of the timeline.",
+  "8d072963b1de2e35": "Reset layout",
+  "2f9e285dc2241665": "Vertical",
+  "c5a6f76617c40874": "Horizontal",
+  "8c7c5f0051b11d9b": "Empty",
+  "16ee678ffb16c960": "Horizontal",
+  "1d6bcc11f9e5ed16": "Move later",
+  "87d6061182df8bb4": "Vertical",
+  "8beffd98c6abbfdf": "Move earlier",
+  "a1b8c4e5f0b9502a": "Layout:",
+  "e5c95e2f9535f66e": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " tool call"],
+        "other": [["count"], " tool calls"]
       }
     ]
   ],

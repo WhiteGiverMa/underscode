@@ -27,6 +27,7 @@ export type SettingsPath =
   | "/settings/diffs"
   | "/settings/keybindings"
   | "/settings/snap-shot"
+  | "/settings/extensions"
   | "/settings/providers"
   | "/settings/tools"
   | "/settings/threads"
@@ -109,6 +110,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/diffs": msg("Diffs & pull requests"),
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
+  "/settings/extensions": msg("Extensions"),
   "/settings/providers": msg("Providers"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
@@ -153,6 +155,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/keybindings",
       "/settings/voice",
       "/settings/snap-shot",
+      "/settings/extensions",
     ],
   },
   {
@@ -598,13 +601,33 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("scroll position anchor jump bottom end last message reply start reading")],
   },
   {
-    id: "tool-call-visibility",
-    title: msg("Tool calls in chat"),
+    id: "timeline-detail",
+    title: msg("Timeline detail"),
     to: "/settings/chat",
     searchTerms: [
       msg(
-        "hide tool calls commands edits searches work log activity quiet chat zen final answers only",
+        "tool calls in chat commands edits searches work log activity grouped expanded full group collapse",
       ),
+    ],
+  },
+  {
+    id: "timeline-commentary",
+    title: msg("Commentary"),
+    to: "/settings/chat",
+    searchTerms: [msg("timeline commentary visible grouped assistant updates")],
+  },
+  {
+    id: "timeline-request-cards",
+    title: msg("Request cards"),
+    to: "/settings/chat",
+    searchTerms: [msg("timeline request hop cards usage footer wrapper native work log")],
+  },
+  {
+    id: "timeline-bottom-collapse",
+    title: msg("Collapse at bottom"),
+    to: "/settings/chat",
+    searchTerms: [
+      msg("timeline bottom boundary collapse bar off overflow always expanded activity block"),
     ],
   },
   {
@@ -868,6 +891,22 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("In-app notifications"),
     to: "/settings/general",
     searchTerms: [msg("notification toast popup completion input approval failure")],
+  },
+  {
+    id: "flash-taskbar-on-attention",
+    title: msg("Taskbar attention alerts"),
+    to: "/settings/general",
+    searchTerms: [
+      msg(
+        "flash taskbar dock bounce bell sound unfocused completion input approval failure attention",
+      ),
+    ],
+  },
+  {
+    id: "agent-poke-notifications",
+    title: msg("Agent poke notifications"),
+    to: "/settings/general",
+    searchTerms: [msg("poke nudge notify attention alert agent tool sound flash taskbar")],
   },
   {
     id: "language",
@@ -1238,6 +1277,26 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Capture animations"),
     to: "/settings/snap-shot",
     targetId: "snap-shot-enabled",
+  },
+  {
+    id: "extensions-built-in",
+    title: msg("Extensions"),
+    to: "/settings/extensions",
+    searchTerms: [
+      msg("extensions plugins built-in floating dock bottom collapse extension points"),
+    ],
+  },
+  {
+    id: "extension-timeline-floating-dock",
+    title: msg("Timeline Floating Dock"),
+    to: "/settings/extensions",
+    searchTerms: [msg("extensions plugins floating dock pills slots layout direction reset")],
+  },
+  {
+    id: "extension-timeline-bottom-collapse",
+    title: msg("Bottom Boundary Collapse"),
+    to: "/settings/extensions",
+    searchTerms: [msg("extensions plugins bottom boundary collapse off overflow always dock")],
   },
   {
     id: "providers",
@@ -1738,6 +1797,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/chat": null,
   "/settings/diffs": null,
   "/settings/snap-shot": null,
+  "/settings/extensions": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
   "/settings/threads": null,

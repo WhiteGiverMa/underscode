@@ -11,6 +11,7 @@ import type {
 } from "@t3tools/contracts";
 import type {
   AcpPromptBackgroundActivity,
+  AcpSteerReceipt,
   AcpSubagentTranscriptEntry,
 } from "@t3tools/provider-acp/server/adapter";
 import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
@@ -20,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
+import { extractAntigravityRawEditTexts } from "./AntigravityEditLocation.ts";
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
 import {
   boundAntigravityToolText,
@@ -49,7 +51,9 @@ const TOOL_INPUT_CAP = 1_000;
 const MAX_MESSAGE_FILES = 8_192;
 const MAX_INBOX_DIRECTORY_FILES = 16_384;
 const MAX_DETACHED_CHILDREN = 1_024;
+const MAX_TASK_LOG_FILES = 1_024;
 const INBOX_READ_CONCURRENCY = 32;
+const TASK_LOG_FILE = /^task-\d+\.log$/;
 
 /** T3's title for a batch whose launch text it never saw. */
 export const ANTIGRAVITY_SUBAGENT_BATCH_TITLE = "Antigravity subagent batch";
@@ -141,8 +145,11 @@ export function describeAntigravitySubagentLaunches(
       };
 }
 
-/** Length-delimited fields only; varints and fixed values are skipped. */
-export function protoFields(bytes: Uint8Array): ReadonlyArray<readonly [number, Uint8Array]> {
+/** Returns length-delimited fields, optionally checking scalar tags as they pass. */
+export function protoFields(
+  bytes: Uint8Array,
+  onVarint?: (field: number, value: number) => void,
+): ReadonlyArray<readonly [number, Uint8Array]> {
   const fields: Array<readonly [number, Uint8Array]> = [];
   let offset = 0;
   const varint = () => {
@@ -159,8 +166,11 @@ export function protoFields(bytes: Uint8Array): ReadonlyArray<readonly [number, 
     const key = varint();
     const wire = key % 8;
     const field = Math.floor(key / 8);
-    if (wire === 0) varint();
-    else if (wire === 1) offset += 8;
+    if (field < 1 || field > 0x1fffffff) throw new Error("Invalid field number");
+    if (wire === 0) {
+      const value = varint();
+      onVarint?.(field, value);
+    } else if (wire === 1) offset += 8;
     else if (wire === 5) offset += 4;
     else if (wire === 2) {
       const length = varint();
@@ -377,6 +387,7 @@ const complete = (record: InvokeRecord) =>
 
 const TranscriptLine = Schema.Struct({
   step_index: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  truncated_fields: Schema.optional(Schema.Unknown),
   source: Schema.optional(Schema.String),
   type: Schema.String,
   status: Schema.optional(Schema.String),
@@ -435,18 +446,6 @@ function stringField(
   for (const key of keys) {
     const value = record[key];
     if (typeof value === "string" && value.trim().length > 0) return value.trim();
-  }
-  return undefined;
-}
-
-function rawStringField(
-  record: Record<string, unknown> | undefined,
-  keys: ReadonlyArray<string>,
-): string | undefined {
-  if (record === undefined) return undefined;
-  for (const key of keys) {
-    const value = record[key];
-    if (typeof value === "string") return value;
   }
   return undefined;
 }
@@ -590,15 +589,9 @@ function transcriptToolCallToAcpState(input: {
       "file_path",
       "filePath",
     ]);
-    const oldText = rawStringField(rawInput, ["Target", "TargetContent", "old_str", "oldText"]);
-    const newText = rawStringField(rawInput, [
-      "Replacement",
-      "ReplacementContent",
-      "Content",
-      "CodeContent",
-      "new_str",
-      "newText",
-    ]);
+    const editTexts = extractAntigravityRawEditTexts(rawInput);
+    const oldText = editTexts?.oldText;
+    const newText = editTexts?.newText;
     const diffContent =
       targetPath !== undefined && newText !== undefined
         ? [
@@ -1691,10 +1684,39 @@ const decodeInboxPriorityMessage = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Struct({
       id: Schema.optional(Schema.String),
+      sender: Schema.optional(Schema.String),
       priority: Schema.optional(Schema.String),
+      content: Schema.optional(Schema.Unknown),
+      stepPayload: Schema.optional(Schema.Unknown),
     }),
   ),
 );
+
+// Step { type: USER_INPUT, status: DONE, user_input: { text } }. Other strings in the
+// payload include rendered context and can also contain the user's words.
+const decodeUserInput = safely((bytes) => {
+  const fields = protoFields(bytes, (field, value) => {
+    if ((field === 1 && value !== 14) || (field === 4 && value !== 3)) {
+      throw new Error("Not a completed user step");
+    }
+  });
+  const inputs = fields.filter(([field]) => field === 19);
+  if (inputs.length !== 1) return undefined;
+  const bodies = messages(inputs[0]![1], 2);
+  return bodies.length === 1 ? textDecoder.decode(bodies[0]) : undefined;
+});
+
+function inboxUserText(payload: unknown): string | undefined {
+  if (
+    typeof payload !== "string" ||
+    !payload ||
+    payload.length > PENDING_REPLY_TAIL_BYTES ||
+    payload.length % 4 !== 0
+  )
+    return undefined;
+  const bytes = Buffer.from(payload, "base64");
+  return bytes.toString("base64") === payload ? decodeUserInput(bytes) : undefined;
+}
 
 /** Whether a high-priority message waits unread; `undefined` when the inbox cannot be read in full. */
 async function readUnreadWakingInboxMessage(
@@ -1744,42 +1766,21 @@ async function hasUnreadWakingInboxMessage(
 async function readLastTranscriptLine(
   profileRoot: string,
   sessionId: string,
-): Promise<typeof TranscriptLine.Type | undefined> {
-  const transcript = await antigravityManagedPath(
-    profileRoot,
-    ["antigravity-acp", "brain", sessionId, ".system_generated", "logs", "transcript.jsonl"],
-    "file",
-  );
-  if (transcript === undefined) return undefined;
-  const handle = await NodeFSP.open(
-    transcript.path,
-    NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0),
-  );
-  try {
-    const stat = await handle.stat();
-    if (!stat.isFile() || stat.size === 0) return undefined;
-    for (const byteCap of [PENDING_REPLY_TAIL_BYTES, TRANSCRIPT_BYTE_CAP]) {
-      const start = Math.max(0, stat.size - byteCap);
-      const buffer = Buffer.alloc(stat.size - start);
-      const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-      let end = bytesRead;
-      while (end > 0 && (buffer[end - 1] === 0x0a || buffer[end - 1] === 0x0d)) {
-        end -= 1;
-      }
-      if (end === 0) {
-        if (start === 0) return undefined;
-        continue;
-      }
-      const trimmed = buffer.subarray(0, end);
-      const lastNewline = trimmed.lastIndexOf(0x0a);
-      if (lastNewline === -1 && start > 0) continue;
-      const line = trimmed.toString("utf8", lastNewline + 1);
-      return Option.getOrUndefined(decodeTranscriptLine(line));
-    }
-    return undefined;
-  } finally {
-    await handle.close();
+  fileName: "transcript.jsonl" | "transcript_full.jsonl" = "transcript.jsonl",
+) {
+  for (const byteCap of [PENDING_REPLY_TAIL_BYTES, TRANSCRIPT_BYTE_CAP]) {
+    const tail = await readManagedTranscriptTail(profileRoot, sessionId, fileName, byteCap);
+    if (!tail) return undefined;
+    let end = tail.bytes.length;
+    while (end > 0 && (tail.bytes[end - 1] === 0x0a || tail.bytes[end - 1] === 0x0d)) end--;
+    if (!end) continue;
+    const line = tail.bytes.subarray(0, end);
+    const step = Option.getOrUndefined(
+      decodeTranscriptLine(textDecoder.decode(line.subarray(line.lastIndexOf(0x0a) + 1))),
+    );
+    return step && { step, tail, fileName };
   }
+  return undefined;
 }
 
 /**
@@ -1802,7 +1803,8 @@ async function stoppedByNotice(
       messageTime(message, Number.POSITIVE_INFINITY) >= stoppedSecond,
   );
   if (wokenSince) return false;
-  const lastStep = await readLastTranscriptLine(profileRoot, childId).catch(() => undefined);
+  const lastStep = (await readLastTranscriptLine(profileRoot, childId).catch(() => undefined))
+    ?.step;
   const stepAt = parseTranscriptTimestamp(lastStep?.created_at);
   if (lastStep === undefined || stepAt === undefined) return false;
   if (DateTime.toEpochMillis(stepAt) >= stoppedSecond) return false;
@@ -1811,7 +1813,8 @@ async function stoppedByNotice(
   );
   if (unreadWake !== false) return false;
   // A wake dequeued between the two reads leaves no unread message but appends a step.
-  const stepAfterInbox = await readLastTranscriptLine(profileRoot, childId).catch(() => undefined);
+  const stepAfterInbox = (await readLastTranscriptLine(profileRoot, childId).catch(() => undefined))
+    ?.step;
   return (
     stepAfterInbox?.step_index === lastStep.step_index &&
     stepAfterInbox.type === lastStep.type &&
@@ -1873,6 +1876,69 @@ export const readAntigravityExecutedModel = Effect.fn("readAntigravityExecutedMo
 );
 
 /**
+ * Digest of native `task-*.log` files under `brain/<sessionId>/.system_generated/tasks`.
+ * Returns `""` when valid with no logs yet, or `undefined` if managed-path proof fails.
+ */
+export const readAntigravityCommandTaskActivity = Effect.fn("readAntigravityCommandTaskActivity")(
+  function* (input: { readonly profileDirectory: string; readonly sessionId: string }) {
+    if (!NATIVE_ID.test(input.sessionId)) return undefined;
+    const read = async (): Promise<string | undefined> => {
+      const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+      if (profileRoot === undefined) return undefined;
+      const segments = ["antigravity-acp", "brain", input.sessionId, ".system_generated", "tasks"];
+      const tasksDir = await antigravityManagedPath(profileRoot, segments, "directory");
+      if (tasksDir === undefined) {
+        let current = profileRoot;
+        for (const segment of segments) {
+          current = NodePath.join(current, segment);
+          let info: NodeFS.Stats;
+          try {
+            info = await NodeFSP.lstat(current);
+          } catch (error) {
+            if (
+              typeof error === "object" &&
+              error !== null &&
+              "code" in error &&
+              error.code === "ENOENT"
+            ) {
+              return "";
+            }
+            return undefined;
+          }
+          if (
+            info.isSymbolicLink() ||
+            !info.isDirectory() ||
+            (await NodeFSP.realpath(current).catch(() => undefined)) !== current
+          ) {
+            return undefined;
+          }
+        }
+        return undefined;
+      }
+      const entries = await NodeFSP.readdir(tasksDir.path, { withFileTypes: true });
+      if (entries.length > MAX_TASK_LOG_FILES) return undefined;
+      const names = entries
+        .filter((entry) => entry.isFile() && TASK_LOG_FILE.test(entry.name))
+        .map((entry) => entry.name)
+        .sort();
+      const parts: Array<string> = [];
+      for (const name of names) {
+        const info = await NodeFSP.lstat(NodePath.join(tasksDir.path, name), {
+          bigint: true,
+        }).catch(() => undefined);
+        if (info === undefined || info.isSymbolicLink() || !info.isFile()) return undefined;
+        parts.push(`${name}:${info.size}:${info.mtimeNs}`);
+      }
+      return parts.join("\n");
+    };
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    }).pipe(Effect.orElseSucceed(() => undefined));
+  },
+);
+
+/**
  * True when `agy` has a high-priority wake queued in the session's inbox or already dequeued as
  * the trailing `SYSTEM_MESSAGE` step in `transcript.jsonl` with no `PLANNER_RESPONSE` yet.
  * Fails closed when records are missing, linked, or unreadable.
@@ -1884,7 +1950,7 @@ export const readAntigravityPendingReply = Effect.fn("readAntigravityPendingRepl
       const profileRoot = await antigravityProfileRoot(input.profileDirectory);
       if (profileRoot === undefined) return false;
       if (await hasUnreadWakingInboxMessage(profileRoot, input.sessionId)) return true;
-      const lastStep = await readLastTranscriptLine(profileRoot, input.sessionId);
+      const lastStep = (await readLastTranscriptLine(profileRoot, input.sessionId))?.step;
       if (lastStep === undefined || lastStep.type !== "SYSTEM_MESSAGE") return false;
       return (
         lastStep.content === undefined ||
@@ -1905,6 +1971,235 @@ interface AntigravityChildrenAtWork {
   readonly ended: ReadonlyArray<string>;
   readonly workerIds?: ReadonlyMap<string, ReadonlyArray<string>>;
 }
+
+const unknownReceipt: AcpSteerReceipt = { state: "unknown" };
+
+type TranscriptWatermark = NonNullable<Awaited<ReturnType<typeof readLastTranscriptLine>>>;
+
+function deliveredReply(
+  baseline: TranscriptWatermark | undefined,
+): baseline is TranscriptWatermark {
+  const step = baseline?.step;
+  return (
+    baseline?.tail.bytes.at(-1) === 0x0a &&
+    step?.source === "MODEL" &&
+    step.type === "GENERIC" &&
+    step.status === "DONE" &&
+    step.truncated_fields === undefined &&
+    /^(?:Created At: [^\r\n]+\r?\nCompleted At: [^\r\n]+\r?\n)?delivered$/u.test(step.content ?? "")
+  );
+}
+
+function matchesUserRequest(step: TranscriptStep, body: string) {
+  if (
+    step.type !== "USER_INPUT" ||
+    step.source !== "USER_EXPLICIT" ||
+    step.status !== "DONE" ||
+    step.truncated_fields !== undefined ||
+    !body ||
+    !step.content ||
+    body.length > step.content.length
+  )
+    return false;
+  const request = `<USER_REQUEST>\n${body}\n</USER_REQUEST>`;
+  if (!step.content.startsWith(request)) return false;
+  const suffix = step.content.slice(request.length);
+  return (
+    suffix === "" ||
+    (suffix.startsWith("\n<ADDITIONAL_METADATA>\n") &&
+      suffix.endsWith("\n</ADDITIONAL_METADATA>") &&
+      !suffix.includes("<USER_REQUEST>"))
+  );
+}
+
+async function readDirectUserStep(
+  root: string,
+  sessionId: string,
+  before: TranscriptWatermark,
+  body: string,
+) {
+  const tail = await readManagedTranscriptTail(
+    root,
+    sessionId,
+    before.fileName,
+    TRANSCRIPT_BYTE_CAP,
+  );
+  if (!tail || tail.identity !== before.tail.identity || tail.bytes.at(-1) !== 0x0a)
+    return undefined;
+  // Verify the original bytes at the original offset. A matching index alone survives a
+  // rewrite, and a partial first line in a capped tail cannot establish continuity.
+  const added = tail.size - before.tail.size;
+  const boundary = tail.bytes.length - added;
+  if (
+    added < 0 ||
+    boundary < before.tail.bytes.length ||
+    !tail.bytes.subarray(boundary - before.tail.bytes.length, boundary).equals(before.tail.bytes)
+  )
+    return undefined;
+  if (added === 0) return "unchanged";
+  const lines = textDecoder.decode(tail.bytes.subarray(boundary, -1)).split("\n");
+  const first = before.step.step_index + 1;
+  for (const [index, line] of lines.entries()) {
+    const step = Option.getOrUndefined(decodeTranscriptLine(line));
+    if (!step || step.step_index !== first + index) return undefined;
+    if (
+      index === 0
+        ? !matchesUserRequest(step, body)
+        : step.type === "USER_INPUT" || step.source === "USER_EXPLICIT"
+    ) {
+      return undefined;
+    }
+  }
+  return first;
+}
+
+export const watchAntigravityUserSteer = Effect.fn("watchAntigravityUserSteer")(function* (input: {
+  readonly profileDirectory: string;
+  readonly sessionId: string;
+  readonly messageId: string;
+  readonly text: string;
+}) {
+  const parent = ["antigravity-acp", "brain", input.sessionId, ".system_generated"];
+  const inboxPath = (root: string) =>
+    antigravityManagedPath(root, [...parent, "messages"], "directory");
+  // agy allocates its own IDs. Only bind a new, uniquely matching user message after dispatch.
+  const before = yield* Effect.tryPromise({
+    try: async () => {
+      if (!NATIVE_ID.test(input.sessionId)) return undefined;
+      const root = await antigravityProfileRoot(input.profileDirectory);
+      if (!root) return undefined;
+      const inbox = await inboxPath(root);
+      if (!inbox) {
+        // The first steer can create the inbox. Only verified absence is an empty watermark.
+        const directory = await antigravityManagedPath(root, parent, "directory");
+        if (
+          !directory ||
+          (await NodeFSP.readdir(directory.path)).some((name) => name.toLowerCase() === "messages")
+        )
+          return undefined;
+      }
+      const names = inbox ? await NodeFSP.readdir(inbox.path) : [];
+      if (names.length > MAX_INBOX_DIRECTORY_FILES) return undefined;
+      const baseline = await readLastTranscriptLine(root, input.sessionId).catch(() => undefined);
+      const full = deliveredReply(baseline)
+        ? await readLastTranscriptLine(root, input.sessionId, "transcript_full.jsonl").catch(
+            () => undefined,
+          )
+        : undefined;
+      return { root, inbox: inbox?.info, names: new Set(names), baseline, full };
+    },
+    catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+  }).pipe(Effect.orElseSucceed(() => undefined));
+  yield* Effect.annotateCurrentSpan({
+    "steer.baseline_step": before?.baseline?.step.step_index ?? -1,
+  });
+  let nativeId: string | undefined;
+  return Effect.fn("readAntigravityUserSteerReceipt")(function* (
+    snapshot?: Readonly<Record<string, boolean>>,
+  ) {
+    let directStep: number | undefined;
+    let source = "none";
+    const receipt = yield* Effect.tryPromise({
+      try: async (): Promise<AcpSteerReceipt> => {
+        if (!before || (await antigravityProfileRoot(input.profileDirectory)) !== before.root)
+          return unknownReceipt;
+        const inbox = await inboxPath(before.root);
+        if (
+          !inbox ||
+          (before.inbox &&
+            (before.inbox.ino !== inbox.info.ino || before.inbox.dev !== inbox.info.dev))
+        )
+          return unknownReceipt;
+        const { path } = inbox;
+        source = "inbox";
+        let receipts = snapshot;
+        if (nativeId === undefined) {
+          const names = await NodeFSP.readdir(path);
+          if (names.length > MAX_INBOX_DIRECTORY_FILES) return unknownReceipt;
+          // A new, empty inbox may not have a read.json yet. This snapshot proves no native IDs.
+          if (!names.length && !before.names.size) receipts ??= {};
+          const candidates = names.filter(
+            (name) =>
+              name.endsWith(".json") &&
+              name !== "read.json" &&
+              (name === `${input.messageId}.json` || !before.names.has(name)),
+          );
+          if (candidates.length > 32) return unknownReceipt;
+          let match: string | undefined;
+          for (const name of candidates) {
+            const raw = await readManagedChildFile(path, name, PENDING_REPLY_TAIL_BYTES);
+            if (raw === undefined) return unknownReceipt;
+            const decoded = decodeInboxPriorityMessage(raw);
+            if (Option.isNone(decoded)) return unknownReceipt;
+            const message = decoded.value;
+            if (!message.sender || (message.sender === "user" && !message.priority))
+              return unknownReceipt;
+            if (message.sender !== "user" || message.priority !== HIGH_PRIORITY_MESSAGE) continue;
+            const id = message.id ?? name.slice(0, -5);
+            if (!id) return unknownReceipt;
+            if (message.stepPayload !== undefined) {
+              const body = inboxUserText(message.stepPayload);
+              if (body === undefined || (message.content !== undefined && message.content !== body))
+                return unknownReceipt;
+              if (body !== input.text) {
+                if (id === input.messageId) return unknownReceipt;
+                continue;
+              }
+            } else if (id !== input.messageId) {
+              if (typeof message.content !== "string") return unknownReceipt;
+              if (message.content !== input.text) continue;
+            }
+            if (match !== undefined) return unknownReceipt;
+            match = id;
+          }
+          nativeId = match;
+          if (nativeId !== undefined) before.names.clear();
+        }
+        // One reply boundary must see the same receipt file for the entire pending prefix.
+        if (receipts === undefined) {
+          const raw = await readManagedChildFile(path, "read.json");
+          if (raw === undefined) return unknownReceipt;
+          const decoded = decodeReadReceipts(raw);
+          if (Option.isNone(decoded)) return unknownReceipt;
+          receipts = decoded.value;
+        }
+        if (nativeId === undefined) {
+          const { root, baseline, full } = before;
+          if (!deliveredReply(baseline)) return unknownReceipt;
+          source = "transcript";
+          let step = await readDirectUserStep(root, input.sessionId, baseline, input.text);
+          // The two logs can flush separately. Only an unchanged primary and the very same
+          // sealed step in both logs let the full transcript prove the input first.
+          if (
+            step === "unchanged" &&
+            deliveredReply(full) &&
+            full.step.step_index === baseline.step.step_index &&
+            full.step.content === baseline.step.content
+          ) {
+            source = "transcript_full";
+            step = await readDirectUserStep(root, input.sessionId, full, input.text);
+          }
+          if (typeof step !== "number") return unknownReceipt;
+          directStep = step;
+          return { state: "read", id: `step:${input.sessionId}:${step}`, snapshot: receipts };
+        }
+        return {
+          state: receipts[nativeId] === true ? "read" : "unread",
+          id: nativeId,
+          snapshot: receipts,
+        };
+      },
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    }).pipe(Effect.orElseSucceed(() => unknownReceipt));
+    yield* Effect.annotateCurrentSpan({
+      "steer.receipt": receipt.state,
+      "steer.source": source,
+      "steer.baseline_step": before?.baseline?.step.step_index ?? -1,
+      "steer.input_step": directStep ?? -1,
+    });
+    return receipt;
+  });
+});
 
 /**
  * agy 1.5 children outlive their launch call and report no end: one is done once its message or idle
@@ -2100,6 +2395,506 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
       try: read,
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
     }).pipe(Effect.orElseSucceed(() => nothing));
+  },
+);
+
+export interface AntigravityMainEditToolDiff {
+  readonly path: string;
+  readonly oldText?: string | undefined;
+  readonly newText: string;
+}
+
+const MAIN_EDIT_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+const MAX_MAIN_EDIT_DB_SCAN_ROWS = 96;
+const EDIT_PATH_FIELD_KEYS = [
+  "Path",
+  "TargetFile",
+  "AbsolutePath",
+  "path",
+  "file_path",
+  "filePath",
+] as const;
+
+function normalizeComparableEditPath(rawPath: string | undefined): string | undefined {
+  if (rawPath === undefined) return undefined;
+  let cleaned = rawPath.trim();
+  if (cleaned.length === 0) return undefined;
+  if (/^file:\/\//iu.test(cleaned)) {
+    try {
+      cleaned = NodeURL.fileURLToPath(cleaned);
+    } catch {
+      // Keep original string when URL parsing fails.
+    }
+  }
+  cleaned = cleaned.replaceAll("\\", "/");
+  if (/^\/[A-Za-z]:\//u.test(cleaned)) {
+    cleaned = cleaned.slice(1);
+  }
+  if (/^[A-Za-z]:\//u.test(cleaned)) {
+    cleaned = `${cleaned[0]!.toLowerCase()}${cleaned.slice(1)}`;
+  }
+  return cleaned;
+}
+
+function trimLargeEditSnippetContext(
+  oldText: string,
+  newText: string,
+  limit: number,
+): { readonly oldText: string; readonly newText: string } | undefined {
+  if (oldText.length <= limit && newText.length <= limit) {
+    return { oldText, newText };
+  }
+  const oldLines = oldText.replaceAll("\r\n", "\n").split("\n");
+  const newLines = newText.replaceAll("\r\n", "\n").split("\n");
+  let prefix = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+  let suffix = 0;
+  while (
+    suffix < minLen - prefix &&
+    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  const keepStart = Math.max(0, prefix - 3);
+  const oldEnd = Math.min(oldLines.length, oldLines.length - suffix + 3);
+  const newEnd = Math.min(newLines.length, newLines.length - suffix + 3);
+  const trimmedOld = oldLines.slice(keepStart, oldEnd).join("\n");
+  const trimmedNew = newLines.slice(keepStart, newEnd).join("\n");
+  return trimmedOld.length <= limit && trimmedNew.length <= limit
+    ? { oldText: trimmedOld, newText: trimmedNew }
+    : undefined;
+}
+
+function extractMainEditDiffFromArgs(
+  rawArgs: unknown,
+  fallbackPath: string | undefined,
+):
+  | {
+      readonly diff: AntigravityMainEditToolDiff;
+      readonly comparablePath: string | undefined;
+    }
+  | undefined {
+  const decoded = toolArguments(rawArgs);
+  const record =
+    Predicate.isObject(decoded) && !Array.isArray(decoded)
+      ? (decoded as Record<string, unknown>)
+      : undefined;
+  const extractedPath = stringField(record, EDIT_PATH_FIELD_KEYS);
+  const resolvedPath = fallbackPath?.trim() || extractedPath;
+  if (resolvedPath === undefined || resolvedPath.length === 0) return undefined;
+  const texts = extractAntigravityRawEditTexts(record);
+  if (texts === undefined) return undefined;
+  if (texts.oldText === undefined) {
+    if (texts.newText.length > TOOL_OUTPUT_CAP) return undefined;
+    return {
+      diff: { path: resolvedPath, newText: texts.newText },
+      comparablePath: normalizeComparableEditPath(extractedPath ?? resolvedPath),
+    };
+  }
+  const bounded = trimLargeEditSnippetContext(texts.oldText, texts.newText, TOOL_OUTPUT_CAP);
+  if (bounded === undefined) return undefined;
+  return {
+    diff: {
+      path: resolvedPath,
+      oldText: bounded.oldText,
+      newText: bounded.newText,
+    },
+    comparablePath: normalizeComparableEditPath(extractedPath ?? resolvedPath),
+  };
+}
+
+interface DecodedProtoToolCall {
+  readonly id?: string | undefined;
+  readonly name?: string | undefined;
+  readonly args?: unknown;
+}
+
+const decodeProtoToolCall = safely((callBytes): DecodedProtoToolCall => {
+  const id = text(callBytes, 1);
+  const name = text(callBytes, 2);
+  const argsJson = text(callBytes, 3);
+  const args =
+    argsJson !== undefined && argsJson.trim().length > 0
+      ? Option.getOrUndefined(decodeArgument(argsJson))
+      : undefined;
+  return { id, name, args };
+});
+
+const decodeStepToolCalls = safely((payload) => {
+  const planner = message(payload, STEP_PLANNER_RESPONSE);
+  if (planner !== undefined) {
+    const calls = messages(planner, PLANNER_TOOL_CALLS)
+      .map((entry) => decodeProtoToolCall(entry))
+      .filter((entry): entry is DecodedProtoToolCall => entry !== undefined);
+    return { kind: "planner" as const, calls };
+  }
+  const metaCallBytes = message(message(payload, STEP_METADATA), METADATA_TOOL_CALL);
+  const metaCall = metaCallBytes === undefined ? undefined : decodeProtoToolCall(metaCallBytes);
+  return metaCall === undefined ? undefined : { kind: "tool" as const, call: metaCall };
+});
+
+interface MainEditDbLookupResult {
+  readonly plannerStepIndex?: number | undefined;
+  readonly callIndex?: number | undefined;
+  readonly name?: string | undefined;
+  readonly args?: unknown;
+}
+
+async function lookupMainEditCallInDb(
+  profileRoot: string,
+  sessionId: string,
+  toolCallId: string,
+): Promise<MainEditDbLookupResult | undefined> {
+  const databasePath = (
+    await antigravityManagedPath(
+      profileRoot,
+      ["antigravity-acp", "conversations", `${sessionId}.db`],
+      "file",
+    )
+  )?.path;
+  if (databasePath === undefined) return undefined;
+  const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const trailingToolSteps: Array<{ readonly idx: number; readonly id: string | undefined }> = [];
+    let directToolMatch:
+      | { readonly name?: string | undefined; readonly args?: unknown }
+      | undefined;
+    for (const row of database
+      .prepare(
+        "SELECT idx, length(step_payload) AS size, CASE WHEN length(step_payload) <= ? THEN step_payload END AS step_payload FROM steps WHERE step_format = 0 ORDER BY idx DESC LIMIT ?",
+      )
+      .iterate(MAX_STEP_BYTES, MAX_MAIN_EDIT_DB_SCAN_ROWS)) {
+      const idx = row !== null && typeof row === "object" && "idx" in row ? Number(row.idx) : -1;
+      const payload = payloadOf(row);
+      if (idx < 0 || payload === undefined) continue;
+      const decoded = decodeStepToolCalls(payload);
+      if (decoded === undefined) continue;
+      if (decoded.kind === "tool") {
+        trailingToolSteps.push({ idx, id: decoded.call.id });
+        if (decoded.call.id === toolCallId && directToolMatch === undefined) {
+          directToolMatch = { name: decoded.call.name, args: decoded.call.args };
+        }
+        continue;
+      }
+      const exactIndex = decoded.calls.findIndex((call) => call.id === toolCallId);
+      if (exactIndex !== -1) {
+        const matched = decoded.calls[exactIndex]!;
+        return {
+          plannerStepIndex: idx,
+          callIndex: exactIndex,
+          name: matched.name ?? directToolMatch?.name,
+          args: matched.args ?? directToolMatch?.args,
+        };
+      }
+      if (directToolMatch !== undefined) {
+        const ordered = [...trailingToolSteps].sort((left, right) => left.idx - right.idx);
+        const inferredIndex = ordered.findIndex((entry) => entry.id === toolCallId);
+        return {
+          plannerStepIndex: idx,
+          ...(inferredIndex === -1 ? {} : { callIndex: inferredIndex }),
+          ...directToolMatch,
+        };
+      }
+      trailingToolSteps.length = 0;
+    }
+    return directToolMatch;
+  } finally {
+    database.close();
+  }
+}
+
+async function readManagedTranscriptTail(
+  profileRoot: string,
+  sessionId: string,
+  fileName: "transcript_full.jsonl" | "transcript.jsonl",
+  byteCap: number,
+) {
+  const managed = await antigravityManagedPath(
+    profileRoot,
+    ["antigravity-acp", "brain", sessionId, ".system_generated", "logs", fileName],
+    "file",
+  );
+  if (managed === undefined) return undefined;
+  const handle = await NodeFSP.open(
+    managed.path,
+    NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0),
+  );
+  try {
+    const stat = await handle.stat({ bigint: true });
+    const size = Number(stat.size);
+    if (
+      !stat.isFile() ||
+      !Number.isSafeInteger(size) ||
+      size === 0 ||
+      Number(stat.dev) !== managed.info.dev ||
+      Number(stat.ino) !== managed.info.ino
+    )
+      return undefined;
+    const tailStart = Math.max(0, size - byteCap);
+    const readStart = Math.max(0, tailStart - 1);
+    const buffer = Buffer.alloc(size - readStart);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, readStart);
+    if (bytesRead !== buffer.length) return undefined;
+    let lineStart = 0;
+    if (tailStart > 0) {
+      const newline = buffer.indexOf(0x0a);
+      lineStart = newline === -1 ? bytesRead : newline + 1;
+    }
+    return {
+      bytes: buffer.subarray(lineStart),
+      size,
+      identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+interface ParsedMainEditCall {
+  readonly id?: string | undefined;
+  readonly name: string;
+  readonly args: unknown;
+  readonly truncated?: boolean | undefined;
+}
+
+interface ParsedMainEditLine {
+  readonly stepIndex?: number | undefined;
+  readonly type?: string | undefined;
+  readonly calls: ReadonlyArray<ParsedMainEditCall>;
+}
+
+function extractFunctionCallsFromParts(
+  parts: unknown,
+  truncated = false,
+): ReadonlyArray<ParsedMainEditCall> {
+  if (!Array.isArray(parts)) return [];
+  const calls: Array<ParsedMainEditCall> = [];
+  for (const part of parts) {
+    if (!Predicate.isObject(part) || !Predicate.isObject(part.functionCall)) continue;
+    const fc = part.functionCall as Record<string, unknown>;
+    if (typeof fc.name !== "string") continue;
+    calls.push({
+      id: stringField(fc, ["id", "tool_call_id", "call_id"]),
+      name: fc.name,
+      args: fc.args,
+      ...(truncated ? { truncated: true } : {}),
+    });
+  }
+  return calls;
+}
+
+function parseMainEditTranscriptLine(rawLine: string): ParsedMainEditLine | undefined {
+  const trimmed = rawLine.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  if (!Predicate.isObject(parsed) || Array.isArray(parsed)) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const stepIndex =
+    typeof record.step_index === "number" &&
+    Number.isInteger(record.step_index) &&
+    record.step_index >= 0
+      ? record.step_index
+      : undefined;
+  const type = typeof record.type === "string" ? record.type : undefined;
+  const toolCallsTruncated =
+    Array.isArray(record.truncated_fields) && record.truncated_fields.includes("tool_calls");
+  const calls: Array<ParsedMainEditCall> = [];
+  if (Array.isArray(record.tool_calls)) {
+    for (const item of record.tool_calls) {
+      if (!Predicate.isObject(item) || typeof item.name !== "string") continue;
+      const callRecord = item as Record<string, unknown>;
+      calls.push({
+        id: stringField(callRecord, ["id", "tool_call_id", "call_id"]),
+        name: item.name,
+        args: item.args,
+        ...(toolCallsTruncated ? { truncated: true } : {}),
+      });
+    }
+  }
+  if (Predicate.isObject(record.functionCall) && typeof record.functionCall.name === "string") {
+    const fc = record.functionCall as Record<string, unknown>;
+    calls.push({
+      id: stringField(fc, ["id", "tool_call_id", "call_id"]),
+      name: record.functionCall.name,
+      args: fc.args,
+      ...(toolCallsTruncated ? { truncated: true } : {}),
+    });
+  }
+  calls.push(...extractFunctionCallsFromParts(record.parts, toolCallsTruncated));
+  if (Predicate.isObject(record.content)) {
+    calls.push(...extractFunctionCallsFromParts(record.content.parts, toolCallsTruncated));
+  }
+  return { stepIndex, type, calls };
+}
+
+function findEditDiffInTranscriptTail(input: {
+  readonly contents: string;
+  readonly sessionId: string;
+  readonly toolCallId: string;
+  readonly fallbackPath?: string | undefined;
+  readonly targetStepIndex?: number | undefined;
+  readonly targetCallIndex?: number | undefined;
+  readonly allowPathClaimFallback: boolean;
+  readonly claimedStepCalls?: Map<string, string> | undefined;
+}):
+  | { readonly status: "matched"; readonly diff: AntigravityMainEditToolDiff }
+  | { readonly status: "truncated" | "conflict" }
+  | undefined {
+  const lines = input.contents
+    .split("\n")
+    .map(parseMainEditTranscriptLine)
+    .filter((entry): entry is ParsedMainEditLine => entry !== undefined);
+  const path = normalizeComparableEditPath(input.fallbackPath);
+  const keyFor = (line: ParsedMainEditLine, lineIdx: number, index: number) =>
+    `${input.sessionId}:${line.stepIndex ?? `line-${lineIdx}`}:${index}`;
+  const resolve = (call: ParsedMainEditCall, key: string) => {
+    const owner = input.claimedStepCalls?.get(key);
+    if (
+      (call.id !== undefined && call.id !== input.toolCallId) ||
+      (owner !== undefined && owner !== input.toolCallId) ||
+      !EDIT_TOOL_NAMES.has(call.name.trim().toLowerCase())
+    )
+      return { status: "conflict" } as const;
+    if (call.truncated) return { status: "truncated" } as const;
+    const extracted = extractMainEditDiffFromArgs(call.args, input.fallbackPath);
+    if (!extracted) return undefined;
+    if (path !== undefined && extracted.comparablePath !== path)
+      return { status: "conflict" } as const;
+    input.claimedStepCalls?.set(key, input.toolCallId);
+    return { status: "matched", diff: extracted.diff } as const;
+  };
+
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    const index = line.calls.findIndex((call) => call.id === input.toolCallId);
+    if (index !== -1) return resolve(line.calls[index]!, keyFor(line, i, index));
+  }
+
+  // Without a call index only an unambiguous path can identify an anonymous edit.
+  if (input.targetStepIndex === undefined && (!input.allowPathClaimFallback || path === undefined))
+    return undefined;
+  let match: { call: ParsedMainEditCall; key: string } | undefined;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    if (input.targetStepIndex !== undefined) {
+      if (line.stepIndex !== input.targetStepIndex) continue;
+      if (input.targetCallIndex !== undefined) {
+        const call = line.calls[input.targetCallIndex];
+        if (call) return resolve(call, keyFor(line, i, input.targetCallIndex));
+        continue;
+      }
+    } else if (line.type === "USER_INPUT") break;
+    for (const [index, call] of line.calls.entries()) {
+      if (!EDIT_TOOL_NAMES.has(call.name.trim().toLowerCase())) continue;
+      const key = keyFor(line, i, index);
+      if (
+        input.targetStepIndex === undefined &&
+        (call.id !== undefined || input.claimedStepCalls?.has(key))
+      )
+        continue;
+      const decoded = toolArguments(call.args);
+      const record =
+        Predicate.isObject(decoded) && !Array.isArray(decoded)
+          ? (decoded as Record<string, unknown>)
+          : undefined;
+      if (
+        path !== undefined &&
+        normalizeComparableEditPath(stringField(record, EDIT_PATH_FIELD_KEYS)) !== path
+      )
+        continue;
+      if (match !== undefined) return { status: "conflict" };
+      match = { call, key };
+    }
+  }
+  return match && resolve(match.call, match.key);
+}
+
+/**
+ * Backfills `edit_file` inline diff text in `full-access` mode, where `agy acp` emits path-only
+ * notifications over stdout while recording full `{ Path, Target, Replacement }` / `{ Path, Edits }`
+ * in `transcript_full.jsonl` and mapping `call_<N>` IDs in `conversations/<sessionId>.db`.
+ */
+export const readAntigravityMainEditToolDiff = Effect.fn("readAntigravityMainEditToolDiff")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly sessionId: string;
+    readonly toolCallId: string;
+    readonly fallbackPath?: string | undefined;
+    readonly claimedStepCalls?: Map<string, string> | undefined;
+  }): Effect.fn.Return<AntigravityMainEditToolDiff | undefined> {
+    if (!NATIVE_ID.test(input.sessionId) || input.toolCallId.trim().length === 0) {
+      return undefined;
+    }
+    const read = async (): Promise<AntigravityMainEditToolDiff | undefined> => {
+      const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+      if (profileRoot === undefined) return undefined;
+
+      const dbLookup = await lookupMainEditCallInDb(
+        profileRoot,
+        input.sessionId,
+        input.toolCallId,
+      ).catch(() => undefined);
+
+      const prefix = `${input.sessionId}:`;
+      const encoded = input.toolCallId.startsWith(prefix)
+        ? /^(\d+)(?::(\d+))?$/u.exec(input.toolCallId.slice(prefix.length))
+        : null;
+      if (encoded === null && input.toolCallId.includes(":")) return undefined;
+      const encodedStepIndex = encoded === null ? undefined : Number(encoded[1]);
+      const encodedCallIndex = encoded?.[2] === undefined ? undefined : Number(encoded[2]);
+      if (
+        (encodedStepIndex !== undefined && !Number.isSafeInteger(encodedStepIndex)) ||
+        (encodedCallIndex !== undefined && !Number.isSafeInteger(encodedCallIndex))
+      )
+        return undefined;
+
+      const targetStepIndex = dbLookup?.plannerStepIndex ?? encodedStepIndex;
+      const targetCallIndex = dbLookup?.callIndex ?? encodedCallIndex;
+      const allowPathClaimFallback = dbLookup === undefined && targetStepIndex === undefined;
+
+      for (const fileName of ["transcript_full.jsonl", "transcript.jsonl"] as const) {
+        const tail = await readManagedTranscriptTail(
+          profileRoot,
+          input.sessionId,
+          fileName,
+          MAIN_EDIT_TRANSCRIPT_TAIL_BYTES,
+        ).catch(() => undefined);
+        if (!tail?.bytes.length) continue;
+        const matched = findEditDiffInTranscriptTail({
+          contents: tail.bytes.toString("utf8"),
+          sessionId: input.sessionId,
+          toolCallId: input.toolCallId,
+          fallbackPath: input.fallbackPath,
+          targetStepIndex,
+          targetCallIndex,
+          allowPathClaimFallback,
+          claimedStepCalls: input.claimedStepCalls,
+        });
+        if (matched?.status === "matched") return matched.diff;
+        if (matched?.status === "conflict") return undefined;
+        if (matched?.status === "truncated") break;
+      }
+
+      if (
+        dbLookup?.args !== undefined &&
+        (dbLookup.name === undefined || EDIT_TOOL_NAMES.has(dbLookup.name.trim().toLowerCase()))
+      ) {
+        return extractMainEditDiffFromArgs(dbLookup.args, input.fallbackPath)?.diff;
+      }
+      return undefined;
+    };
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    }).pipe(Effect.orElseSucceed(() => undefined));
   },
 );
 

@@ -4,6 +4,8 @@ import {
   ForwardCompatibleArray,
   NonBlankString,
   NonNegativeInt,
+  ProviderThreadId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
@@ -55,6 +57,69 @@ export const UsageCategoryCost = Schema.Struct({
   output: Schema.Number,
 });
 export type UsageCategoryCost = typeof UsageCategoryCost.Type;
+
+export const UsageSessionInput = Schema.Struct({
+  threadId: ThreadId,
+  providerThreadId: ProviderThreadId,
+  details: Schema.optionalKey(Schema.Boolean),
+  requests: Schema.optionalKey(Schema.Boolean),
+});
+
+export const UsageSessionRequest = Schema.Struct({
+  timestampMs: Schema.Number,
+  model: TrimmedNonEmptyString,
+  totals: UsageTokenTotals,
+  cacheReadReported: Schema.optionalKey(Schema.Boolean),
+  costUsd: Schema.NullOr(Schema.Number),
+  partialCost: Schema.Boolean,
+});
+export type UsageSessionRequest = typeof UsageSessionRequest.Type;
+
+const SessionModelCost = Schema.Struct({
+  model: TrimmedNonEmptyString,
+  costUsd: Schema.NullOr(Schema.Number),
+  partial: Schema.Boolean,
+  categories: UsageCategoryCost,
+});
+
+export const SessionPromptSnapshot = Schema.Struct({
+  usedTokens: NonNegativeInt,
+  maxTokens: Schema.NullOr(NonNegativeInt),
+  systemGroups: Schema.Array(
+    Schema.Struct({ name: TrimmedNonEmptyString, tokens: NonNegativeInt }),
+  ),
+  messages: Schema.Array(
+    Schema.Struct({
+      position: NonNegativeInt,
+      kind: Schema.Literals([
+        "user",
+        "assistant",
+        "toolCall",
+        "toolResult",
+        "system",
+        "context",
+        "other",
+      ]),
+      tokens: Schema.NullOr(NonNegativeInt),
+    }),
+  ),
+});
+export type SessionPromptSnapshot = typeof SessionPromptSnapshot.Type;
+
+export const UsageSessionSummary = Schema.NullOr(
+  Schema.Struct({
+    inputTokens: NonNegativeInt,
+    outputTokens: NonNegativeInt,
+    cacheHitRate: Schema.NullOr(Schema.Number),
+    cacheHitRateLowerBound: Schema.optionalKey(Schema.Number),
+    costUsd: Schema.NullOr(Schema.Number),
+    partialCost: Schema.Boolean,
+    models: Schema.optionalKey(Schema.Array(SessionModelCost)),
+    requests: Schema.optionalKey(Schema.Array(UsageSessionRequest)),
+    snapshot: Schema.optionalKey(SessionPromptSnapshot),
+  }),
+);
+export type UsageSessionSummary = typeof UsageSessionSummary.Type;
 
 export const UsageBucket = Schema.Struct({
   day: UsageDay,

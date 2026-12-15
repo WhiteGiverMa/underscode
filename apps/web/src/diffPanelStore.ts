@@ -18,6 +18,12 @@ export interface ToolCallDiffTarget {
   readonly threadId: ThreadId;
   readonly itemId: TurnItemId;
   readonly revision: string;
+  readonly fallbackTurnDiff?:
+    | {
+        readonly turnId: RunId;
+        readonly filePath?: string | null | undefined;
+      }
+    | undefined;
 }
 
 export type DiffPanelSelection =

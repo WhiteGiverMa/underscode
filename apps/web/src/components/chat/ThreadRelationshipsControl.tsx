@@ -88,6 +88,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
 import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
+import {
+  findSubagentTurnItemId,
+  findTimelineRow,
+  scrollToTimelineItem,
+} from "./timelineItemLocator";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
@@ -328,6 +333,12 @@ function RemoteSubagentRow(props: {
   readonly parentRef: ScopedThreadRef;
   readonly provider: ServerProvider | undefined;
   readonly anyInstanceBadge: boolean;
+  readonly locateOptions?:
+    | {
+        readonly canLocateInTimeline?: (() => boolean) | undefined;
+        readonly onLocateInTimeline?: (() => void) | undefined;
+      }
+    | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -367,7 +378,12 @@ function RemoteSubagentRow(props: {
               size="sm"
               variant="ghost"
               part="row"
-              {...(opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {})}
+              {...(opener
+                ? trigger(opener.open, {
+                    panel: opener.mode === "linked",
+                    ...props.locateOptions,
+                  })
+                : {})}
             />
           }
         >
@@ -523,6 +539,7 @@ export function ThreadRelationshipsPanel(props: {
   readonly threadId: ThreadId;
   readonly showLineage: boolean;
   readonly showSideChats: boolean;
+  readonly onLocateTimelineEntry?: ((entryId: string) => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -971,9 +988,33 @@ export function ThreadRelationshipsPanel(props: {
     const project = projects.find((project) => project.id === childThread?.projectId);
     const isSideChat = node?.thread?.lineage.sideChat === true && !isParent;
     const hint = relationshipHint(edge, props.threadId, isSideChat, m);
+    const locateSubagentOptions = (matcher: {
+      readonly subagentId?: string | null | undefined;
+      readonly childThreadId?: ThreadId | null | undefined;
+    }) => {
+      const itemId = findSubagentTurnItemId(projection?.turnItems, matcher);
+      if (itemId === undefined) return {};
+      return {
+        canLocateInTimeline: () =>
+          props.onLocateTimelineEntry !== undefined ||
+          findTimelineRow(props.threadId, itemId) !== null,
+        onLocateInTimeline: () => {
+          if (props.onLocateTimelineEntry) {
+            props.onLocateTimelineEntry(itemId);
+            return;
+          }
+          scrollToTimelineItem(props.threadId, itemId);
+        },
+      };
+    };
     const openProps =
       isSideChat || (isSubagent && !isParent)
-        ? trigger((intent) => openSideThreadRow(threadId, intent))
+        ? trigger(
+            (intent) => openSideThreadRow(threadId, intent),
+            isSubagent && !isParent
+              ? locateSubagentOptions({ subagentId: agent?.id, childThreadId: threadId })
+              : undefined,
+          )
         : { onClick: () => openThread(threadId) };
     const RelationshipPopup = agent ? ThreadHoverCardPopup : TooltipPopup;
     const relationshipTooltip = agent ? (
@@ -1279,6 +1320,24 @@ export function ThreadRelationshipsPanel(props: {
                         .get(row.remote.remoteChild.environmentId)
                         ?.find((entry) => entry.instanceId === row.remote.providerInstanceId)}
                       anyInstanceBadge={hasInstanceBadge(providerEntries)}
+                      locateOptions={(() => {
+                        const itemId = findSubagentTurnItemId(projection?.turnItems, {
+                          subagentId: row.remote.id,
+                        });
+                        if (itemId === undefined) return undefined;
+                        return {
+                          canLocateInTimeline: () =>
+                            props.onLocateTimelineEntry !== undefined ||
+                            findTimelineRow(props.threadId, itemId) !== null,
+                          onLocateInTimeline: () => {
+                            if (props.onLocateTimelineEntry) {
+                              props.onLocateTimelineEntry(itemId);
+                              return;
+                            }
+                            scrollToTimelineItem(props.threadId, itemId);
+                          },
+                        };
+                      })()}
                     />
                   ) : (
                     renderRelationshipRow(row)

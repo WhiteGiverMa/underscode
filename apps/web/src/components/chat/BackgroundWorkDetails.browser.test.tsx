@@ -15,7 +15,10 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 vi.mock(import("./CommandOutputPanel"), () => ({
   useCommandOutputStreaming: () => true,
-  CommandOutputPanel: () => <div>Command output stream</div>,
+  CommandOutputPanel: () => {
+    commandOutputRequest();
+    return <div>Command output stream</div>;
+  },
 }));
 const commandOutput = (text: string) =>
   Atom.make(
@@ -25,18 +28,20 @@ const commandOutput = (text: string) =>
     }),
   );
 let commandOutputAtom = commandOutput("");
+const commandOutputRequest = vi.fn(() => commandOutputAtom);
 vi.mock(import("../../state/orchestration"), async (importOriginal) => {
   const actual = await importOriginal();
   return {
     ...actual,
     orchestrationEnvironment: {
       ...actual.orchestrationEnvironment,
-      v2: { ...actual.orchestrationEnvironment.v2, commandOutput: () => commandOutputAtom },
+      v2: { ...actual.orchestrationEnvironment.v2, commandOutput: () => commandOutputRequest() },
     },
   };
 });
 
 import { render } from "../../../test/render";
+import { BackgroundWorkDetailsContent } from "./BackgroundWorkDetails";
 import { backgroundWorkNowItems } from "./ThreadActivityBanners";
 import { ThreadNow } from "./ThreadNow";
 
@@ -173,4 +178,74 @@ it("offers Details for a task the line already shows only when the line is cut o
   await screen.rerender(view(601));
   await screen.getByRole("button", { name: "Details", exact: true }).click();
   await expect.element(page.getByText("Command output stream")).toBeVisible();
+});
+
+it("never streams command output for a running subagent and routes virtualized locate via onLocateTimelineEntry", async () => {
+  commandOutputRequest.mockClear();
+  const subagentItemId = TurnItemId.make("subagent-output-item");
+  const cmdItemId = TurnItemId.make("item-virtualized-cmd");
+  const onOpenThread = vi.fn();
+  const onLocateTimelineEntry = vi.fn();
+  const onLocated = vi.fn();
+
+  await using screen = await render(
+    <BackgroundWorkDetailsContent
+      environmentId={EnvironmentId.make("test")}
+      threadId={ThreadId.make("thread")}
+      tasks={[
+        {
+          taskId: "subagent-output",
+          itemId: subagentItemId,
+          kind: "subagent",
+          description: "Review changes",
+          childThreadId: ThreadId.make("child"),
+        },
+        {
+          taskId: "cmd-virtualized-locate",
+          itemId: cmdItemId,
+          kind: "command",
+          description: "Run background check",
+          command: "node scripts/check.js",
+        },
+      ]}
+      turnItems={[
+        {
+          id: subagentItemId,
+          threadId: ThreadId.make("thread"),
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "running",
+          title: "Review changes",
+          startedAt: null,
+          completedAt: null,
+          updatedAt: DateTime.makeUnsafe("2026-11-09T00:00:00Z"),
+          type: "subagent",
+          subagentId: NodeId.make("subagent-1"),
+          origin: "app_owned",
+          driver: ProviderDriverKind.make("opencode"),
+          providerInstanceId: ProviderInstanceId.make("test"),
+          childThreadId: ThreadId.make("child"),
+          prompt: "Review changes",
+          result: null,
+        },
+      ]}
+      onOpenThread={onOpenThread}
+      onLocateTimelineEntry={onLocateTimelineEntry}
+      onLocated={onLocated}
+      lineLabel={undefined}
+    />,
+  );
+
+  expect(commandOutputRequest).not.toHaveBeenCalled();
+  await page.getByRole("button", { name: /Review changes/ }).click();
+  expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("child"), undefined, "primary");
+
+  await screen.getByRole("button", { name: "Run background check", exact: true }).click();
+  expect(onLocateTimelineEntry).toHaveBeenCalledWith(cmdItemId);
+  expect(onLocated).toHaveBeenCalledTimes(2);
 });

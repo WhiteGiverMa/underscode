@@ -68,6 +68,44 @@ describe("Spec: Delegated Completion Delivery", () => {
     },
   );
 
+  it.effect("reports active follow-ups when a sibling completion rebuilds the queued wake", () => {
+    const parent = Thread.ref("notice-parent");
+    const first = Thread.ref("notice-first");
+    const second = Thread.ref("notice-second");
+    return story(
+      Story.runningTurn(parent, "delegate two tasks"),
+      Story.when(Thread.delegate(parent, "review code", { as: first, completionWake: "always" })),
+      Story.turnStarts(first),
+      Story.when(Thread.delegate(parent, "review tests", { as: second, completionWake: "always" })),
+      Story.turnStarts(second),
+      Story.emit(Provider.assistantMessage(first, "FIRST_RESULT")),
+      Story.emit(Provider.turnCompleted(first)),
+      Story.call(Provider.steerTurn, { threadId: parent }),
+      Story.fail(Provider.steerTurn, Provider.steerDeclined()),
+      Story.when(Thread.send(first, "check the follow-up")),
+      Story.turnStarts(first, "check the follow-up"),
+      Story.emit(Provider.assistantMessage(second, "SECOND_RESULT")),
+      Story.emit(Provider.turnCompleted(second)),
+      Story.projection(parent, (p) => {
+        const queued = p.runs.find((run) => run.status === "queued");
+        const text = p.messages.find((message) => message.id === queued?.userMessageId)?.text;
+        assert.isDefined(text);
+        assert.include(text, "FIRST_RESULT");
+        assert.include(text, "SECOND_RESULT");
+        assert.include(text, "1 active follow-up run");
+        assert.include(text, "will report back again when settled");
+      }),
+      Story.when(Thread.acknowledgeDelegated(parent, first)),
+      Story.projection(parent, (p) => {
+        const queued = p.runs.find((run) => run.status === "queued");
+        const text = p.messages.find((message) => message.id === queued?.userMessageId)?.text;
+        assert.isDefined(text);
+        assert.include(text, "SECOND_RESULT");
+        assert.notInclude(text, "follow-up run");
+      }),
+    );
+  });
+
   it.effect(
     "batches sibling completions into one queued wake, rewrites on partial ack, and cancels once all are acked",
     () => {

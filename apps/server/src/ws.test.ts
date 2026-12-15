@@ -13,6 +13,7 @@ import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
+  AuthDiagnosticsReadScope,
   AuthEnvironmentScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
@@ -36,9 +37,11 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
+  ProviderThreadId,
   RunId,
   WS_METHODS,
   WsRpcGroup,
+  WsServerGetSessionUsageRpc,
   WsServerRefreshProvidersRpc,
   WsSubscribeServerConfigRpc,
   isListedThreadLineage,
@@ -64,6 +67,7 @@ import {
   type OrchestrationProjectShell,
   type ProviderOptionDescriptor,
   type ServerProvider,
+  USAGE_CONTRACT_VERSION,
   UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
@@ -115,6 +119,7 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
+import * as UsageService from "./usage/UsageService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as RpcInstrumentation from "./observability/RpcInstrumentation.ts";
@@ -5146,4 +5151,114 @@ it.effect(
         assert.strictEqual(omittedVisibleCheckpointItem.filesOmitted, true);
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+);
+
+it.effect("reads usage only for the thread's current provider session", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("session-usage-thread");
+    const providerThreadId = ProviderThreadId.make("active");
+    const calls: Array<Parameters<UsageService.UsageService["Service"]["readSession"]>[0]> = [];
+    const createdAt = DateTime.makeUnsafe("2026-08-01T09:00:00Z");
+    const usage = {
+      inputTokens: 42,
+      outputTokens: 7,
+      cacheHitRate: 0,
+      costUsd: 1,
+      partialCost: false,
+    };
+    const driver = ProviderDriverKind.make("pi");
+    const providerInstanceId = ProviderInstanceId.make("pi");
+    const projection = makeEmptyThreadProjection(
+      makeTestAppThread({
+        id: threadId,
+        providerInstanceId,
+        activeProviderThreadId: providerThreadId,
+      }),
+    );
+    const pricing = {
+      status: "unavailable",
+      source: "test",
+      fetchedAt: null,
+      knownModels: 0,
+    } as const;
+    const services = Layer.mergeAll(
+      overrideService(ThreadManagement.ThreadManagementService, {
+        getThreadRecords: () =>
+          Effect.succeed({
+            ...projection,
+            providerThreads: [
+              {
+                id: providerThreadId,
+                driver,
+                providerInstanceId,
+                providerSessionId: null,
+                appThreadId: threadId,
+                ownerNodeId: null,
+                nativeThreadRef: {
+                  driver,
+                  nativeId: "/pi/session.jsonl",
+                  strength: "strong" as const,
+                },
+                nativeConversationHeadRef: null,
+                status: "idle" as const,
+                firstRunOrdinal: null,
+                lastRunOrdinal: null,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt,
+                updatedAt: createdAt,
+              },
+            ],
+          }),
+      }),
+      Layer.succeed(
+        UsageService.UsageService,
+        UsageService.UsageService.of({
+          readSession: (target) =>
+            Effect.sync(() => {
+              calls.push(target);
+              return usage;
+            }),
+          readSummary: ({ sinceDay, untilDay, timeZone }) =>
+            Effect.succeed({
+              contractVersion: USAGE_CONTRACT_VERSION,
+              sinceDay,
+              untilDay,
+              timeZone,
+              pricing,
+              readAt: DateTime.formatIso(createdAt),
+              scanDurationMs: 0,
+              buckets: [],
+              sources: [],
+            }),
+          refreshRates: Effect.succeed(pricing),
+        }),
+      ),
+    );
+    const scopes = [AuthOrchestrationReadScope, AuthDiagnosticsReadScope];
+    const client = yield* RpcTest.makeClient(RpcGroup.make(WsServerGetSessionUsageRpc)).pipe(
+      Effect.provide(
+        Ws.layerSessionUsageWsRpc.pipe(
+          Layer.provide(services),
+          Layer.merge(RpcAuthorization.layer(scopes)),
+        ),
+      ),
+    );
+    const read = client[WS_METHODS.serverGetSessionUsage];
+    assert.isNull(yield* read({ threadId, providerThreadId: ProviderThreadId.make("previous") }));
+    assert.deepEqual(yield* read({ threadId, providerThreadId }), usage);
+    assert.deepEqual(calls, [{ provider: "pi", nativeId: "/pi/session.jsonl", createdAt }]);
+    assert.deepEqual(
+      yield* read({ threadId, providerThreadId, requests: true, details: true }),
+      usage,
+    );
+    assert.deepEqual(calls[1], {
+      provider: "pi",
+      nativeId: "/pi/session.jsonl",
+      createdAt,
+      instanceId: providerInstanceId,
+      requests: true,
+      details: true,
+    });
+  }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
 );

@@ -1,3 +1,4 @@
+import * as NodeSqlite from "node:sqlite";
 import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -12,8 +13,10 @@ import {
   readAntigravityChildrenAtWork,
   readAntigravityChildWork,
   readAntigravityDetachedChildrenAtWork,
+  readAntigravityMainEditToolDiff,
   readAntigravityPendingReply,
   readAntigravityPromptBackgroundActivity,
+  watchAntigravityUserSteer,
   readAntigravitySubagentTranscript,
   transcriptToSubagentEntries,
 } from "./AntigravityChildWork.ts";
@@ -21,11 +24,16 @@ import { sanitizeAntigravityToolPayload } from "./AntigravityProtocol.ts";
 import {
   autoApproved,
   CHILD,
+  deliveredStep,
+  directUserStep,
   invokeStep,
+  jsonLine,
   LAUNCH,
   makeProfile,
+  makeSteerProfile,
   ROOT,
   transcriptLines,
+  userStepPayload,
 } from "./AntigravityChildWork.testkit.ts";
 
 const read = (
@@ -892,6 +900,281 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       }),
   );
 
+  it.effect("binds only a new user message and keeps missing or corrupt receipts unknown", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-unread-user-steer-" });
+      const write = (segments: ReadonlyArray<string>, body: string) => {
+        const file = path.join(
+          profile,
+          "antigravity-acp",
+          "brain",
+          ROOT,
+          ".system_generated",
+          ...segments,
+        );
+        return fs
+          .makeDirectory(path.dirname(file), { recursive: true })
+          .pipe(Effect.andThen(fs.writeFileString(file, body)));
+      };
+      const watch = (sessionId: string) =>
+        watchAntigravityUserSteer({
+          profileDirectory: profile,
+          sessionId,
+          messageId: "app-id",
+          text: "Continue",
+        });
+      const invalid = yield* watch("../escape");
+      expect(yield* invalid()).toEqual({ state: "unknown" });
+      yield* write(["transcript.jsonl"], "");
+      const first = yield* watch(ROOT);
+      yield* write(
+        ["messages", "old.json"],
+        JSON.stringify({
+          id: "old",
+          priority: "MESSAGE_PRIORITY_HIGH",
+          sender: "user",
+          content: "Continue",
+        }),
+      );
+      expect(yield* first({ old: true })).toMatchObject({ state: "read", id: "old" });
+      const receipt = yield* watch(ROOT);
+
+      // Background task/subagent wakes have non-user senders and must not count as unread user steers.
+      yield* write(
+        ["messages", "task-wake.json"],
+        JSON.stringify({
+          id: "task-wake",
+          priority: "MESSAGE_PRIORITY_HIGH",
+          sender: `${ROOT}/task-33`,
+        }),
+      );
+      expect(yield* receipt()).toEqual({ state: "unknown" });
+
+      // An unread high-priority user steer in .system_generated/messages is detected.
+      yield* write(
+        ["messages", "user-steer-1.json"],
+        JSON.stringify({
+          id: "user-steer-1",
+          priority: "MESSAGE_PRIORITY_HIGH",
+          sender: "user",
+          content: "Continue",
+        }),
+      );
+      expect(yield* receipt()).toEqual({ state: "unknown" });
+      yield* write(["messages", "read.json"], JSON.stringify({ old: true }));
+      const unread = yield* receipt();
+      expect(unread).toMatchObject({ state: "unread", id: "user-steer-1" });
+
+      // Marking the user steer read in read.json clears it even while task-wake remains unread.
+      yield* write(["messages", "read.json"], JSON.stringify({ "user-steer-1": true }));
+      if (unread.state !== "unknown") expect(yield* receipt(unread.snapshot)).toEqual(unread);
+      expect(yield* receipt()).toMatchObject({ state: "read", id: "user-steer-1" });
+
+      // Corrupt read.json fails closed.
+      yield* write(["messages", "read.json"], "{corrupt");
+      expect(yield* receipt()).toEqual({ state: "unknown" });
+    }),
+  );
+
+  const steerText = "  继续\n下一行  ";
+  const watchSteer = (profileDirectory: string) =>
+    watchAntigravityUserSteer({
+      profileDirectory,
+      sessionId: ROOT,
+      messageId: "app-id",
+      text: steerText,
+    });
+  const userStep = directUserStep(steerText);
+  const inboxStep = {
+    id: "native-id",
+    sender: "user",
+    priority: "MESSAGE_PRIORITY_HIGH",
+    stepPayload: userStepPayload(steerText),
+  };
+
+  it.effect("prefers a native user stepPayload and reads only its own receipt", () =>
+    Effect.gen(function* () {
+      const { profileDirectory, writeInbox, append } = yield* makeSteerProfile(ROOT);
+      const receipt = yield* watchSteer(profileDirectory);
+      yield* writeInbox(
+        "unrelated.json",
+        JSON.stringify({
+          ...inboxStep,
+          id: "unrelated",
+          stepPayload: userStepPayload(steerText.trim()),
+        }),
+      );
+      yield* writeInbox("read.json", '{"unrelated":true}');
+      expect(yield* receipt()).toEqual({ state: "unknown" });
+      yield* append(jsonLine(userStep));
+      yield* writeInbox("native-id.json", JSON.stringify(inboxStep));
+      yield* writeInbox("read.json", '{"app-id":true}');
+      const unread = yield* receipt();
+      expect(unread).toMatchObject({ state: "unread", id: "native-id" });
+      yield* writeInbox("read.json", '{"native-id":true}');
+      if (unread.state !== "unknown") expect(yield* receipt(unread.snapshot)).toEqual(unread);
+      expect(yield* receipt()).toMatchObject({ state: "read", id: "native-id" });
+    }),
+  );
+
+  it.effect("rejects damaged, oversized or ambiguous inbox evidence even with a direct input", () =>
+    Effect.gen(function* () {
+      const { profileDirectory, writeInbox, append } = yield* makeSteerProfile(ROOT);
+      const receipt = yield* watchSteer(profileDirectory);
+      yield* append(jsonLine(userStep));
+      yield* writeInbox("read.json", '{"native-id":true}');
+      yield* writeInbox("one.json", "{");
+      expect(yield* receipt()).toEqual({ state: "unknown" });
+      for (const stepPayload of [
+        inboxStep.stepPayload + "!",
+        Buffer.from([8, 15, ...Buffer.from(inboxStep.stepPayload, "base64")]).toString("base64"),
+        Buffer.from([0x9a, 1, 9, 0x12]).toString("base64"),
+        Buffer.from([0x9a, 1, 3, 0x12, 1, 0xff]).toString("base64"),
+        "A".repeat(65_536),
+      ]) {
+        yield* writeInbox("one.json", JSON.stringify({ ...inboxStep, stepPayload }));
+        expect(yield* receipt()).toEqual({ state: "unknown" });
+      }
+      yield* writeInbox("one.json", JSON.stringify(inboxStep));
+      yield* writeInbox("two.json", JSON.stringify({ ...inboxStep, id: "second" }));
+      expect(yield* receipt()).toEqual({ state: "unknown" });
+    }),
+  );
+
+  it.effect(
+    "uses the full log only when both captured the same delivery and the primary is unchanged",
+    () =>
+      Effect.gen(function* () {
+        const { fs, path, inbox, profileDirectory, full, append } = yield* makeSteerProfile(ROOT);
+        yield* fs.remove(path.join(inbox, "read.json"));
+        yield* fs.writeFileString(full, jsonLine({ ...deliveredStep, step_index: 86 }));
+        const stale = yield* watchSteer(profileDirectory);
+        yield* append(jsonLine({ ...userStep, step_index: 87 }), full);
+        expect(yield* stale()).toEqual({ state: "unknown" });
+        yield* fs.writeFileString(full, jsonLine(deliveredStep));
+        const receipt = yield* watchSteer(profileDirectory);
+        yield* append(jsonLine(userStep), full);
+        expect(yield* receipt()).toEqual({ state: "read", id: `step:${ROOT}:88`, snapshot: {} });
+        yield* append(jsonLine(directUserStep("another request")));
+        expect(yield* receipt()).toEqual({ state: "unknown" });
+      }),
+  );
+
+  it.effect(
+    "binds a direct input once to the dispatch watermark and preserves the native snapshot",
+    () =>
+      Effect.gen(function* () {
+        const { fs, path, profileDirectory, transcript, inbox, writeInbox, append } =
+          yield* makeSteerProfile(ROOT);
+        yield* fs.writeFileString(
+          transcript,
+          jsonLine({ ...userStep, step_index: 86 }) + jsonLine(deliveredStep),
+        );
+        yield* writeInbox("old.json", JSON.stringify(inboxStep));
+        const receipt = yield* watchSteer(profileDirectory);
+        expect(yield* receipt()).toEqual({ state: "unknown" });
+        yield* writeInbox(
+          "task.json",
+          JSON.stringify({ sender: "task-62", priority: "MESSAGE_PRIORITY_HIGH" }),
+        );
+        yield* writeInbox("read.json", '{"other":true}');
+        yield* append(jsonLine(userStep));
+        const read = { state: "read", id: `step:${ROOT}:88`, snapshot: { other: true } };
+        expect(yield* receipt()).toEqual(read);
+        const retry = yield* watchSteer(profileDirectory);
+        yield* append(
+          jsonLine({
+            step_index: 89,
+            type: "SYSTEM_MESSAGE",
+            source: "SYSTEM_SDK",
+            status: "DONE",
+          }),
+        );
+        yield* append(
+          jsonLine({ step_index: 90, type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE" }),
+        );
+        yield* append(jsonLine({ ...deliveredStep, step_index: 91 }));
+        expect(yield* receipt()).toEqual(read);
+        expect(yield* retry()).toEqual({ state: "unknown" });
+        expect(yield* fs.readFileString(path.join(inbox, "read.json"))).toBe('{"other":true}');
+        yield* writeInbox("read.json", "{bad");
+        expect(yield* receipt()).toEqual({ state: "unknown" });
+        expect(yield* receipt({ other: true })).toEqual(read);
+        const resend = yield* watchSteer(profileDirectory);
+        yield* append(jsonLine({ ...userStep, step_index: 92 }));
+        expect(yield* resend({})).toMatchObject({ state: "read", id: `step:${ROOT}:92` });
+      }),
+  );
+
+  it.effect(
+    "requires one exact, contiguous, complete explicit user step directly after delivery",
+    () =>
+      Effect.gen(function* () {
+        const { fs, profileDirectory, transcript } = yield* makeSteerProfile(ROOT);
+        const receipt = yield* watchSteer(profileDirectory);
+        for (const suffix of [
+          jsonLine({ ...userStep, source: "MODEL" }),
+          jsonLine({ ...userStep, type: "SYSTEM_MESSAGE", source: "SYSTEM_SDK" }),
+          jsonLine({ ...userStep, status: "RUNNING" }),
+          jsonLine({ ...userStep, step_index: 90 }),
+          jsonLine({ ...userStep, truncated_fields: ["content"] }),
+          jsonLine(directUserStep(steerText.trim())),
+          jsonLine({ ...userStep, content: "quote " + userStep.content }),
+          jsonLine({ ...userStep, content: userStep.content + userStep.content }),
+          jsonLine(userStep) + jsonLine({ ...userStep, step_index: 89 }),
+          jsonLine(userStep) + "{bad}\n",
+          jsonLine(userStep) + '{"step_index":89',
+          JSON.stringify(userStep),
+          jsonLine(userStep) +
+            jsonLine({ step_index: 89, type: "SYSTEM_MESSAGE", content: "x".repeat(262_144) }),
+        ]) {
+          yield* fs.writeFileString(transcript, jsonLine(deliveredStep) + suffix);
+          expect(yield* receipt()).toEqual({ state: "unknown" });
+        }
+      }),
+  );
+
+  it.effect(
+    "rejects unsealed, rewritten, truncated and replaced transcript or inbox baselines",
+    () =>
+      Effect.gen(function* () {
+        const { fs, profileDirectory, transcript, inbox, append, writeInbox } =
+          yield* makeSteerProfile(ROOT);
+        const valid = jsonLine(deliveredStep) + jsonLine(userStep);
+        for (const baseline of [
+          "",
+          "{bad}\n",
+          jsonLine({ ...deliveredStep, content: "still running" }),
+          JSON.stringify(deliveredStep),
+        ]) {
+          yield* fs.writeFileString(transcript, baseline);
+          const receipt = yield* watchSteer(profileDirectory);
+          yield* append(jsonLine(userStep));
+          expect(yield* receipt()).toEqual({ state: "unknown" });
+        }
+        yield* fs.writeFileString(transcript, jsonLine(deliveredStep));
+        const receipt = yield* watchSteer(profileDirectory);
+        yield* fs.writeFileString(transcript, valid.replace("11:51", "12:51"));
+        expect(yield* receipt()).toEqual({ state: "unknown" });
+        yield* fs.writeFileString(transcript, jsonLine(userStep));
+        expect(yield* receipt()).toEqual({ state: "unknown" });
+        yield* fs.rename(transcript, transcript + ".old");
+        yield* fs.writeFileString(transcript, valid);
+        expect(yield* receipt()).toEqual({ state: "unknown" });
+        yield* fs.writeFileString(transcript, jsonLine(deliveredStep));
+        const first = yield* watchSteer(profileDirectory);
+        yield* fs.rename(inbox, inbox + ".old");
+        const missing = yield* watchSteer(profileDirectory);
+        yield* append(jsonLine(userStep));
+        expect(yield* missing()).toEqual({ state: "unknown" });
+        yield* fs.makeDirectory(inbox);
+        yield* writeInbox("read.json", "{}");
+        expect(yield* first()).toEqual({ state: "unknown" });
+      }),
+  );
+
   it("maps Antigravity child transcript steps into standard thinking, tool, user, assistant, and error entries", () => {
     const transcript = [
       // Step 0 launch envelope is skipped (already projected as the child thread prompt).
@@ -1744,6 +2027,221 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           { step_index: 9, type: "RUN_COMMAND", status: "RUNNING", content: "rendering..." },
         ]);
         expect((yield* activity())?.holdsDeadline).toBe(false);
+      }),
+  );
+});
+
+it.layer(NodeServices.layer)("readAntigravityMainEditToolDiff", (it) => {
+  const varint = (value: number): number[] => {
+    const bytes: number[] = [];
+    while (value >= 0x80) {
+      bytes.push((value & 0x7f) | 0x80);
+      value = Math.floor(value / 0x80);
+    }
+    return [...bytes, value];
+  };
+  const field = (number: number, value: string | Uint8Array) => {
+    const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
+    return [...varint(number * 8 + 2), ...varint(bytes.length), ...bytes];
+  };
+  const proto = (...parts: number[][]) => Uint8Array.from(parts.flat());
+  const encodeToolCall = (id: string, name: string, argsJson?: string) =>
+    proto(field(1, id), field(2, name), ...(argsJson === undefined ? [] : [field(3, argsJson)]));
+
+  it.effect(
+    "correlates call_<N> SQLite steps to transcript_full.jsonl and falls back safely on missing or truncated logs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-main-edit-" });
+        const acp = path.join(profile, "antigravity-acp");
+        const logs = path.join(acp, "brain", ROOT, ".system_generated", "logs");
+
+        expect(
+          yield* readAntigravityMainEditToolDiff({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallId: "call_missing",
+            fallbackPath: "/G:/dev/oracle/cdp-bridge.mjs",
+          }),
+        ).toBeUndefined();
+
+        yield* fs.makeDirectory(path.join(acp, "conversations"), { recursive: true });
+        yield* fs.makeDirectory(logs, { recursive: true });
+
+        // transcript.jsonl fallback supports double-encoded args while rejecting truncated tool_calls.
+        yield* fs.writeFileString(
+          path.join(logs, "transcript.jsonl"),
+          [
+            JSON.stringify({
+              step_index: 10,
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              tool_calls: [
+                {
+                  id: "call_direct_id",
+                  name: "edit_file",
+                  args: {
+                    Path: JSON.stringify("G:\\dev\\oracle\\direct.ts"),
+                    Target: JSON.stringify("const a = 1;"),
+                    Replacement: JSON.stringify("const a = 2;"),
+                  },
+                },
+              ],
+            }),
+            JSON.stringify({
+              step_index: 11,
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              tool_calls: [
+                {
+                  id: "call_truncated",
+                  name: "edit_file",
+                  args: {
+                    Path: JSON.stringify("G:\\dev\\oracle\\cut.ts"),
+                    Target: JSON.stringify("cut..."),
+                    Replacement: JSON.stringify("cut2..."),
+                  },
+                },
+              ],
+              truncated_fields: ["tool_calls"],
+            }),
+          ].join("\n") + "\n",
+        );
+        expect(
+          yield* readAntigravityMainEditToolDiff({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallId: "call_direct_id",
+          }),
+        ).toEqual({
+          path: "G:\\dev\\oracle\\direct.ts",
+          oldText: "const a = 1;",
+          newText: "const a = 2;",
+        });
+        expect(
+          yield* readAntigravityMainEditToolDiff({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallId: "call_truncated",
+          }),
+        ).toBeUndefined();
+
+        const editFirst = {
+          Path: "G:\\dev\\oracle\\cdp-bridge.mjs",
+          Target: "port = 9222;",
+          Replacement: "port = 9223;",
+        };
+        const editSecond = {
+          Path: "G:\\dev\\oracle\\cdp-bridge.mjs",
+          Target: "ready = false;",
+          Replacement: "ready = true;",
+        };
+        const editMulti = {
+          Path: "G:\\dev\\t3code\\apps\\web\\src\\WorkLog.tsx",
+          Edits: [
+            { Target: "const expanded = false;\n", Replacement: "const expanded = isLiveTail;\n" },
+            { Target: "const legacy = true;\n", Replacement: "" },
+          ],
+        };
+        const filler = JSON.stringify({
+          step_index: 1,
+          type: "GENERIC",
+          status: "DONE",
+          content: "x".repeat(12_000),
+        });
+        yield* fs.writeFileString(
+          path.join(logs, "transcript_full.jsonl"),
+          [
+            ...Array.from({ length: 30 }, () => filler),
+            '{"step_index": 3727, "type": "Broken half JSON line',
+            JSON.stringify({
+              step_index: 3728,
+              source: "MODEL",
+              type: "PLANNER_RESPONSE",
+              status: "DONE",
+              tool_calls: [
+                { name: "edit_file", args: editMulti },
+                { name: "edit_file", args: editFirst },
+                { name: "edit_file", args: editSecond },
+                { id: "another-call", name: "edit_file", args: editSecond },
+              ],
+            }),
+          ].join("\n") + "\n",
+        );
+
+        const readEncoded = (toolCallId: string) =>
+          readAntigravityMainEditToolDiff({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallId,
+            fallbackPath: "/G:/dev/oracle/cdp-bridge.mjs",
+          });
+        expect((yield* readEncoded(`${ROOT}:3728:2`))?.oldText).toBe(editSecond.Target);
+        expect((yield* readEncoded(`${ROOT}:3728:1`))?.oldText).toBe(editFirst.Target);
+        expect(yield* readEncoded(`${ROOT}:3728:3`)).toBeUndefined();
+        expect(yield* readEncoded(`${ROOT}:3728`)).toBeUndefined();
+        expect(yield* readEncoded("anonymous")).toBeUndefined();
+        expect(yield* readEncoded("other:3728:1")).toBeUndefined();
+        expect(yield* readEncoded(`${ROOT}:3728:1:2`)).toBeUndefined();
+
+        const db = new NodeSqlite.DatabaseSync(path.join(acp, "conversations", `${ROOT}.db`));
+        db.exec(
+          "CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer NOT NULL DEFAULT 0, step_format integer NOT NULL DEFAULT 0, step_payload blob)",
+        );
+        db.prepare("INSERT INTO steps (idx, step_type, step_payload) VALUES (?, ?, ?)").run(
+          3728,
+          15,
+          proto(
+            field(
+              20,
+              proto(
+                field(7, encodeToolCall("call_multi", "edit_file", JSON.stringify(editMulti))),
+                field(7, encodeToolCall("call_first", "edit_file", JSON.stringify(editFirst))),
+                field(7, encodeToolCall("call_second", "edit_file", JSON.stringify(editSecond))),
+              ),
+            ),
+          ),
+        );
+        db.close();
+
+        expect(
+          yield* readAntigravityMainEditToolDiff({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallId: "call_second",
+            fallbackPath: "/G:/dev/oracle/cdp-bridge.mjs",
+          }),
+        ).toEqual({
+          path: "/G:/dev/oracle/cdp-bridge.mjs",
+          oldText: editSecond.Target,
+          newText: editSecond.Replacement,
+        });
+        expect(
+          yield* readAntigravityMainEditToolDiff({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallId: "call_first",
+            fallbackPath: "/G:/dev/oracle/cdp-bridge.mjs",
+          }),
+        ).toEqual({
+          path: "/G:/dev/oracle/cdp-bridge.mjs",
+          oldText: editFirst.Target,
+          newText: editFirst.Replacement,
+        });
+        expect(
+          yield* readAntigravityMainEditToolDiff({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            toolCallId: "call_multi",
+            fallbackPath: "/G:/dev/t3code/apps/web/src/WorkLog.tsx",
+          }),
+        ).toEqual({
+          path: "/G:/dev/t3code/apps/web/src/WorkLog.tsx",
+          oldText: "const expanded = false;\n...\nconst legacy = true;\n",
+          newText: "const expanded = isLiveTail;\n...\n",
+        });
       }),
   );
 });

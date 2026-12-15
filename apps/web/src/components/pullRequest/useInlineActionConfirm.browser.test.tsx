@@ -1,8 +1,8 @@
-import { fakeTimers, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { useInlineActionConfirm } from "./useInlineActionConfirm";
+import { useInlineActionConfirm } from "~/hooks/useInlineActionConfirm";
 
 function MergeButton({ scopeKey, onConfirm }: { scopeKey: string; onConfirm: () => void }) {
   const confirm = useInlineActionConfirm(scopeKey);
@@ -28,13 +28,28 @@ it("confirms on the second click and disarms on Escape", async () => {
 
   await userEvent.click(button);
   await expect.element(button).toHaveTextContent("Confirm merge?");
+  expect(onConfirm).not.toHaveBeenCalled();
   expect(pressEscape().defaultPrevented).toBe(true);
   await expect.element(button).toHaveTextContent("Merge");
 
   await userEvent.click(button);
+  expect(onConfirm).not.toHaveBeenCalled();
   await userEvent.click(button);
   expect(onConfirm).toHaveBeenCalledTimes(1);
   await expect.element(button).toHaveTextContent("Merge");
+});
+
+it("disarms after three seconds without confirming", async () => {
+  const onConfirm = vi.fn();
+  await using screen = await render(<MergeButton scopeKey="a" onConfirm={onConfirm} />);
+  using _timers = fakeTimers();
+  const button = screen.getByRole("button");
+
+  await userEvent.click(button);
+  await expect.element(button).toHaveTextContent("Confirm merge?");
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  await expect.element(button).toHaveTextContent("Merge");
+  expect(onConfirm).not.toHaveBeenCalled();
 });
 
 it("stops swallowing Escape once the scope changes", async () => {

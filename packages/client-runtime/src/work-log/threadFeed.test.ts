@@ -849,6 +849,22 @@ describe("buildThreadFeed", () => {
     expect(items[0]).toMatchObject({ output: rawOutput });
   });
 
+  it("uses the script intent for a historical activity rather than its generic tool title", () => {
+    const item = {
+      ...base("script", "2026-06-20T00:00:04.000Z", 3),
+      type: "dynamic_tool" as const,
+      toolName: "code-engine.exec",
+      title: "exec",
+      input: { title: "verify source", code: "return 1" },
+    };
+    const activity = buildThreadFeed([projected(item, 0)]).flatMap((e) =>
+      e.type === "activity-group" ? e.activities : [],
+    )[0]!;
+    expect(activity.summary).toBe("verify source");
+    expect(workEntryRowLabel(activity.workEntry)).toBe("verify source");
+    expect(activity.icon).toBe("code");
+  });
+
   it("counts every file of a multi-file patch", () => {
     const item: OrchestrationV2TurnItem = {
       ...base("multi-file-change", "2026-06-20T00:00:04.000Z", 3),

@@ -174,10 +174,12 @@ type PendingBackgroundWorkTurnItem = {
   } | null;
   readonly input?: unknown;
   readonly monitor?: boolean | undefined;
+  readonly completionWake?: string | undefined;
   readonly prompt?: string | undefined;
   readonly childThreadId?: ThreadId | null;
   readonly origin?: string;
   readonly subagentId?: string;
+  readonly providerInstanceId?: OrchestrationV2ProviderThread["providerInstanceId"];
 };
 
 function isLatestRunSettledForBackgroundWait(
@@ -343,6 +345,107 @@ export function derivePendingBackgroundWork(input: {
   // Follow-up tasks can share a child thread; the pending list counts agents, not messages.
   const childThreadIds = new Set<ThreadId>();
   return Array.from(byTaskId.values()).filter((task) => {
+    if (task.kind !== "subagent" || task.childThreadId == null) return true;
+    if (childThreadIds.has(task.childThreadId)) return false;
+    childThreadIds.add(task.childThreadId);
+    return true;
+  });
+}
+
+function backgroundTaskIdentityKeys(task: PendingBackgroundWorkTask): ReadonlyArray<string> {
+  return [
+    `task:${task.taskId}`,
+    ...(task.itemId === undefined ? [] : [`item:${task.itemId}`]),
+    ...(task.nativeItemId === undefined ? [] : [`native:${task.nativeItemId}`]),
+  ];
+}
+
+/**
+ * Work the composer can surface while a run is still active. Unlike the settlement wait list,
+ * this keeps the provider roster live and joins it to currently running timeline rows so shell
+ * output and subagent threads remain addressable from the composer.
+ */
+export function deriveComposerBackgroundWork(input: {
+  readonly latestRun?: PendingBackgroundWorkRun | null | undefined;
+  readonly providerThreads: ReadonlyArray<PendingBackgroundWorkProviderThread>;
+  readonly turnItems: ReadonlyArray<PendingBackgroundWorkTurnItem>;
+  readonly activeProviderThreadId?: string | null;
+  /** Excludes rolled-back runs; optional only when the caller already filtered them, as SQL shell reads do. */
+  readonly runs?: ReadonlyArray<PendingBackgroundWorkRun>;
+}): ReadonlyArray<PendingBackgroundWorkTask> {
+  if (input.latestRun?.status === "rolled_back") return [];
+
+  const tasks: Array<PendingBackgroundWorkTask> = [];
+  const taskIndexByIdentity = new Map<string, number>();
+  const addTask = (task: PendingBackgroundWorkTask) => {
+    const keys = backgroundTaskIdentityKeys(task);
+    const existingIndex = keys
+      .map((key) => taskIndexByIdentity.get(key))
+      .find((index) => index !== undefined);
+    if (existingIndex === undefined) {
+      for (const key of keys) taskIndexByIdentity.set(key, tasks.length);
+      tasks.push(task);
+      return;
+    }
+    const existing = tasks[existingIndex]!;
+    const merged: PendingBackgroundWorkTask = {
+      ...task,
+      ...existing,
+      taskId: existing.taskId,
+      kind: existing.kind,
+    };
+    tasks[existingIndex] = merged;
+    for (const key of backgroundTaskIdentityKeys(merged)) {
+      taskIndexByIdentity.set(key, existingIndex);
+    }
+  };
+
+  const providerThreads =
+    input.activeProviderThreadId === undefined || input.activeProviderThreadId === null
+      ? input.providerThreads
+      : input.providerThreads.filter((thread) => thread.id === input.activeProviderThreadId);
+  for (const providerThread of providerThreads) {
+    for (const task of providerThread.pendingBackgroundTasks ?? []) {
+      if (task.taskId.length === 0) continue;
+      const { description: rawDescription, ...named } = task;
+      const description = rawDescription?.trim();
+      addTask({
+        ...named,
+        ...(task.kind === "subagent"
+          ? { providerInstanceId: providerThread.providerInstanceId }
+          : {}),
+        ...(description === undefined || description.length === 0 ? {} : { description }),
+      });
+    }
+  }
+
+  const rolledBackRunIds = new Set(
+    (input.runs ?? []).filter((run) => run.status === "rolled_back").map((run) => String(run.id)),
+  );
+  for (const item of input.turnItems) {
+    if (
+      item.status !== "running" ||
+      (item.type !== "subagent" && item.type !== "command_execution") ||
+      (item.runId !== undefined && item.runId !== null && rolledBackRunIds.has(String(item.runId)))
+    ) {
+      continue;
+    }
+    const task = pendingTaskFromTurnItem(nativeTaskIdFromTurnItem(item), item);
+    addTask({
+      ...task,
+      itemId: item.id as OrchestrationV2TurnItem["id"],
+      ...(item.type === "subagent" && item.providerInstanceId !== undefined
+        ? { providerInstanceId: item.providerInstanceId }
+        : {}),
+      ...(item.type === "command_execution" && item.completionWake !== undefined
+        ? { awaited: true as const }
+        : {}),
+    });
+  }
+
+  // Follow-up tasks can share a child thread; the composer counts agents, not messages.
+  const childThreadIds = new Set<ThreadId>();
+  return tasks.filter((task) => {
     if (task.kind !== "subagent" || task.childThreadId == null) return true;
     if (childThreadIds.has(task.childThreadId)) return false;
     childThreadIds.add(task.childThreadId);

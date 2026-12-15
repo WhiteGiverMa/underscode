@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 
+import type { BearerConnectionRegistration } from "../connection/catalog.ts";
 import type { ConnectionAttemptError } from "../connection/model.ts";
 
 export interface PreparedSshEnvironment {
@@ -75,6 +76,19 @@ export class PrimaryEnvironmentAuth extends Context.Service<
     readonly bearerToken: Effect.Effect<Option.Option<string>, ConnectionAttemptError>;
   }
 >()("@t3tools/client-runtime/platform/capabilities/PrimaryEnvironmentAuth") {}
+
+/** A desktop wake can move the listener. Its endpoints and credential travel together. */
+export type PreparedLocalEnvironment = Pick<BearerConnectionRegistration, "profile" | "credential">;
+
+/** Starts a desktop-owned local backend when its saved environment is explicitly reconnected. */
+export class LocalEnvironmentGateway extends Context.Reference<{
+  readonly prepare: (input: {
+    readonly connectionId: string;
+    readonly expectedEnvironmentId: EnvironmentId;
+  }) => Effect.Effect<Option.Option<PreparedLocalEnvironment>, ConnectionAttemptError>;
+}>("@t3tools/client-runtime/platform/capabilities/LocalEnvironmentGateway", {
+  defaultValue: () => ({ prepare: () => Effect.succeedNone }),
+}) {}
 
 export class SshEnvironmentGateway extends Context.Service<
   SshEnvironmentGateway,

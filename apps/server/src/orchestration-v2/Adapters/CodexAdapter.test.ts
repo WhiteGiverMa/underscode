@@ -4765,6 +4765,57 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
   );
 
   it.effect(
+    "retains Code Engine traces or header metrics without attributing them to unrelated MCP calls",
+    () =>
+      Effect.gen(function* () {
+        const ptc = {
+          durationMs: 48,
+          traces: [{ seq: 1, capability: "fs.read", target: "a.ts", status: "ok", durationMs: 12 }],
+        };
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "codex-code-engine-ptc",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                for (const id of ["header", "structured", "unrelated"]) {
+                  yield* controller.emitItem({
+                    phase: "completed",
+                    threadId,
+                    turnId,
+                    item: {
+                      type: "mcpToolCall",
+                      id,
+                      server: id === "unrelated" ? "weather" : "code-engine",
+                      tool: "exec",
+                      status: "completed",
+                      durationMs: 600,
+                      arguments: { title: "Read file", code: 'return await fs.read("a.ts");' },
+                      result: {
+                        ...(id === "structured" ? { _meta: { ptc } } : {}),
+                        content: [
+                          { type: "text", text: "[ptc ok | 4 host ops | 545ms]\n\nResult:\n42" },
+                        ],
+                      },
+                    },
+                  });
+                }
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        yield* thread.turn("Read a file");
+        const metadata = harness
+          .eventsOf("turn_item.updated")
+          .flatMap(({ turnItem }) =>
+            turnItem.type === "dynamic_tool" && turnItem.status === "completed"
+              ? [turnItem.metadata]
+              : [],
+          );
+        assert.deepEqual(metadata, [{ ptc: { durationMs: 545, opCount: 4 } }, { ptc }, undefined]);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect(
     "terminalizes leftover nonpersistent dynamic tools while keeping persistent monitors alive",
     () =>
       Effect.gen(function* () {

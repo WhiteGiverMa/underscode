@@ -84,6 +84,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlugIcon,
+  SlidersHorizontalIcon,
   SquarePenIcon,
   TextSearchIcon,
   UserPlusIcon,
@@ -123,7 +124,19 @@ import {
   copyPromptLink,
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
-import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { getClientSettings, updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { TIMELINE_PROCESS_MODES } from "@t3tools/contracts/settings";
+import { resolveTimelineDetailPolicy } from "./chat/transcriptPolicy";
+import {
+  selectTimelineProcessModePatch,
+  TIMELINE_PROCESS_MODE_DESCRIPTIONS,
+  TIMELINE_PROCESS_MODE_LABELS,
+  toggleTimelineRequestCardsPatch,
+} from "./chat/transcriptSettings";
+import {
+  applyTimelineDetailCycle,
+  applyTimelineRequestCardsToggle,
+} from "./chat/timelineSettingsCommands";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
@@ -647,6 +660,7 @@ function OpenCommandPaletteDialog(props: {
     useQuietThreadProjection(activeThreadRefForSubagents)?.projection ?? null;
   const activeDescendantSubagentShells = useDescendantSubagentShells(activeThreadRefForSubagents);
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
+  const timelinePolicy = useClientSettings(resolveTimelineDetailPolicy);
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
     query: deferredQuery,
@@ -1997,6 +2011,74 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  const timelineDetailItem: CommandPaletteSubmenuItem = {
+    kind: "submenu",
+    value: "action:timeline-detail",
+    searchTerms: [
+      "timeline detail",
+      "verbosity",
+      "activity",
+      "grouped",
+      "expanded",
+      "full",
+      "tool calls",
+    ],
+    title: gt`Timeline detail`,
+    icon: <SlidersHorizontalIcon className={ITEM_ICON_CLASS} />,
+    addonIcon: <SlidersHorizontalIcon className={ADDON_ICON_CLASS} />,
+    shortcutCommand: "timeline.detail.cycle",
+    titleTrailingContent: (
+      <span className="text-xs text-muted-foreground/70">
+        {messages(TIMELINE_PROCESS_MODE_LABELS[timelinePolicy.processMode])}
+      </span>
+    ),
+    groups: [
+      {
+        value: "timeline-detail",
+        label: gt`Timeline detail`,
+        items: TIMELINE_PROCESS_MODES.map((mode) => {
+          const label = messages(TIMELINE_PROCESS_MODE_LABELS[mode]);
+          return {
+            kind: "action" as const,
+            value: `timeline-detail:${mode}`,
+            title: label,
+            description: messages(TIMELINE_PROCESS_MODE_DESCRIPTIONS[mode]),
+            searchTerms: [label, mode, "timeline", "detail", "activity"],
+            icon: <SlidersHorizontalIcon className={ITEM_ICON_CLASS} />,
+            titleTrailingContent:
+              timelinePolicy.processMode === mode ? (
+                <span className="text-xs text-muted-foreground/70">
+                  <T context="the theme or mode in use now">Current</T>
+                </span>
+              ) : undefined,
+            run: async () => {
+              await updateClientSettings(selectTimelineProcessModePatch(mode));
+            },
+          };
+        }),
+      },
+    ],
+  };
+  actionItems.push(timelineDetailItem);
+
+  actionItems.push({
+    kind: "action",
+    value: "action:toggle-timeline-request-cards",
+    searchTerms: ["request cards", "timeline", "request hop", "usage cards", "toggle"],
+    title: gt`Toggle request cards`,
+    icon: <SlidersHorizontalIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "timeline.requestCards.toggle",
+    titleTrailingContent: (
+      <span className="text-xs text-muted-foreground/70">
+        {timelinePolicy.requestCards ? gt`On` : gt`Off`}
+      </span>
+    ),
+    run: async () => {
+      const { patch } = toggleTimelineRequestCardsPatch(getClientSettings());
+      await updateClientSettings(patch);
+    },
+  });
+
   if (environments.some((environment) => environment.serverConfig !== null)) {
     actionItems.push({
       kind: "action",
@@ -3226,6 +3308,18 @@ function OpenCommandPaletteDialog(props: {
           title: gt`Thread search is unavailable on this server.`,
           description: gt`Update the server to enable it.`,
         });
+      return;
+    }
+    if (command === "timeline.detail.cycle" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) applyTimelineDetailCycle(gt, messages);
+      return;
+    }
+    if (command === "timeline.requestCards.toggle" && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) applyTimelineRequestCardsToggle(gt);
       return;
     }
 

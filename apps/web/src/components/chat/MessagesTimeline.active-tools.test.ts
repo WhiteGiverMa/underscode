@@ -1,3 +1,4 @@
+import { createTimelineDisclosureState, setTimelineDisclosure } from "./timelineDisclosureStore";
 import { RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { deriveMessagesTimelineRows, liveWorkEntryLabel } from "./MessagesTimeline.logic";
@@ -30,7 +31,9 @@ describe("long active tool groups", () => {
         activeTurnStartedAt: createdAt,
         turnDiffSummaries: [],
         supportsConversationRollback: false,
-        expandedWorkGroupIds: new Set(expanded ? ["work-group:work-entry-0"] : []),
+        disclosureState: expanded
+          ? setTimelineDisclosure(createTimelineDisclosureState(), "work-group:work-entry-0", true)
+          : undefined,
       });
       const live = rows.find((row) => row.kind === "work-live");
       expect(live).toBeDefined();
@@ -41,11 +44,8 @@ describe("long active tool groups", () => {
         timelineEntries.map(({ entry }) => entry.id),
       );
       expect(live?.groupId).toBe("work-group:work-entry-0");
-      const details = rows.filter((row) => row.kind === "work");
-      expect(details).toHaveLength(expanded ? 1 : 0);
-      if (expanded) {
-        expect(details[0]?.groupedEntries).toEqual(live?.groupedEntries);
-      }
+      expect(live?.expanded).toBe(false);
+      expect(rows.filter((row) => row.kind === "work")).toHaveLength(0);
     },
   );
 });

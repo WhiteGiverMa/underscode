@@ -1,10 +1,19 @@
+import { DateTime } from "effect";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
 import {
+  boundedSkillName,
+  dynamicToolTitle,
+  extractSkillNameFromOutput,
+  formatReadToolLabel,
+  formatSearchToolLabel,
+} from "@t3tools/shared/toolActivity";
+import {
+  compactToolResultPtcMetadata,
+  MAX_PTC_TRACES,
   MAX_TOOL_OUTPUT_IMAGES,
   readToolOutputImage,
   SEND_TO_USER_TOOL_NAME,
@@ -43,7 +52,7 @@ const searchPreview = (output: string) =>
 
 type ToolItemBase = Omit<
   Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>,
-  "type" | "toolName" | "input" | "output"
+  "type" | "toolName" | "input" | "output" | "metadata"
 >;
 
 function openCodeToolProjectionKind(
@@ -287,6 +296,75 @@ export function stripOpenCodeReturnedSentMessage(
   return stripped.changed ? stripped.text : output;
 }
 
+function openCodeExecutePtcMetadata(
+  base: {
+    readonly startedAt: DateTime.Utc | null;
+    readonly completedAt: DateTime.Utc | null;
+  },
+  metadata: unknown,
+  previous: Readonly<Record<string, unknown>> | undefined,
+): Record<string, unknown> | undefined {
+  const record =
+    typeof metadata === "object" && metadata !== null && !Array.isArray(metadata)
+      ? (metadata as Record<string, unknown>)
+      : {};
+  const rawCalls = Array.isArray(record.toolCalls) ? record.toolCalls : null;
+  const hasError =
+    record.error === true ||
+    (rawCalls === null && record.error === undefined && previous?.error === true);
+  if (rawCalls === null && !hasError && previous === undefined) return undefined;
+
+  const traces: Array<Record<string, unknown>> = [];
+  let omittedTraces =
+    typeof record.omittedTraces === "number" &&
+    Number.isSafeInteger(record.omittedTraces) &&
+    record.omittedTraces >= 0
+      ? record.omittedTraces
+      : 0;
+  if (rawCalls !== null) {
+    for (const raw of rawCalls) {
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+      const call = raw as Record<string, unknown>;
+      const target = typeof call.tool === "string" ? call.tool.trim() : "";
+      if (!target) continue;
+      if (traces.length >= MAX_PTC_TRACES) {
+        omittedTraces = Math.min(Number.MAX_SAFE_INTEGER, omittedTraces + 1);
+        continue;
+      }
+      const rawStatus = typeof call.status === "string" ? call.status : undefined;
+      const status =
+        rawStatus === "error" || rawStatus === "failed"
+          ? "error"
+          : rawStatus === "running" || rawStatus === "pending"
+            ? "running"
+            : "ok";
+      traces.push({
+        seq: traces.length + 1,
+        capability: "tools.call",
+        target,
+        input: call.input,
+        error: call.error,
+        status,
+      });
+    }
+  }
+
+  const durationMs =
+    base.startedAt !== null && base.completedAt !== null
+      ? Math.max(
+          0,
+          DateTime.toEpochMillis(base.completedAt) - DateTime.toEpochMillis(base.startedAt),
+        )
+      : undefined;
+
+  // An explicit empty toolCalls replaces progress. A text-only settlement retains it.
+  const ptc =
+    rawCalls === null && typeof previous?.ptc === "object"
+      ? previous.ptc
+      : { traces, omittedTraces };
+  return compactToolResultPtcMetadata({ ...ptc, durationMs }, hasError);
+}
+
 export function openCodeToolTurnItem(
   base: ToolItemBase,
   tool: {
@@ -294,17 +372,24 @@ export function openCodeToolTurnItem(
     readonly input: Record<string, unknown>;
     readonly output: string | undefined;
     readonly completedMetadata: unknown;
+    readonly previousExecuteMetadata?: Readonly<Record<string, unknown>> | undefined;
     readonly files?: ReadonlyArray<{ readonly uri: string; readonly mime: string }> | undefined;
+    /** Provider-session directory fallback when the tool input does not name one. */
+    readonly cwd?: string | undefined;
   },
 ): OrchestrationV2TurnItem {
   const { input, output } = tool;
   switch (openCodeToolProjectionKind(tool.name)) {
     case "command_execution": {
       const exitCode = recordNumber(tool.completedMetadata, "exit", "exitCode");
+      const shell = recordString(tool.completedMetadata, "shell") ?? recordString(input, "shell");
+      const cwd = recordString(input, "cwd", "workdir") ?? tool.cwd;
       return {
         ...base,
         type: "command_execution",
         input: recordString(input, "command", "cmd") ?? stableJson(input),
+        ...(shell === undefined ? {} : { shell }),
+        ...(cwd === undefined ? {} : { cwd }),
         ...(output === undefined ? {} : { output }),
         ...(exitCode === undefined ? {} : { exitCode }),
       };
@@ -377,21 +462,48 @@ export function openCodeToolTurnItem(
       };
     }
     case "dynamic_tool": {
+      const normalizedToolName = tool.name.toLowerCase();
       const readPath = recordString(input, "filePath", "path", "file");
       const cleanedOutput =
         tool.name === "read" && output !== undefined ? nativeReadOutput(output) : output;
+      const isSkillTool = normalizedToolName === "skill";
+      const isCodeModeExecute = normalizedToolName === "execute";
+      const skillName = isSkillTool
+        ? (boundedSkillName(recordString(tool.completedMetadata, "name")) ??
+          extractSkillNameFromOutput(output) ??
+          boundedSkillName(input.name) ??
+          boundedSkillName(input.id))
+        : undefined;
+      const normalizedInput =
+        isSkillTool && skillName !== undefined ? { ...input, name: skillName } : input;
+      const executeMetadata = isCodeModeExecute
+        ? openCodeExecutePtcMetadata(base, tool.completedMetadata, tool.previousExecuteMetadata)
+        : undefined;
       return {
         ...base,
         title:
-          tool.name.toLowerCase() === "read" && readPath !== undefined
+          normalizedToolName === "read" && readPath !== undefined
             ? formatReadToolLabel(readPath)
-            : base.title,
+            : isSkillTool
+              ? (dynamicToolTitle(tool.name, normalizedInput, base.title, cleanedOutput) ??
+                boundedSkillName(base.title) ??
+                tool.name)
+              : isCodeModeExecute
+                ? (dynamicToolTitle(
+                    tool.name,
+                    normalizedInput,
+                    base.title,
+                    cleanedOutput,
+                    "opencode",
+                  ) ?? "Execute")
+                : base.title,
         type: "dynamic_tool",
         toolName: tool.name,
-        input,
+        input: normalizedInput,
         ...(cleanedOutput === undefined && !tool.files?.length
           ? {}
           : { output: openCodeToolOutput(cleanedOutput, tool.files) }),
+        ...(executeMetadata === undefined ? {} : { metadata: executeMetadata }),
       };
     }
   }
