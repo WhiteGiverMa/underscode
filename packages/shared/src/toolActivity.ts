@@ -112,7 +112,7 @@ export function isOpenCodeCodeModeTool(
 export const MANAGED_CODE_ENGINE = "underscode-ce";
 
 export function isCodeEngineServer(name: string): boolean {
-  return /^(?:t3u[-_][a-f0-9]{8}[-_])?(?:underscode[-_]ce|code[-_]?engine|mcplex|agy[-_]?ptc)$/iu.test(
+  return /^(?:t3u[-_](?:s[-_])?[a-f0-9]{8}[-_])?(?:underscode[-_]ce|code[-_]?engine|mcplex|agy[-_]?ptc)$/iu.test(
     name,
   );
 }

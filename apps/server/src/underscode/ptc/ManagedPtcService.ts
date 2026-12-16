@@ -4,6 +4,7 @@ import {
   type ProviderDriverKind,
   type PtcError,
   type PtcGetInput,
+  type PtcHarnessMode,
   type PtcServerRoute,
   type PtcSnapshot,
   type PtcUpdateInput,
@@ -38,7 +39,7 @@ import { makeBindings } from "./PtcBindings.ts";
 import { makeInventory } from "./PtcInventory.ts";
 import { downstream, grants, plan, type Inventory } from "./PtcPlanner.ts";
 import { snapshot } from "./PtcRpc.ts";
-import { locked, makeSettings, unavailable, type Settings } from "./PtcSettings.ts";
+import { effectiveMode, locked, makeSettings, unavailable, type Settings } from "./PtcSettings.ts";
 
 interface Effective {
   readonly tools: McpProviderSessionTools;
@@ -56,7 +57,7 @@ interface Entry {
   session: Session;
   harness: PtcHarness;
   inventory: Inventory;
-  managed: boolean;
+  mode: PtcHarnessMode;
   published: McpProviderSessionTools;
   pending: boolean;
   routes: readonly PtcServerRoute[];
@@ -103,8 +104,10 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
   const lock = (yield* Semaphore.make(1)).withPermits(1);
   let closing = false;
   const read = settings.getSettings.pipe(Effect.mapError(unavailable));
-  const active = (doc: Settings, harness: PtcHarness) =>
-    doc.enabled && doc.harnesses[harness] && harness !== "pi" && !locked(policy, harness);
+  const modeFor = (doc: Settings, harness: PtcHarness) => {
+    const mode = effectiveMode(doc, harness);
+    return mode === "fold" && locked(policy, harness) ? "direct" : mode;
+  };
   const revoke = (entry: Entry) => bindings.revoke(entry.session.credentialId);
 
   const apply = Effect.fn("ManagedPtcService.apply")(function* (
@@ -116,14 +119,38 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
     const { session, harness, inventory } = entry;
     const { credentialId, runtimePolicy, tools } = session;
     const enabled = current.mcpGatewayEnabled;
-    if (!active(doc, harness)) {
+    entry.mode = modeFor(doc, harness);
+    if (entry.mode !== "fold") {
       yield* revoke(entry);
-      entry.managed = false;
       entry.folded = new Set();
       entry.routes = [];
-      return yield* gateway.route({ ...session, enabled });
+      if (entry.mode === "off") {
+        entry.oauth.clear();
+        // Displace any previous gateway binding without revoking the control-plane credential.
+        return yield* gateway.route({
+          ...session,
+          enabled: false,
+          tools: agentTools([], tools.disabledSkills, tools.disabledAgentMcpServers),
+        });
+      }
+      // OpenCode has a live directory inventory, including native servers absent from files.
+      if (harness === "opencode" || tools.servers.length === 0)
+        return yield* gateway.route({ ...session, enabled });
+      const native = yield* scan(
+        harness,
+        current.providerInstances[session.providerInstanceId],
+        runtimePolicy?.cwd,
+      );
+      return yield* gateway.route({
+        ...session,
+        enabled,
+        tools: agentTools(
+          tools.servers.filter(({ name }) => !native.names.has(name)),
+          tools.disabledSkills,
+          tools.disabledAgentMcpServers,
+        ),
+      });
     }
-    entry.managed = true;
     const workspace =
       runtimePolicy && session.mcpProject ? grants(runtimePolicy, path.isAbsolute) : undefined;
     const decision = plan({
@@ -221,7 +248,8 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
     current: ServerSettings,
     changed?: readonly string[],
   ) {
-    if (!entry.managed && !active(doc, entry.harness) && !entry.pending) return;
+    if (entry.mode !== "fold" && entry.mode === modeFor(doc, entry.harness) && !entry.pending)
+      return;
     const effective = yield* entry.session.refresh;
     entry.session = { ...entry.session, ...effective };
     const tools = yield* apply(entry, doc, current, changed);
@@ -351,7 +379,7 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
         harness,
         inventory: { names: new Set(), verified: false },
         published: empty,
-        managed: false,
+        mode: "direct",
         pending: false,
         routes: [],
         folded: new Set(),
@@ -361,7 +389,7 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
       const prepare = Effect.gen(function* () {
         const doc = yield* store.read;
         const current = yield* read;
-        if (active(doc, harness) && harness !== "antigravity" && harness !== "cursor") {
+        if (modeFor(doc, harness) === "fold" && harness !== "antigravity" && harness !== "cursor") {
           entry.inventory = yield* scan(
             harness,
             current.providerInstances[session.providerInstanceId],
@@ -370,11 +398,12 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
         }
         const tools = yield* apply(entry, doc, current);
         entry.published = tools;
-        if (!entry.managed) return tools;
+        if (entry.mode !== "fold") return tools;
         const reportNativeMcp = (names: readonly string[], external = false) =>
           lock(
             Effect.gen(function* () {
-              if (entries.get(session.threadId) !== entry || closing) return [];
+              if (entries.get(session.threadId) !== entry || closing || entry.mode === "off")
+                return [];
               if (entry.pending) return entry.published.servers;
               // Workspace files don't enumerate Cursor's SDK plugins.
               const next = { names: new Set(names), verified: harness !== "cursor", external };
@@ -407,7 +436,7 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
       const entry = entries.get(threadId);
       if (!entry) return false;
       if (runtimePolicy) entry.session = { ...entry.session, runtimePolicy };
-      if (entry.managed || entry.pending) {
+      if (entry.mode === "fold" || entry.pending) {
         yield* Effect.gen(function* () {
           yield* refreshEntry(entry, yield* store.read, yield* read);
         }).pipe(Effect.catch(() => failClosed(entry)));
@@ -420,7 +449,7 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
   const view = (doc: Settings, current: ServerSettings, input: PtcGetInput) => {
     const live = [...entries.values()].map((entry) => {
       const stale =
-        entry.managed &&
+        entry.mode === "fold" &&
         entry.published.servers.some(({ name }) => name === MANAGED_CODE_ENGINE) &&
         !bindings.current(entry.session.credentialId);
       return {

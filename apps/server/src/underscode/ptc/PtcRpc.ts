@@ -1,6 +1,8 @@
 import {
   PTC_HARNESSES,
   ProviderInstanceId,
+  ptcHarnessMode,
+  resolveProjectProviderInstanceEnabled,
   type ManagedPolicySummary,
   type PtcEngine,
   type PtcGetInput,
@@ -69,10 +71,12 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
     }
   const harnesses = {} as Record<PtcHarness, PtcSnapshot["harnesses"][PtcHarness]>;
   const routes: PtcServerRoute[] = [];
+  let pendingReconnect = false;
   for (const harness of PTC_HARNESSES) {
     const blocked = locked(policy, harness);
     const supported = harness !== "pi" && !blocked;
-    const enabled = supported && doc.harnesses[harness];
+    const mode = ptcHarnessMode(doc.harnesses[harness]);
+    const enabled = supported && mode === "fold";
     const reason =
       harness === "pi"
         ? "unsupported"
@@ -81,7 +85,7 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
           : harness === "opencode"
             ? "native_execute"
             : undefined;
-    harnesses[harness] = { enabled, supported, ...(reason ? { reason } : {}) };
+    harnesses[harness] = { enabled, mode, supported, ...(reason ? { reason } : {}) };
     const sessions = entries.filter(
       (entry) =>
         entry.harness === harness && (!projectId || entry.session.mcpProject?.id === projectId),
@@ -92,8 +96,12 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
         .map(([id]) => ProviderInstanceId.make(id)),
     );
     for (const entry of sessions) instances.add(entry.session.providerInstanceId);
+    // An attached thread can outlive its provider being disabled in this scope.
     for (const instanceId of instances.size ? instances : [undefined]) {
+      const id = instanceId ?? ProviderInstanceId.make(harness);
+      if (!resolveProjectProviderInstanceEnabled(current, projectId ?? null, id)) continue;
       const live = sessions.filter((entry) => entry.session.providerInstanceId === instanceId);
+      pendingReconnect ||= live.some((entry) => entry.pending);
       const inventory =
         doc.enabled && enabled && definitions.length > 0
           ? yield* scan(harness, instanceId ? current.providerInstances[instanceId] : undefined)
@@ -160,6 +168,6 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
     pins: doc.pins,
     engine,
     routes,
-    pendingReconnect: entries.some((entry) => entry.pending),
+    pendingReconnect,
   };
 });

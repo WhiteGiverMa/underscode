@@ -1,6 +1,7 @@
 import {
   AuthSettingsWriteScope,
   PTC_HARNESSES,
+  PtcHarnessMode,
   type EnvironmentId,
   type PtcChange,
   type PtcHarness,
@@ -20,6 +21,7 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { ManagedControl } from "../../ManagedPolicy";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { SharedTooltipTrigger } from "../../ui/shared-tooltip";
 import { Spinner } from "../../ui/spinner";
 import { Switch } from "../../ui/switch";
@@ -28,10 +30,12 @@ import { SettingsRow, SettingsSection } from "../settingsLayout";
 import { useSettingsScope } from "../SettingsScopeContext";
 import {
   extractPtcErrorCode,
+  harnessMode,
   isPtcEngineUnhealthy,
   isPtcPolicyLocked,
   isPtcSupported,
   PTC_HARNESS_LABELS,
+  PTC_MODE_LABELS,
   ptcEngineStatusMessage,
   ptcErrorMessage,
   ptcReasonMessage,
@@ -134,10 +138,12 @@ export function PtcSettingsSection({ environmentId }: { readonly environmentId: 
           onToggleEnabled={(enabled) =>
             void applyChange(query.data!, { type: "setEnabled", enabled }, "enabled")
           }
-          onToggleHarness={(harness, enabled) =>
+          onChangeHarness={(harness, mode) =>
             void applyChange(
               query.data!,
-              { type: "setHarness", harness, enabled },
+              mode !== "off" && query.data!.harnesses[harness].mode === undefined
+                ? { type: "setHarness", harness, enabled: mode === "fold" }
+                : { type: "setHarness", harness, mode },
               `harness:${harness}`,
             )
           }
@@ -155,7 +161,7 @@ export function PtcSettingsCardBody({
   harnessLockedReason,
   mutating,
   onToggleEnabled,
-  onToggleHarness,
+  onChangeHarness,
 }: {
   readonly snapshot: PtcSnapshot;
   readonly canEdit: boolean;
@@ -164,7 +170,7 @@ export function PtcSettingsCardBody({
   readonly harnessLockedReason: (harness: PtcHarness) => string | undefined;
   readonly mutating: boolean;
   readonly onToggleEnabled: (enabled: boolean) => void;
-  readonly onToggleHarness: (harness: PtcHarness, enabled: boolean) => void;
+  readonly onChangeHarness: (harness: PtcHarness, mode: PtcHarnessMode) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -249,6 +255,7 @@ export function PtcSettingsCardBody({
       >
         {PTC_HARNESSES.map((harness) => {
           const state = snapshot.harnesses[harness];
+          const mode = harnessMode(state);
           const label = PTC_HARNESS_LABELS[harness];
           const lockedReason = harnessLockedReason(harness);
           const rowDisabled = !canEdit || lockedReason !== undefined || mutating;
@@ -270,7 +277,7 @@ export function PtcSettingsCardBody({
                 <div
                   className={cn(
                     "text-sm leading-5 font-medium",
-                    !state.supported || !snapshot.enabled
+                    !state.supported || (mode === "fold" && !snapshot.enabled)
                       ? "text-muted-foreground"
                       : "text-foreground",
                   )}
@@ -280,7 +287,7 @@ export function PtcSettingsCardBody({
                 {note ? <p className="text-xs leading-4 text-muted-foreground">{note}</p> : null}
               </div>
 
-              <div className="flex shrink-0 items-center">
+              <div className="flex max-w-[60%] shrink-0 items-center">
                 {!state.supported ? (
                   <Badge size="sm" variant="secondary" data-ptc-harness-unsupported={harness}>
                     {unsupportedLabel}
@@ -290,14 +297,31 @@ export function PtcSettingsCardBody({
                     lockedReason={lockedReason}
                     disabledReason={editDisabledReason}
                   >
-                    <Switch
-                      size="sm"
-                      checked={state.enabled}
+                    <Select<PtcHarnessMode>
+                      value={mode}
                       disabled={rowDisabled}
-                      aria-label={gt`Enable Code Mode for ${{ harness: label }}`}
-                      data-ptc-harness-switch={harness}
-                      onCheckedChange={(checked) => onToggleHarness(harness, Boolean(checked))}
-                    />
+                      onValueChange={(value) => value && onChangeHarness(harness, value)}
+                    >
+                      <SelectTrigger
+                        size="compact"
+                        variant="ghost"
+                        className="min-w-0"
+                        aria-label={gt`User MCP servers for ${{ harness: label }}`}
+                      >
+                        <SelectValue>{m(PTC_MODE_LABELS[mode])}</SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup align="end" alignItemWithTrigger={false}>
+                        {PtcHarnessMode.literals.map((value) => (
+                          <SelectItem
+                            key={value}
+                            value={value}
+                            disabled={value === "off" && state.mode === undefined}
+                          >
+                            {m(PTC_MODE_LABELS[value])}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
                   </PtcGuardedControl>
                 )}
               </div>

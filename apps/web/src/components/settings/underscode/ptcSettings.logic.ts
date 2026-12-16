@@ -3,10 +3,12 @@ import {
   isManagedSettingPath,
   PTC_HARNESSES,
   ProviderDriverKind,
+  ptcHarnessMode,
   type ManagedPolicySummary,
   type PtcEngine,
   type PtcError,
   type PtcHarness,
+  type PtcHarnessMode,
   type PtcReason,
   type PtcServerRef,
   type PtcServerRoute,
@@ -27,6 +29,15 @@ export const PTC_HARNESS_LABELS: Readonly<Record<PtcHarness, string>> = {
   opencode: "OpenCode",
   pi: "Pi",
 };
+
+export const PTC_MODE_LABELS = {
+  fold: msg("PTC folded"),
+  direct: msg("Direct (missing only)"),
+  off: msg("Skip user MCP servers"),
+} satisfies Record<PtcHarnessMode, string | Msg>;
+
+export const harnessMode = (state: PtcSnapshot["harnesses"][PtcHarness]) =>
+  ptcHarnessMode(state.mode ?? state.enabled);
 
 export function isPtcSupported(
   serverConfig: Pick<ServerConfig, "underscodePtc"> | null | undefined,
@@ -62,12 +73,16 @@ export function countEnabledPtcHarnesses(snapshot: PtcSnapshot): number {
   let count = 0;
   for (const harness of PTC_HARNESSES) {
     const state = snapshot.harnesses[harness];
-    if (state.supported && state.enabled) count += 1;
+    if (state.supported && harnessMode(state) === "fold") count += 1;
   }
   return count;
 }
 
 export type PtcServerBadgeKind = "unavailable" | "conflict" | "pinned" | "folded";
+
+export function isRealPtcConflict(conflict: PtcServerRoute["conflict"]): boolean {
+  return conflict === "suppressed" || conflict === "skipped";
+}
 
 export interface PtcServerRouteSummary {
   readonly pinned: boolean;
@@ -92,7 +107,7 @@ export function summarizePtcServerRoute(
 
   const activeRoutes = matching.filter((route) => {
     const harness = snapshot.harnesses[route.harness];
-    return harness.supported && harness.enabled;
+    return harness.supported && harnessMode(harness) === "fold";
   });
 
   if (activeRoutes.length === 0) {
@@ -102,7 +117,7 @@ export function summarizePtcServerRoute(
   if (activeRoutes.some((route) => route.route === "unavailable")) {
     return { pinned, badge: "unavailable", activeRoutes };
   }
-  if (activeRoutes.some((route) => route.conflict !== undefined)) {
+  if (activeRoutes.some((route) => isRealPtcConflict(route.conflict))) {
     return { pinned, badge: "conflict", activeRoutes };
   }
   if (pinned || activeRoutes.every((route) => route.route === "pinned")) {
@@ -180,14 +195,12 @@ export function formatPtcRouteDetailLine(route: PtcServerRoute, resolve: Message
         : resolve(msg("Native version kept"));
     return `${harness}: ${detail}`;
   }
-  if (route.conflict === "unknown") {
-    return `${harness}: ${resolve(msg("Native servers unverified"))}`;
-  }
+
   if (route.route === "pinned") {
     return `${harness}: ${resolve(msg("Top-level direct"))}`;
   }
   if (route.route === "folded") {
-    return `${harness}: ${resolve(msg("PTC folded"))}`;
+    return `${harness}: ${resolve(PTC_MODE_LABELS.fold)}`;
   }
   return `${harness}: ${resolve(msg("Native injection"))}`;
 }

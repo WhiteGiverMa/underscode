@@ -33,7 +33,8 @@ export interface Binding {
     allowShell: boolean;
     allowWrite: boolean;
     allowNetwork: boolean;
-    commandGuard: "ask";
+    strictWorkspace: boolean;
+    commandGuard: "ask" | "off";
   };
   readonly gateway?: { port: number; authorization: string };
   readonly servers: Record<string, Downstream>;
@@ -276,13 +277,17 @@ export const makeEngine = Effect.fn("CodeEngineSupervisor.make")(function* (
             windowsHide: true,
             detached: !windows,
             stdio: "pipe",
-            env: Object.fromEntries(
-              Object.entries(env).filter(([key]) =>
-                /^(?:path|pathext|home|userprofile|systemroot|windir|comspec|appdata|localappdata|temp|tmp|tmpdir|lang|lc_all|shell|user|username)$/i.test(
-                  key,
+            env: {
+              ...Object.fromEntries(
+                Object.entries(env).filter(([key]) =>
+                  /^(?:path|pathext|home|userprofile|systemroot|windir|comspec|appdata|localappdata|temp|tmp|tmpdir|lang|lc_all|shell|user|username)$/i.test(
+                    key,
+                  ),
                 ),
               ),
-            ),
+              // Unlike an unknown CLI flag, this opt-in is ignored by older managed-v1 engines.
+              MCPLEX_MANAGED_TASKS: "1",
+            },
           },
         );
         return controlChannel(

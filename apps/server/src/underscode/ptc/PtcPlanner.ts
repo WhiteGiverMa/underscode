@@ -11,7 +11,7 @@ import {
 import type { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
 import { isCodeEngineServer, MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
 import type { Binding, Downstream } from "./CodeEngineSupervisor.ts";
-import { sameRef, type Settings } from "./PtcSettings.ts";
+import { effectiveMode, sameRef, type Settings } from "./PtcSettings.ts";
 
 export interface Inventory {
   readonly names: ReadonlySet<string>;
@@ -30,7 +30,8 @@ interface PlanInput {
 
 export function plan(input: PlanInput) {
   const { harness, inventory, settings } = input;
-  const active = settings.enabled && settings.harnesses[harness] && harness !== "pi";
+  const mode = effectiveMode(settings, harness);
+  const active = mode === "fold";
   const suppress = harness === "codex" || harness === "claudeAgent";
   const nativeEngine = [...inventory.names].filter(isCodeEngineServer);
   const blocked =
@@ -43,7 +44,7 @@ export function plan(input: PlanInput) {
         ? "native_engine"
         : undefined);
   const disabled = new Set<string>(
-    suppress ? nativeEngine.filter((name) => name !== MANAGED_CODE_ENGINE) : [],
+    active && suppress ? nativeEngine.filter((name) => name !== MANAGED_CODE_ENGINE) : [],
   );
   const folded = new Set<string>();
   const pins = new Set<string>();
@@ -53,6 +54,7 @@ export function plan(input: PlanInput) {
       projectId: input.project?.servers.has(name) ? input.project.id : null,
     };
     const base = { server, harness };
+    if (mode === "off") return { ...base, route: "unavailable", reason: "disabled" };
     if (!active)
       return { ...base, route: "native", reason: harness === "pi" ? "unsupported" : "disabled" };
     const collision = inventory.names.has(name);
@@ -116,12 +118,14 @@ export function grants(
     path,
     readOnly,
   }));
+  const unrestricted = full && !readOnly;
   const policy: Binding["policy"] = {
     readOnly,
     allowWrite: !readOnly,
-    allowShell: full && !readOnly,
-    allowNetwork: full && !readOnly,
-    commandGuard: "ask",
+    allowShell: unrestricted,
+    allowNetwork: unrestricted,
+    strictWorkspace: !unrestricted,
+    commandGuard: unrestricted ? "off" : "ask",
   };
   return { roots, policy };
 }

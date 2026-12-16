@@ -1,4 +1,5 @@
-import { McpServerName, type PtcSnapshot } from "@t3tools/contracts";
+import { McpServerName, type PtcHarnessMode, type PtcSnapshot } from "@t3tools/contracts";
+import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -29,22 +30,32 @@ function makeSnapshot(overrides: Partial<PtcSnapshot> = {}): PtcSnapshot {
 }
 
 describe("PtcSettingsSection and PtcServerRouteControl", () => {
-  it("renders full PTC card with plain-text subtitle, toggles master/harness switches, and keeps Pi unsupported", async () => {
+  it("switches from direct to off, folded and back while Pi stays unsupported", async () => {
     const onToggleEnabled = vi.fn();
-    const onToggleHarness = vi.fn();
-
-    await using screen = await render(
-      <PtcSettingsCardBody
-        snapshot={makeSnapshot()}
-        canEdit
-        editDisabledReason={undefined}
-        rootLockedReason={undefined}
-        harnessLockedReason={() => undefined}
-        mutating={false}
-        onToggleEnabled={onToggleEnabled}
-        onToggleHarness={onToggleHarness}
-      />,
-    );
+    function Card() {
+      const [mode, setMode] = useState<PtcHarnessMode>("direct");
+      const { harnesses } = makeSnapshot();
+      return (
+        <PtcSettingsCardBody
+          snapshot={makeSnapshot({
+            harnesses: {
+              ...harnesses,
+              opencode: { ...harnesses.opencode, enabled: mode === "fold", mode },
+            },
+          })}
+          canEdit
+          editDisabledReason={undefined}
+          rootLockedReason={undefined}
+          harnessLockedReason={() => undefined}
+          mutating={false}
+          onToggleEnabled={onToggleEnabled}
+          onChangeHarness={(harness, next) => {
+            if (harness === "opencode") setMode(next);
+          }}
+        />
+      );
+    }
+    await using screen = await render(<Card />);
 
     expect(screen.container.textContent).toContain("Enable underscode Code Mode (PTC)");
     expect(screen.container.textContent).toContain(
@@ -54,7 +65,7 @@ describe("PtcSettingsSection and PtcServerRouteControl", () => {
 
     const piRow = screen.container.querySelector('[data-ptc-harness-row="pi"]');
     expect(piRow?.textContent).toContain("Not supported yet");
-    expect(piRow?.querySelector('[role="switch"]')).toBeNull();
+    expect(piRow?.querySelector('[role="combobox"]')).toBeNull();
 
     const opencodeRow = screen.container.querySelector('[data-ptc-harness-row="opencode"]');
     expect(opencodeRow?.textContent).toContain("Built-in native Code Mode (execute)");
@@ -65,9 +76,13 @@ describe("PtcSettingsSection and PtcServerRouteControl", () => {
     await userEvent.click(masterSwitch);
     expect(onToggleEnabled).toHaveBeenCalledWith(true);
 
-    const codexSwitch = page.getByRole("switch", { name: "Enable Code Mode for Codex" });
-    await userEvent.click(codexSwitch);
-    expect(onToggleHarness).toHaveBeenCalledWith("codex", false);
+    const mode = page.getByRole("combobox", { name: "User MCP servers for OpenCode" });
+    await expect.element(mode).toHaveTextContent("Direct (missing only)");
+    for (const name of ["Skip user MCP servers", "PTC folded", "Direct (missing only)"]) {
+      await userEvent.click(mode);
+      await userEvent.click(page.getByRole("option", { name }));
+      await expect.element(mode).toHaveTextContent(name);
+    }
   });
 
   it("shows engine unavailable alert when enabled and enforces read-only permissions", async () => {
@@ -83,7 +98,7 @@ describe("PtcSettingsSection and PtcServerRouteControl", () => {
         harnessLockedReason={() => undefined}
         mutating={false}
         onToggleEnabled={vi.fn()}
-        onToggleHarness={vi.fn()}
+        onChangeHarness={vi.fn()}
       />,
     );
 
@@ -101,7 +116,7 @@ describe("PtcSettingsSection and PtcServerRouteControl", () => {
       enabled: true,
       engine: { status: "ready", version: "1.0.0" },
       routes: [
-        { server: github, harness: "codex", route: "folded" },
+        { server: github, harness: "codex", route: "folded", conflict: "unknown" },
         {
           server: context7,
           harness: "codex",

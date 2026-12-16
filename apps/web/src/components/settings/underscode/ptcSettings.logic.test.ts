@@ -14,6 +14,7 @@ import {
   countEnabledPtcHarnesses,
   extractPtcErrorCode,
   formatPtcRouteTooltip,
+  harnessMode,
   isPtcPolicyLocked,
   isPtcSupported,
   summarizePtcServerRoute,
@@ -81,6 +82,32 @@ describe("ptcSettings.logic", () => {
     expect(isPtcPolicyLocked(allowedSubset, "claudeAgent")).toBe(true);
   });
 
+  it("reads legacy toggles and excludes direct and opted-out harnesses from fold status", () => {
+    const server = { projectId: null, name: McpServerName.make("files") };
+    const { harnesses } = makeSnapshot();
+    expect(harnessMode(harnesses.codex)).toBe("fold");
+    expect(harnessMode(harnesses.opencode)).toBe("direct");
+    const current = makeSnapshot({
+      harnesses: {
+        ...harnesses,
+        codex: { enabled: false, supported: true, mode: "off" },
+        opencode: { enabled: false, supported: true, mode: "direct" },
+        cursor: { enabled: true, supported: true, mode: "fold" },
+      },
+      routes: [
+        { harness: "codex", server, route: "unavailable", reason: "disabled" },
+        { harness: "opencode", server, route: "native" },
+        { harness: "cursor", server, route: "folded" },
+      ],
+    });
+    expect(harnessMode(current.harnesses.codex)).toBe("off");
+    expect(countEnabledPtcHarnesses(current)).toBe(3);
+    expect(summarizePtcServerRoute(current, server)).toMatchObject({
+      badge: "folded",
+      activeRoutes: [{ harness: "cursor" }],
+    });
+  });
+
   it("summarizes folded, pinned, conflict, and unavailable routes without masking errors", () => {
     const github = { projectId: null, name: McpServerName.make("github") };
     const anysearch = { projectId: null, name: McpServerName.make("anysearch") };
@@ -135,6 +162,20 @@ describe("ptcSettings.logic", () => {
     expect(unavailableSummary.badge).toBe("unavailable");
     expect(formatPtcRouteTooltip(unavailableSummary.activeRoutes, resolveMessage)).toBe(
       "Codex: Code Engine unavailable",
+    );
+
+    const unverifiedSnapshot = makeSnapshot({
+      routes: [
+        { server: github, harness: "codex", route: "folded", conflict: "unknown" },
+        { server: github, harness: "antigravity", route: "folded", conflict: "unknown" },
+        // A native route from an opted-out harness must not turn the badge yellow.
+        { server: github, harness: "opencode", route: "native", conflict: "skipped" },
+      ],
+    });
+    const unverifiedSummary = summarizePtcServerRoute(unverifiedSnapshot, github);
+    expect(unverifiedSummary.badge).toBe("folded");
+    expect(formatPtcRouteTooltip(unverifiedSummary.activeRoutes, resolveMessage)).toBe(
+      "Codex: PTC folded\nAntigravity: PTC folded",
     );
 
     const disabledSnapshot = makeSnapshot({
