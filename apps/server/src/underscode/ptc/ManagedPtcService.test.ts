@@ -158,6 +158,9 @@ it("bounds roots and rejects an incompatible or redirected managed endpoint", ()
     capabilities: ["managed-v1", "gateway-loopback", "workspace-policy"],
   } as const;
   expect(compatible(hello)).toBe(true);
+  expect(compatible({ ...hello, capabilities: [...hello.capabilities, "managed-tasks"] })).toBe(
+    true,
+  );
   expect(compatible({ ...hello, capabilities: ["managed-v1"] })).toBe(false);
   expect(compatible({ ...hello, endpointUrl: `${hello.endpointUrl}?redirect` })).toBe(false);
 });
