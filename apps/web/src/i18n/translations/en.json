@@ -23473,6 +23473,10 @@
       }
     ]
   ],
+  "9d5443a5bd54684e": ["After you stop, ", ["environment"], " sends your recording to DeepSeek."],
+  "ed1c11a7068c6cda": [["seconds"], "s left"],
+  "c8cbc62ec0545b8b": "DeepSeek detects your language automatically.",
+  "27af0106417490ba": "DeepSeek handles silence itself.",
   "0bbbf11cb77ddc50": [
     [
       "status",

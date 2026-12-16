@@ -1756,16 +1756,19 @@ export function VoiceSettingsPanel() {
             description={
               destination.device
                 ? gt`Automatic uses your Mac’s language. The first use of a language downloads it.`
-                : destination.cloudProvider
-                  ? gt`The provider detects your language automatically.`
-                  : model?.supportsLanguageDetection
-                    ? gt`${{ model: model.model }} detects the language automatically.`
-                    : model
-                      ? gt`${{ model: model.model }} uses one fixed language.`
-                      : gt`This model uses one fixed language.`
+                : destination.cloudProvider === "deepseek"
+                  ? gt`DeepSeek detects your language automatically.`
+                  : destination.cloudProvider
+                    ? gt`The provider detects your language automatically.`
+                    : model?.supportsLanguageDetection
+                      ? gt`${{ model: model.model }} detects the language automatically.`
+                      : model
+                        ? gt`${{ model: model.model }} uses one fixed language.`
+                        : gt`This model uses one fixed language.`
             }
             control={
               <SpeechLanguageSelect
+                disabled={destination.cloudProvider === "deepseek"}
                 automaticLabel={
                   destination.device
                     ? gt({ context: "automatic language detection" })`Auto`
@@ -1774,9 +1777,11 @@ export function VoiceSettingsPanel() {
                 model={
                   destination.device
                     ? { languages: appleSpeechLanguages, supportsLanguageDetection: true }
-                    : destination.cloudProvider
-                      ? cloudSpeechLanguages
-                      : model
+                    : destination.cloudProvider === "deepseek"
+                      ? { languages: [], supportsLanguageDetection: true }
+                      : destination.cloudProvider
+                        ? cloudSpeechLanguages
+                        : model
                 }
               />
             }
@@ -1912,12 +1917,18 @@ export function VoiceSettingsPanel() {
                   ? gt`Apple Speech handles silence itself.`
                   : destination.cloudProvider === "openai"
                     ? gt`OpenAI handles silence itself.`
-                    : gt`Skip silence and background noise before transcribing.`
+                    : destination.cloudProvider === "deepseek"
+                      ? gt`DeepSeek handles silence itself.`
+                      : gt`Skip silence and background noise before transcribing.`
               }
               control={
                 <Switch
                   aria-label={gt`Silence filtering`}
-                  disabled={destination.device || destination.cloudProvider === "openai"}
+                  disabled={
+                    destination.device ||
+                    destination.cloudProvider === "openai" ||
+                    destination.cloudProvider === "deepseek"
+                  }
                   checked={settings.speechSilenceFiltering}
                   onCheckedChange={(checked) =>
                     void updateClientSettings({ speechSilenceFiltering: checked })

@@ -23786,6 +23786,14 @@
       }
     ]
   ],
+  "9d5443a5bd54684e": [
+    "Depois de parar, ",
+    ["environment"],
+    " envia sua gravação para o DeepSeek."
+  ],
+  "ed1c11a7068c6cda": ["Restam ", ["seconds"], " s"],
+  "c8cbc62ec0545b8b": "O DeepSeek detecta seu idioma automaticamente.",
+  "27af0106417490ba": "O DeepSeek lida com o silêncio por conta própria.",
   "0bbbf11cb77ddc50": [
     [
       "status",

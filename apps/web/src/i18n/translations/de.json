@@ -23840,6 +23840,10 @@
       }
     ]
   ],
+  "9d5443a5bd54684e": ["Nach dem Stoppen sendet ", ["environment"], " deine Aufnahme an DeepSeek."],
+  "ed1c11a7068c6cda": ["Noch ", ["seconds"], " s"],
+  "c8cbc62ec0545b8b": "DeepSeek erkennt deine Sprache automatisch.",
+  "27af0106417490ba": "DeepSeek verarbeitet Stille selbst.",
   "0bbbf11cb77ddc50": [
     [
       "status",

@@ -14379,5 +14379,10 @@
         "stopped": "Arrêt de la recherche d’outils T3"
       }
     ]
+  ],
+  "9d5443a5bd54684e": [
+    "Une fois arrêté, ",
+    ["environment"],
+    " envoie votre enregistrement à DeepSeek."
   ]
 }

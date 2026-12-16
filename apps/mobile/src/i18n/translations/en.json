@@ -14101,5 +14101,6 @@
         "stopped": "Stopped searching T3 tools"
       }
     ]
-  ]
+  ],
+  "9d5443a5bd54684e": ["After you stop, ", ["environment"], " sends your recording to DeepSeek."]
 }

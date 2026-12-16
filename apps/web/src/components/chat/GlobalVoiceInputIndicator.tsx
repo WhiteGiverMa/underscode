@@ -6,11 +6,17 @@ import {
   useRetainedVoiceInputSession,
   useVoiceInputSessionSnapshot,
   useVoiceOwnerPresented,
+  useVoiceRecordingCountdown,
 } from "../../speech/voiceInputSession";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
-import { resolveSpeechPresentation, StopGlyph, useQuietNoSpeech } from "./ComposerSpeechButton";
+import {
+  resolveSpeechPresentation,
+  StopGlyph,
+  useQuietNoSpeech,
+  VoiceRecordingCountdownBadge,
+} from "./ComposerSpeechButton";
 import { VoiceInputErrorPill } from "./VoiceInputErrorPill";
 import { VoiceLevelLine } from "./VoiceLevelLine";
 
@@ -22,15 +28,20 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
   const gt = useGT();
   const m = useMessages();
   const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
-  const { state, target } = useVoiceInputSessionSnapshot(session);
+  const { state, target, recordingStartedAt, recordingMaxDurationSeconds } =
+    useVoiceInputSessionSnapshot(session);
   const presented = useVoiceOwnerPresented(target?.ownerKey ?? null);
+  const recording = state.phase === "recording";
+  const remainingSeconds = useVoiceRecordingCountdown(
+    !hidden && !presented && recording ? recordingStartedAt : null,
+    !hidden && !presented && recording ? recordingMaxDurationSeconds : null,
+  );
   // The draft's own composer shows this note while it is on screen; off screen it shows here.
   const heardNothing = useQuietNoSpeech(
     hidden || presented || !session ? IDLE_VOICE_STATE : state,
     () => session?.cancel(),
   );
   if (hidden || !session || !target || state.phase === "idle" || presented) return null;
-  const recording = state.phase === "recording";
   const threadLabel = target.label ?? gt`Untitled thread`;
   const status =
     target.attachRecording && state.phase === "transcribing"
@@ -89,21 +100,26 @@ export function GlobalVoiceInputIndicator({ hidden = false }: { hidden?: boolean
             onDismiss={() => session.cancel()}
           />
         ) : recording ? (
-          <SharedTooltipTrigger
-            render={
-              <Button
-                type="button"
-                size="icon-sm-pill"
-                variant="ghost"
-                aria-label={gt`Stop voice input`}
-                onClick={() => void session.stop()}
-                className="shrink-0"
-              />
-            }
-            label={gt`Stop voice input`}
-          >
-            <StopGlyph />
-          </SharedTooltipTrigger>
+          <>
+            {remainingSeconds !== null ? (
+              <VoiceRecordingCountdownBadge remainingSeconds={remainingSeconds} compact />
+            ) : null}
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-sm-pill"
+                  variant="ghost"
+                  aria-label={gt`Stop voice input`}
+                  onClick={() => void session.stop()}
+                  className="shrink-0"
+                />
+              }
+              label={gt`Stop voice input`}
+            >
+              <StopGlyph />
+            </SharedTooltipTrigger>
+          </>
         ) : (
           <span
             role="status"

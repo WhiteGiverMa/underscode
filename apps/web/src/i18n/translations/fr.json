@@ -23885,6 +23885,14 @@
       }
     ]
   ],
+  "9d5443a5bd54684e": [
+    "Une fois arrêté, ",
+    ["environment"],
+    " envoie votre enregistrement à DeepSeek."
+  ],
+  "ed1c11a7068c6cda": [["seconds"], " s restantes"],
+  "c8cbc62ec0545b8b": "DeepSeek détecte automatiquement votre langue.",
+  "27af0106417490ba": "DeepSeek gère le silence lui-même.",
   "0bbbf11cb77ddc50": [
     [
       "status",

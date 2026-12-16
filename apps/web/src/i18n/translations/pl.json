@@ -25462,6 +25462,10 @@
       }
     ]
   ],
+  "9d5443a5bd54684e": ["Po zatrzymaniu ", ["environment"], " wysyła Twoje nagranie do DeepSeek."],
+  "ed1c11a7068c6cda": ["Pozostało ", ["seconds"], " s"],
+  "c8cbc62ec0545b8b": "DeepSeek automatycznie wykrywa Twój język.",
+  "27af0106417490ba": "DeepSeek samodzielnie obsługuje ciszę.",
   "0bbbf11cb77ddc50": [
     [
       "status",

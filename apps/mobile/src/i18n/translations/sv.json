@@ -14191,5 +14191,6 @@
         "stopped": "Slutade söka bland T3-verktyg"
       }
     ]
-  ]
+  ],
+  "9d5443a5bd54684e": ["När du stoppar skickar ", ["environment"], " din inspelning till DeepSeek."]
 }

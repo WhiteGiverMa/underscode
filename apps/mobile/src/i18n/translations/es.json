@@ -14334,5 +14334,10 @@
         "stopped": "Se dejó de buscar herramientas de T3"
       }
     ]
+  ],
+  "9d5443a5bd54684e": [
+    "Al detener la grabación, ",
+    ["environment"],
+    " envía tu grabación a DeepSeek."
   ]
 }

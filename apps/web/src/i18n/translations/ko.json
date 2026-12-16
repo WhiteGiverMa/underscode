@@ -22557,6 +22557,10 @@
       }
     ]
   ],
+  "9d5443a5bd54684e": ["녹음을 중지하면 ", ["environment"], "에서 녹음을 DeepSeek으로 보냅니다."],
+  "ed1c11a7068c6cda": [["seconds"], "초 남음"],
+  "c8cbc62ec0545b8b": "DeepSeek가 언어를 자동으로 감지합니다.",
+  "27af0106417490ba": "DeepSeek가 무음 구간을 자체적으로 처리합니다.",
   "0bbbf11cb77ddc50": [
     [
       "status",

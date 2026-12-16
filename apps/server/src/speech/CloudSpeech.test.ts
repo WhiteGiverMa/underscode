@@ -4,9 +4,11 @@ import { it } from "@effect/vitest";
 import { DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS, SecretProviderId } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { expect, vi } from "vite-plus/test";
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
@@ -72,6 +74,7 @@ it.effect.each(["openai", "xai", "elevenlabs"] as const)(
         xai: provider !== "elevenlabs",
         openrouter: false,
         elevenlabs: provider === "elevenlabs",
+        deepseek: false,
       });
       yield* Effect.flip(transcribe(new Uint8Array(3)));
       expect(upstream).not.toHaveBeenCalled();
@@ -290,4 +293,155 @@ it.effect("uploads to OpenRouter only for a listed exact model, as zero-retentio
     expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
     expect(wav.readInt16LE(46)).toBe(16384);
   }),
+);
+
+it.effect(
+  "sends only file to DeepSeek ASR with bearer auth, parses {request_id, text, duration_ms}, applies post-filters, and maps status codes",
+  () =>
+    Effect.gen(function* () {
+      const reference = {
+        provider: SecretProviderId.make("work"),
+        reference: "op://Work/Voice/deepseek-key",
+      };
+      let resolved: string | undefined = "ds-vault-key";
+      const read = vi.fn(() => Effect.sync(() => [resolved]));
+      const upstream = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          request_id: "req_ds_123",
+          text: "uh hello underscoed",
+          duration_ms: 3200,
+        }),
+      );
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+            Layer.provide(
+              Layer.succeed(
+                SecretResolver.SecretResolver,
+                SecretResolver.SecretResolver.of({
+                  read,
+                  label: () => Effect.succeed("Work"),
+                  invalidate: () => Effect.void,
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      const pcm = new Uint8Array(new Float32Array([0, 0.5]).buffer);
+      const transcribe = () =>
+        service
+          .transcribe("deepseek", pcm, {
+            ...DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+            speechLanguage: "zh",
+            speechCustomWords: [{ term: "underscode", aliases: ["underscoed"] }],
+            speechHints: ["T3 Code"],
+            speechRemoveFillerWords: true,
+            speechSilenceFiltering: false,
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+
+      expect(yield* Effect.flip(transcribe())).toMatchObject({
+        provider: "deepseek",
+        reason: "missing-key",
+      });
+
+      yield* service.setKey("deepseek", Redacted.make("ds-secret-key"));
+      expect(yield* service.configured).toEqual({
+        openai: false,
+        xai: false,
+        openrouter: false,
+        elevenlabs: false,
+        deepseek: true,
+      });
+
+      // Parses { request_id, text, duration_ms }, applies alias replacement and filler removal.
+      expect(yield* transcribe()).toBe("hello underscode");
+      const [url, init] = upstream.mock.calls[0]!;
+      expect(String(url)).toBe("https://api.deepseek.com/v1/tools/asr");
+      expect(init?.redirect).toBe("error");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer ds-secret-key");
+      const form = init?.body as FormData;
+      // DeepSeek only accepts the `file` field — no model, language, keywords, or vad_threshold.
+      expect([...form.keys()]).toEqual(["file"]);
+      const wav = new DataView(
+        yield* Effect.promise(() => (form.get("file") as Blob).arrayBuffer()),
+      );
+      expect(wav.getUint32(24, true)).toBe(16_000);
+      expect(wav.getUint16(22, true)).toBe(1);
+      expect(wav.getUint16(34, true)).toBe(16);
+      expect(wav.getInt16(46, true)).toBe(16384);
+
+      // Maps DeepSeek HTTP status codes accurately.
+      for (const [status, reason] of [
+        [400, "invalid-audio"],
+        [401, "rejected-key"],
+        [408, "timeout"],
+        [413, "audio-too-large"],
+        [429, "rate-limit"],
+        [503, "overloaded"],
+        [504, "timeout"],
+      ] as const) {
+        upstream.mockResolvedValueOnce(new Response("upstream error", { status }));
+        expect(yield* Effect.flip(transcribe())).toMatchObject({
+          provider: "deepseek",
+          reason,
+        });
+      }
+
+      // Supports SecretReference resolution.
+      yield* service.setKey("deepseek", reference);
+      expect(yield* transcribe()).toBe("hello underscode");
+      expect(read).toHaveBeenCalledWith([reference]);
+      expect(new Headers(upstream.mock.calls.at(-1)?.[1]?.headers).get("authorization")).toBe(
+        "Bearer ds-vault-key",
+      );
+    }),
+);
+
+it.effect(
+  "allows DeepSeek transcription past 2 minutes and times out with reason timeout at 3 minutes",
+  () =>
+    Effect.gen(function* () {
+      const upstream = vi.fn<typeof fetch>(() => new Promise<Response>(() => {}));
+      const service = yield* CloudSpeech.CloudSpeech.pipe(
+        Effect.provide(
+          CloudSpeech.layer.pipe(
+            Layer.provide(NodeServices.layer),
+            Layer.provide(FetchHttpClient.layer),
+            Layer.provide(ServerSettings.ServerSettingsService.layerTest()),
+            Layer.provide(
+              Layer.succeed(
+                SecretResolver.SecretResolver,
+                SecretResolver.SecretResolver.of({
+                  read: () => Effect.succeed([]),
+                  label: () => Effect.succeed("Work"),
+                  invalidate: () => Effect.void,
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+      yield* service.setKey("deepseek", Redacted.make("ds-timeout-key"));
+      const fiber = yield* service
+        .transcribe(
+          "deepseek",
+          new Uint8Array(new Float32Array([0, 0.5]).buffer),
+          DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS,
+        )
+        .pipe(
+          Effect.provideService(FetchHttpClient.Fetch, upstream),
+          Effect.flip,
+          Effect.forkChild,
+        );
+      yield* TestClock.adjust("130 seconds");
+      expect(fiber.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("55 seconds");
+      const error = yield* Fiber.join(fiber);
+      expect(error).toMatchObject({ provider: "deepseek", reason: "timeout" });
+    }),
 );
