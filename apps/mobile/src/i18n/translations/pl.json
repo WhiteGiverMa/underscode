@@ -15440,5 +15440,6 @@
         "stopped": "Zatrzymano przeszukiwanie narzędzi T3"
       }
     ]
-  ]
+  ],
+  "9d5443a5bd54684e": ["Po zatrzymaniu ", ["environment"], " wysyła Twoje nagranie do DeepSeek."]
 }

@@ -277,6 +277,60 @@ it("confirms a read-aloud provider in its key dialog, after the key lookup", asy
   }
 });
 
+it("configures DeepSeek with audio-only privacy disclosure and disables unsupported language/silence controls", async () => {
+  let hasDeepSeekKey = false;
+  const writes: unknown[] = [];
+  await withVoicePanel(
+    (url, request, init) => {
+      if (url.pathname === "/api/voice/cloud/keys")
+        return Promise.resolve(
+          Response.json({
+            openai: false,
+            xai: false,
+            openrouter: false,
+            elevenlabs: false,
+            deepseek: hasDeepSeekKey,
+          }),
+        );
+      if (url.pathname === "/api/voice/cloud/deepseek/key")
+        return new Request(request, init).json().then((body: { key: unknown }) => {
+          writes.push(body);
+          hasDeepSeekKey = body.key !== null;
+          return new Response(null, { status: 204 });
+        });
+      return null;
+    },
+    async (screen) => {
+      const destination = screen.getByRole("combobox", { name: "Transcribe with" });
+      await destination.click();
+      await page.getByRole("option", { name: "DeepSeek via Laptop" }).click();
+
+      const dialog = page.getByRole("dialog");
+      await expect
+        .element(dialog.getByText("After you stop, Laptop sends your recording to DeepSeek."))
+        .toBeVisible();
+      await dialog.getByLabelText("DeepSeek API key", { exact: true }).fill("ds-live-key");
+      await dialog.getByRole("button", { name: "Save and enable" }).click();
+      await expect.element(dialog).not.toBeInTheDocument();
+      expect(writes).toEqual([{ key: "ds-live-key" }]);
+      await expect.element(destination).toHaveTextContent("DeepSeek via Laptop");
+
+      await expect
+        .element(screen.getByText("DeepSeek detects your language automatically."))
+        .toBeVisible();
+      await expect
+        .element(screen.getByRole("combobox", { name: "Transcription language" }))
+        .toBeDisabled();
+
+      await userEvent.click(screen.getByRole("button", { name: "Advanced", exact: true }));
+      await expect.element(screen.getByText("DeepSeek handles silence itself.")).toBeVisible();
+      await expect
+        .element(screen.getByRole("switch", { name: "Silence filtering" }))
+        .toBeDisabled();
+    },
+  );
+});
+
 it("shows a catalog transport failure instead of empty model controls", async () => {
   const previous = getClientSettings().readAloud;
   await updateClientSettings({

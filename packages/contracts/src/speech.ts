@@ -9,19 +9,27 @@ export const CloudSpeechApiKey = TrimmedNonEmptyString.check(
   Schema.isPattern(/^(?![a-z][a-z\d+.-]*:\/\/)[!-~]+$/i),
 );
 
-export const CloudSpeechProvider = Schema.Literals(["openai", "xai", "openrouter", "elevenlabs"]);
+export const CloudSpeechProvider = Schema.Literals([
+  "openai",
+  "xai",
+  "openrouter",
+  "elevenlabs",
+  "deepseek",
+]);
 export type CloudSpeechProvider = typeof CloudSpeechProvider.Type;
 export const CLOUD_SPEECH_LABELS = {
   openai: "OpenAI",
   xai: "Grok Voice Transcribe",
   openrouter: "OpenRouter",
   elevenlabs: "ElevenLabs",
+  deepseek: "DeepSeek",
 } as const;
 export const CLOUD_SPEECH_PROVIDER_NAMES = {
   openai: "OpenAI",
   xai: "xAI",
   openrouter: "OpenRouter",
   elevenlabs: "ElevenLabs",
+  deepseek: "DeepSeek",
 } as const;
 /** Servers that predate OpenRouter report only the first two providers. */
 export const CloudSpeechKeys = Schema.Struct({
@@ -29,6 +37,7 @@ export const CloudSpeechKeys = Schema.Struct({
   xai: Schema.Boolean,
   openrouter: Schema.optionalKey(Schema.Boolean),
   elevenlabs: Schema.optionalKey(Schema.Boolean),
+  deepseek: Schema.optionalKey(Schema.Boolean),
 });
 export type CloudSpeechKeys = typeof CloudSpeechKeys.Type;
 
@@ -111,6 +120,10 @@ export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
       "rejected-key",
       "rate-limit",
       "model-unavailable",
+      "audio-too-large",
+      "invalid-audio",
+      "timeout",
+      "overloaded",
       "unavailable",
     ]),
   },
@@ -131,6 +144,14 @@ export class CloudSpeechError extends Schema.TaggedError<CloudSpeechError>()(
         return `${name} reached a usage limit. Check the account's quota or try again later.`;
       case "model-unavailable":
         return `The chosen model isn’t available on ${name}. Choose another model in Settings → Voice.`;
+      case "audio-too-large":
+        return `Recording exceeds ${name}’s size or length limit. Record a shorter clip and try again.`;
+      case "invalid-audio":
+        return `${name} couldn’t process this recording. Try recording again.`;
+      case "timeout":
+        return `${name} timed out while transcribing this recording. Try again.`;
+      case "overloaded":
+        return `${name} is temporarily overloaded. Try again in a moment.`;
       case "unavailable":
         return `${name} couldn’t transcribe this recording. Try again later.`;
     }

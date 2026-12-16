@@ -14,6 +14,7 @@ import {
   SILENT_LEVEL_HISTORY,
   useRetainedVoiceInputSession,
   useVoiceInputSessionSnapshot,
+  useVoiceRecordingCountdown,
 } from "~/speech/voiceInputSession";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -244,6 +245,46 @@ function ComposerSpeechDownload(props: {
 }
 
 /**
+ * WeChat-style remaining-seconds badge shown during the final countdown window before a
+ * duration-limited cloud recording (e.g. DeepSeek 119s) automatically stops and submits.
+ */
+export function VoiceRecordingCountdownBadge(props: {
+  remainingSeconds: number;
+  compact?: boolean | undefined;
+}) {
+  const gt = useGT();
+  const urgent = props.remainingSeconds <= 3;
+  return (
+    <span
+      role="status"
+      aria-live="polite"
+      data-voice-countdown={props.remainingSeconds}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 rounded-full font-medium tabular-nums ring-1 ring-inset transition-colors duration-200",
+        props.compact ? "px-2 py-0.5 text-xs" : "px-2.5 py-0.5 text-xs",
+        urgent
+          ? "bg-destructive/12 text-destructive ring-destructive/30"
+          : "bg-warning-surface text-warning-foreground ring-warning/25",
+      )}
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full motion-safe:animate-voice-countdown-breath",
+          urgent ? "bg-destructive" : "bg-warning",
+        )}
+      />
+      <span
+        key={props.remainingSeconds}
+        className="inline-block motion-safe:animate-voice-countdown-tick"
+      >
+        {gt`${{ seconds: props.remainingSeconds }}s left`}
+      </span>
+    </span>
+  );
+}
+
+/**
  * While a draft records, a full row of level bars stands in for its text. It subscribes to the
  * level itself, so the editor around it does not re-render many times a second.
  */
@@ -254,10 +295,15 @@ export function ComposerDictationLevel(props: {
   size?: "row" | "pill" | "compact";
 }) {
   const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
-  const { target } = useVoiceInputSessionSnapshot(session);
+  const { target, recordingStartedAt, recordingMaxDurationSeconds } =
+    useVoiceInputSessionSnapshot(session);
   const owns = session !== null && target?.ownerKey === props.ownerKey;
+  const remainingSeconds = useVoiceRecordingCountdown(
+    owns && props.live ? recordingStartedAt : null,
+    owns && props.live ? recordingMaxDurationSeconds : null,
+  );
   // After Stop the bars hold their last shape, dimmed, until the transcript takes their place.
-  return (
+  const levelLine = (
     <VoiceLevelLine
       subscribe={owns ? session.subscribeLevel : undefined}
       history={session?.getLevelHistory() ?? SILENT_LEVEL_HISTORY}
@@ -268,10 +314,36 @@ export function ComposerDictationLevel(props: {
           ? "h-5 w-40 shrink-0"
           : props.size === "compact"
             ? "h-5 min-w-6 flex-1"
-            : "h-8 w-full",
+            : "h-8 min-w-0 flex-1",
         !props.live && "opacity-50",
       )}
     />
+  );
+  if (props.size === "pill") {
+    return (
+      <span className="flex items-center gap-2">
+        {levelLine}
+        {remainingSeconds !== null ? (
+          <VoiceRecordingCountdownBadge remainingSeconds={remainingSeconds} compact />
+        ) : null}
+      </span>
+    );
+  }
+  return (
+    <div
+      className={cn(
+        "flex items-center gap-2",
+        props.size === "compact" ? "min-w-6 flex-1" : "w-full",
+      )}
+    >
+      {levelLine}
+      {remainingSeconds !== null ? (
+        <VoiceRecordingCountdownBadge
+          remainingSeconds={remainingSeconds}
+          compact={props.size === "compact"}
+        />
+      ) : null}
+    </div>
   );
 }
 

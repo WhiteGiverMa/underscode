@@ -209,7 +209,7 @@ export const transcribeCloudPcm = (
     prepared,
     method: "POST",
     canSend,
-    timeoutMs: 130_000,
+    timeoutMs: provider === "deepseek" ? 190_000 : 130_000,
     path: (urls) => urls.transcribeCloud({ params: { provider }, query }),
     run: ({ client, headers }) =>
       client.transcribeCloud({

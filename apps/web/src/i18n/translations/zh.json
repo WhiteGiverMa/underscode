@@ -22242,6 +22242,10 @@
   "e677068157fe203d": "引擎不可用",
   "4aecc70e28c46e5a": "已开启",
   "ae59ddbf15d5f53a": "已关闭",
+  "9d5443a5bd54684e": ["停止录音后，", ["environment"], " 会将你的录音发送给 DeepSeek。"],
+  "ed1c11a7068c6cda": ["剩余 ", ["seconds"], " 秒"],
+  "c8cbc62ec0545b8b": "DeepSeek 会自动识别你的语言。",
+  "27af0106417490ba": "DeepSeek 会自行处理静音片段。",
   "0bbbf11cb77ddc50": [
     [
       "status",

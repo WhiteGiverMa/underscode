@@ -22,9 +22,13 @@ import type {
   SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS, EnvironmentInternalError } from "@t3tools/contracts";
-import { resolveSpeechVocabulary } from "@t3tools/shared/speech";
+import {
+  CLOUD_SPEECH_COUNTDOWN_WARNING_SECONDS,
+  cloudSpeechMaxRecordingSeconds,
+  resolveSpeechVocabulary,
+} from "@t3tools/shared/speech";
 import * as Schema from "effect/Schema";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
@@ -81,6 +85,8 @@ export type VoiceInputSessionSnapshot = {
   readonly target: VoiceInputTarget | null;
   /** Wall-clock start of the current recording, so every view shows the same elapsed time. */
   readonly recordingStartedAt: number | null;
+  /** Maximum recording length in seconds when the active provider enforces one (e.g. DeepSeek 119s). */
+  readonly recordingMaxDurationSeconds: number | null;
   /** The draft already held text when this recording began, so its meter must not cover it. */
   readonly draftHadText: boolean;
 };
@@ -134,6 +140,7 @@ export class VoiceInputSession {
     state: IDLE_VOICE_STATE,
     target: null,
     recordingStartedAt: null,
+    recordingMaxDurationSeconds: null,
     draftHadText: false,
   };
   private activity = SILENT_ACTIVITY;
@@ -142,6 +149,7 @@ export class VoiceInputSession {
   private readonly listeners = new Set<() => void>();
   private readonly activityListeners = new Set<() => void>();
   private readonly levelListeners = new Set<() => void>();
+  private autoStopTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
   private onSpeechStatus: ((status: EnvironmentSpeechStatus) => void) | undefined;
 
@@ -292,7 +300,21 @@ export class VoiceInputSession {
         if (this.disposed) return;
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
-        this.publish({ ...this.snapshot, state, recordingStartedAt });
+        const recordingMaxDurationSeconds =
+          state.phase === "recording" && !this.target?.attachRecording
+            ? cloudSpeechMaxRecordingSeconds(this.key.cloudProvider)
+            : null;
+        if (recordingStartedAt !== null && recordingMaxDurationSeconds !== null) {
+          this.scheduleAutoStop(recordingStartedAt, recordingMaxDurationSeconds);
+        } else {
+          this.clearAutoStop();
+        }
+        this.publish({
+          ...this.snapshot,
+          state,
+          recordingStartedAt,
+          recordingMaxDurationSeconds,
+        });
         if (this.target?.attachRecording) {
           for (const listener of registryListeners) listener();
         }
@@ -387,10 +409,12 @@ export class VoiceInputSession {
   }
 
   stop(): Promise<void> {
+    this.clearAutoStop();
     return this.controller.stop();
   }
 
   cancel(): void {
+    this.clearAutoStop();
     this.pendingSubmission = null;
     this.controller.cancel();
   }
@@ -403,16 +427,35 @@ export class VoiceInputSession {
   ownerChanged(ownerKey: string): void {
     if (this.target?.ownerKey !== ownerKey) return;
     if (this.target.persistent && this.target.readDraft() !== null) return;
+    this.clearAutoStop();
     this.pendingSubmission = null;
     this.controller.ownerChanged();
   }
 
   dispose(): void {
     this.disposed = true;
+    this.clearAutoStop();
     this.pendingSubmission = null;
     this.controller.dispose();
     this.listeners.clear();
     this.activityListeners.clear();
+  }
+
+  private scheduleAutoStop(recordingStartedAt: number, maxDurationSeconds: number): void {
+    if (this.autoStopTimer !== null) return;
+    const delayMs = Math.max(0, recordingStartedAt + maxDurationSeconds * 1_000 - Date.now());
+    this.autoStopTimer = globalThis.setTimeout(() => {
+      this.autoStopTimer = null;
+      if (!this.disposed && this.controller.currentState.phase === "recording") {
+        void this.controller.stop();
+      }
+    }, delayMs);
+  }
+
+  private clearAutoStop(): void {
+    if (this.autoStopTimer === null) return;
+    globalThis.clearTimeout(this.autoStopTimer);
+    this.autoStopTimer = null;
   }
 
   private publish(snapshot: VoiceInputSessionSnapshot): void {
@@ -533,9 +576,59 @@ const IDLE_SNAPSHOT: VoiceInputSessionSnapshot = {
   state: IDLE_VOICE_STATE,
   target: null,
   recordingStartedAt: null,
+  recordingMaxDurationSeconds: null,
   draftHadText: false,
 };
 const noSubscription = () => () => {};
+
+/**
+ * Returns remaining seconds (1..10) during the final countdown window before a provider-limited
+ * recording auto-stops, or null when no limit applies or outside the warning window.
+ */
+export function useVoiceRecordingCountdown(
+  recordingStartedAt: number | null,
+  maxDurationSeconds: number | null,
+): number | null {
+  const [countdown, setCountdown] = useState<{
+    readonly startedAt: number;
+    readonly seconds: number;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives a whole-second countdown from the recording deadline timer
+  useEffect(() => {
+    if (recordingStartedAt === null || maxDurationSeconds === null) return;
+    const deadline = recordingStartedAt + maxDurationSeconds * 1_000;
+    const warningStartMs = CLOUD_SPEECH_COUNTDOWN_WARNING_SECONDS * 1_000;
+    let timer: number | undefined;
+
+    const schedule = () => {
+      const leftMs = deadline - Date.now();
+      if (leftMs <= 0) {
+        setCountdown(null);
+        return;
+      }
+      if (leftMs <= warningStartMs) {
+        setCountdown({ startedAt: recordingStartedAt, seconds: Math.ceil(leftMs / 1_000) });
+        const delayMs = Math.max(16, ((leftMs - 1) % 1_000) + 1);
+        timer = window.setTimeout(schedule, delayMs);
+      } else {
+        setCountdown(null);
+        timer = window.setTimeout(schedule, Math.max(16, leftMs - warningStartMs));
+      }
+    };
+
+    const initialLeftMs = deadline - Date.now();
+    const initialDelayMs =
+      initialLeftMs > warningStartMs ? Math.max(16, initialLeftMs - warningStartMs) : 0;
+    timer = window.setTimeout(schedule, initialDelayMs);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [recordingStartedAt, maxDurationSeconds]);
+
+  if (recordingStartedAt === null || maxDurationSeconds === null) return null;
+  return countdown?.startedAt === recordingStartedAt ? countdown.seconds : null;
+}
 
 export function useVoiceInputSessionSnapshot(
   session: VoiceInputSession | null,

@@ -22784,6 +22784,10 @@
   "e677068157fe203d": "エンジン利用不可",
   "4aecc70e28c46e5a": "オン",
   "ae59ddbf15d5f53a": "オフ",
+  "9d5443a5bd54684e": ["停止すると、", ["environment"], " は録音を DeepSeek に送信します。"],
+  "ed1c11a7068c6cda": ["残り ", ["seconds"], " 秒"],
+  "c8cbc62ec0545b8b": "DeepSeek が言語を自動で検出します。",
+  "27af0106417490ba": "DeepSeek は無音部分を自動で処理します。",
   "0bbbf11cb77ddc50": [
     [
       "status",

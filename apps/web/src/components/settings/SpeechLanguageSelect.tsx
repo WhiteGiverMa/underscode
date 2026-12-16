@@ -26,9 +26,11 @@ type ModelLanguages = Pick<
 export function SpeechLanguageSelect({
   model,
   automaticLabel,
+  disabled,
 }: {
   readonly model: ModelLanguages | null;
   readonly automaticLabel?: string | undefined;
+  readonly disabled?: boolean | undefined;
 }) {
   const gt = useGT();
   const locale = useLocale();
@@ -43,7 +45,7 @@ export function SpeechLanguageSelect({
   const effectiveLabel =
     resolved === "auto" ? (automaticLabel ?? gt`Auto-detect`) : languageLabel(resolved, locale);
   const unavailable =
-    preference !== "auto" && preference !== resolved
+    !disabled && preference !== "auto" && preference !== resolved
       ? gt`${{ language: languageLabel(preference, locale) }} unavailable`
       : null;
   const label = unavailable
@@ -53,8 +55,8 @@ export function SpeechLanguageSelect({
       : effectiveLabel;
   return (
     <Select
-      value={preference}
-      disabled={!model}
+      value={disabled && resolved === "auto" ? "auto" : preference}
+      disabled={!model || disabled}
       onValueChange={(value) => {
         if (value) void updateClientSettings({ speechLanguage: value });
       }}

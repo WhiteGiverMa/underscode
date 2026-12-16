@@ -140,6 +140,7 @@ const endpoints = {
   xai: { url: "https://api.x.ai/v1/stt", model: "grok-voice-transcribe-2.0" },
   openrouter: { url: "https://openrouter.ai/api/v1/audio/transcriptions" },
   elevenlabs: { url: "https://api.elevenlabs.io/v1/speech-to-text", model: "scribe_v3" },
+  deepseek: { url: "https://api.deepseek.com/v1/tools/asr" },
 };
 const ELEVENLABS_API = "https://api.elevenlabs.io";
 const ELEVENLABS_DEFAULT_MODEL = "eleven_multilingual_v2";
@@ -266,6 +267,12 @@ function audioBody(
   return HttpClientRequest.bodyFormData(form);
 }
 
+function deepSeekAudioBody(audio: ArrayBuffer) {
+  const form = new FormData();
+  form.set("file", new Blob([audio], { type: "audio/wav" }), "dictation.wav");
+  return HttpClientRequest.bodyFormData(form);
+}
+
 function openRouterBody(model: string, audio: ArrayBuffer, language: string) {
   return HttpClientRequest.bodyJsonUnsafe({
     model,
@@ -325,11 +332,12 @@ export const layer = Layer.effect(
       return key;
     });
     const configured = credentials.pipe(
-      Effect.map(({ openai, xai, openrouter, elevenlabs }) => ({
+      Effect.map(({ openai, xai, openrouter, elevenlabs, deepseek }) => ({
         openai: Boolean(openai),
         xai: Boolean(xai),
         openrouter: Boolean(openrouter),
         elevenlabs: Boolean(elevenlabs),
+        deepseek: Boolean(deepseek),
       })),
     );
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
@@ -808,7 +816,10 @@ export const layer = Layer.effect(
               message: "Invalid PCM audio.",
             }),
         });
-        const language = effectiveSpeechLanguage(cloudSpeechLanguages, options.speechLanguage);
+        const language =
+          provider === "deepseek"
+            ? "auto"
+            : effectiveSpeechLanguage(cloudSpeechLanguages, options.speechLanguage);
         if (provider === "openrouter" && !(yield* models).some((entry) => entry.id === model))
           return yield* new CloudSpeechError({ provider, reason: "model-unavailable" });
         const key = yield* resolveKey(
@@ -822,7 +833,9 @@ export const layer = Layer.effect(
             ? openRouterBody(model!, audio, language)
             : provider === "elevenlabs"
               ? elevenLabsAudioBody(audio, language, options)
-              : audioBody(provider, audio, language, options),
+              : provider === "deepseek"
+                ? deepSeekAudioBody(audio)
+                : audioBody(provider, audio, language, options),
         );
         const unavailable = () => new CloudSpeechError({ provider, reason: "unavailable" });
         // A catalog fetch or vault lookup may have outlived the credential it started with.
@@ -843,7 +856,15 @@ export const layer = Layer.effect(
                   ? "rejected-key"
                   : response.status === 404 && provider === "openrouter"
                     ? "model-unavailable"
-                    : "unavailable",
+                    : response.status === 413
+                      ? "audio-too-large"
+                      : response.status === 400
+                        ? "invalid-audio"
+                        : response.status === 408 || response.status === 504
+                          ? "timeout"
+                          : response.status === 503
+                            ? "overloaded"
+                            : "unavailable",
           });
         const { text } = yield* HttpClientResponse.schemaBodyJson(
           EnvironmentSpeechTranscriptionResult,
@@ -858,8 +879,14 @@ export const layer = Layer.effect(
       (effect, provider) =>
         effect.pipe(
           Effect.timeoutOrElse({
-            duration: "2 minutes",
-            orElse: () => Effect.fail(new CloudSpeechError({ provider, reason: "unavailable" })),
+            duration: provider === "deepseek" ? "3 minutes" : "2 minutes",
+            orElse: () =>
+              Effect.fail(
+                new CloudSpeechError({
+                  provider,
+                  reason: provider === "deepseek" ? "timeout" : "unavailable",
+                }),
+              ),
           }),
         ),
     );

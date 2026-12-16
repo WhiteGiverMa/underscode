@@ -23839,6 +23839,14 @@
   "e677068157fe203d": "Motor no disponible",
   "4aecc70e28c46e5a": "Activado",
   "ae59ddbf15d5f53a": "Desactivado",
+  "9d5443a5bd54684e": [
+    "Al detener la grabación, ",
+    ["environment"],
+    " envía tu grabación a DeepSeek."
+  ],
+  "ed1c11a7068c6cda": ["Quedan ", ["seconds"], " s"],
+  "c8cbc62ec0545b8b": "DeepSeek detecta tu idioma automáticamente.",
+  "27af0106417490ba": "DeepSeek gestiona el silencio por sí mismo.",
   "0bbbf11cb77ddc50": [
     [
       "status",

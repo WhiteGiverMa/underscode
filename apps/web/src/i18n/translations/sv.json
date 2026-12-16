@@ -23676,6 +23676,14 @@
   "e677068157fe203d": "Motorn är otillgänglig",
   "4aecc70e28c46e5a": "På",
   "ae59ddbf15d5f53a": "Av",
+  "9d5443a5bd54684e": [
+    "När du stoppar skickar ",
+    ["environment"],
+    " din inspelning till DeepSeek."
+  ],
+  "ed1c11a7068c6cda": [["seconds"], " s kvar"],
+  "c8cbc62ec0545b8b": "DeepSeek känner automatiskt av ditt språk.",
+  "27af0106417490ba": "DeepSeek hanterar tystnad själv.",
   "0bbbf11cb77ddc50": [
     [
       "status",

@@ -1,5 +1,6 @@
 import {
   SPEECH_MAX_OPTIONS_BYTES,
+  type CloudSpeechProvider,
   type SpeechCustomWords,
   type SpeechAudioEncoding,
   type SpeechBenchmarkTier,
@@ -106,6 +107,24 @@ export const cloudSpeechLanguages = {
       " ",
     ),
 };
+
+/**
+ * DeepSeek ASR accepts at most 120 seconds / 8 MiB per request; stop at 119 seconds to leave
+ * headroom for timer/buffer jitter and avoid boundary rejections.
+ */
+export const CLOUD_SPEECH_MAX_RECORDING_SECONDS: Partial<Record<CloudSpeechProvider, number>> = {
+  deepseek: 119,
+};
+
+/** Show a WeChat-style remaining-seconds countdown during the final seconds before auto-stop. */
+export const CLOUD_SPEECH_COUNTDOWN_WARNING_SECONDS = 10;
+
+export function cloudSpeechMaxRecordingSeconds(
+  provider: CloudSpeechProvider | undefined,
+): number | null {
+  if (!provider) return null;
+  return CLOUD_SPEECH_MAX_RECORDING_SECONDS[provider] ?? null;
+}
 
 /** Resolve the language the model can produce from the requested language. */
 export function effectiveSpeechLanguage(
