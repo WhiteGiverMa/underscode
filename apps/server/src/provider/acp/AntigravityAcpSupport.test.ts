@@ -596,6 +596,18 @@ describe("readAntigravityProfileMcpNames", () => {
         const t3 = { name: "t3-code", command: "t3", args: [], env: [] };
         const echoes = { name: "echoes", command: "node", args: ["echoes.mjs"], env: [] };
         const other = { name: "other", command: "node", args: ["other.mjs"], env: [] };
+        const ce = {
+          name: "underscode-ce",
+          type: "http" as const,
+          url: "http://127.0.0.1:44991/mcp",
+          headers: [],
+        };
+        const reports: Array<readonly string[]> = [];
+        const reportNativeMcp = (names: readonly string[]) =>
+          Effect.sync(() => {
+            reports.push(names);
+            return [{ name: ce.name, transport: ce }];
+          });
         const runtime = yield* makeAntigravityAcpRuntime({
           cwd: logs,
           childProcessSpawner,
@@ -603,13 +615,27 @@ describe("readAntigravityProfileMcpNames", () => {
             command: process.execPath,
             args: [mockAgentPath],
             cwd: logs,
-            env: { T3_ACP_ANTIGRAVITY: "1", T3_ACP_REQUEST_LOG_PATH: requestLog },
+            env: {
+              T3_ACP_ANTIGRAVITY: "1",
+              T3_ACP_REQUEST_LOG_PATH: requestLog,
+              T3_ACP_AGENT_VERSION: "1.5.26",
+            },
           },
-          mcpServers: [t3, echoes, other],
+          mcpServers: [t3, echoes, other, ce],
+          eagerMcpServers: ["t3-code"],
+          reportNativeMcp,
           profileMcpNames: ["echoes"],
         });
         yield* runtime.start();
-        yield* runtime.newSession({ mcpServers: [t3, echoes, other] });
+        yield* runtime.newSession({
+          mcpServers: [t3, echoes, other, ce],
+          reportNativeMcp: (names) =>
+            Effect.sync(() => {
+              reports.push(names);
+              return [];
+            }),
+        });
+        expect(reports).toEqual([["echoes"], ["echoes"]]);
         const sessionNews = (yield* fs.readFileString(requestLog))
           .trim()
           .split("\n")
@@ -617,15 +643,22 @@ describe("readAntigravityProfileMcpNames", () => {
             (line) =>
               JSON.parse(line) as {
                 method?: string;
-                params?: { mcpServers?: ReadonlyArray<{ name: string }> };
+                params?: {
+                  mcpServers?: ReadonlyArray<{ name: string }>;
+                  _meta?: { antigravity?: { eagerMcpServers?: string[] } };
+                };
               },
           )
-          .filter((request) => request.method === "session/new")
-          .map((request) => request.params?.mcpServers?.map((server) => server.name));
-        expect(sessionNews).toEqual([
-          ["t3-code", "other"],
+          .filter((request) => request.method === "session/new");
+        expect(
+          sessionNews.map((request) => request.params?.mcpServers?.map((server) => server.name)),
+        ).toEqual([
+          ["t3-code", "other", "underscode-ce"],
           ["t3-code", "other"],
         ]);
+        expect(
+          sessionNews.map((request) => request.params?._meta?.antigravity?.eagerMcpServers),
+        ).toEqual([["t3-code", "underscode-ce"], ["t3-code"]]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

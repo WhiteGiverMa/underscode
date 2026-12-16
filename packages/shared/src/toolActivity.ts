@@ -109,16 +109,35 @@ export function isOpenCodeCodeModeTool(
   );
 }
 
+export const MANAGED_CODE_ENGINE = "underscode-ce";
+
+export function isCodeEngineServer(name: string): boolean {
+  return /^(?:t3u[-_][a-f0-9]{8}[-_])?(?:underscode[-_]ce|code[-_]?engine|mcplex|agy[-_]?ptc)$/iu.test(
+    name,
+  );
+}
+
+export function codeEngineToolIdentity(name: string) {
+  const match =
+    /^(?:Run(?:ning)?\s+)?(?:mcp__?)?(.+?)(?:__|[./_])(exec|vm_exec|docs|read|spawn|task)\??$/iu.exec(
+      name,
+    );
+  return match?.[1] && match[2] && isCodeEngineServer(match[1])
+    ? { server: match[1], tool: match[2].toLowerCase() }
+    : undefined;
+}
+
 export function isCodeEngineExecTool(
   toolName: string | null | undefined,
   driver?: string | null,
 ): boolean {
   if (isOpenCodeCodeModeTool(toolName, driver)) return true;
+  if (!toolName) return false;
+  const tool = codeEngineToolIdentity(toolName)?.tool;
   return (
-    typeof toolName === "string" &&
-    /^(?:(?:mcp__)?(?:code[-_]engine|mcplex|agy[-_]ptc)(?:__|\.|\/)exec|(?:Run(?:ning)?\s+)?mcp_(?:code[-_]engine|mcplex|agy[-_]ptc)_exec\??|(?:(?:mcp__)?remote[-_]pc[-_]mcp[-_]gateway(?:__|\.|\/))?code_exec)$/iu.test(
-      toolName,
-    )
+    tool === "exec" ||
+    tool === "vm_exec" ||
+    /^(?:(?:mcp__)?remote[-_]pc[-_]mcp[-_]gateway(?:__|\.|\/))?code_exec$/iu.test(toolName)
   );
 }
 

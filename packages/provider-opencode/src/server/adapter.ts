@@ -63,6 +63,7 @@ import * as Stream from "effect/Stream";
 import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
+import { isCodeEngineExecTool, MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
@@ -1344,7 +1345,25 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         // added servers with every client in the directory, including threads
         // that switched them off, so it gets none, like T3's own. One that fails
         // to register must not stop the session.
-        for (const server of connection.external ? [] : (mcpSession?.tools?.servers ?? [])) {
+        const report = mcpSession?.tools?.reportNativeMcp;
+        let servers = mcpSession?.tools?.servers ?? [];
+        if (report) {
+          const names = connection.external
+            ? []
+            : yield* OpenCodeRuntime.runOpenCodeSdk("mcp.status", (signal) =>
+                client.mcp.status(undefined, { signal, throwOnError: true }),
+              ).pipe(
+                Effect.timeout("1 second"),
+                Effect.map((response) =>
+                  Object.entries(response.data ?? {}).flatMap(([name, value]) =>
+                    value.status === "disabled" ? [] : [name],
+                  ),
+                ),
+                Effect.orElseSucceed(() => undefined),
+              );
+          if (names) servers = yield* report(names, connection.external);
+        }
+        for (const server of connection.external ? [] : servers) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
               name: server.name,
@@ -1359,6 +1378,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       type: "remote",
                       url: server.transport.url,
                       headers: mcpServerVariableRecord(server.transport.headers),
+                      ...(server.name === MANAGED_CODE_ENGINE ? { oauth: false as const } : {}),
                     },
             }),
           ).pipe(
@@ -2165,25 +2185,26 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             part.state.status === "completed"
               ? part.state.attachments?.map((file) => ({ uri: file.url, mime: file.mime }))
               : undefined;
-          const turnItem: OrchestrationV2TurnItem = matchingServers?.length
-            ? {
-                ...base,
-                type: "dynamic_tool",
-                ...presentation,
-                toolName: part.tool,
-                input,
-                ...(output === undefined && !files?.length
-                  ? {}
-                  : { output: openCodeToolOutput(output, files) }),
-              }
-            : openCodeToolTurnItem(base, {
-                name: part.tool,
-                input,
-                output,
-                files,
-                completedMetadata:
-                  part.state.status === "completed" ? part.state.metadata : undefined,
-              });
+          const turnItem: OrchestrationV2TurnItem =
+            matchingServers?.length && !isCodeEngineExecTool(part.tool)
+              ? {
+                  ...base,
+                  type: "dynamic_tool",
+                  ...presentation,
+                  toolName: part.tool,
+                  input,
+                  ...(output === undefined && !files?.length
+                    ? {}
+                    : { output: openCodeToolOutput(output, files) }),
+                }
+              : openCodeToolTurnItem(base, {
+                  name: part.tool,
+                  input,
+                  output,
+                  files,
+                  completedMetadata:
+                    part.state.status === "completed" ? part.state.metadata : undefined,
+                });
           yield* emitProviderEvent({
             type: "node.updated",
             driver: OPENCODE_PROVIDER,

@@ -34,8 +34,15 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
-import { HttpServer } from "effect/http";
+import { FetchHttpClient, HttpServer } from "effect/http";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import * as ServerConfig from "../config.ts";
+import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
+import * as McpGateway from "../mcp/McpGateway.ts";
+import * as ManagedPtc from "../underscode/ptc/ManagedPtcService.ts";
+import type { Binding } from "../underscode/ptc/CodeEngineSupervisor.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -1149,6 +1156,119 @@ it.effect("ProviderSessionManagerV2 closes every live session for a provider ins
       ),
     );
   }),
+);
+
+it.live(
+  "isolates managed leases on shared attach and defers a Pin reload until the other thread is idle",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const leases = new Map<string, Binding>();
+      const settings = ServerSettings.layerTest({
+        mcpServers: {
+          files: {
+            enabled: true,
+            transport: { type: "stdio", command: "files-mcp", args: [], env: [] },
+          },
+        },
+      });
+      const ptc = Layer.effect(
+        ManagedPtc.ManagedPtcService,
+        Effect.gen(function* () {
+          const config = yield* ServerConfig.ServerConfig;
+          return yield* ManagedPtc.make(() =>
+            Effect.succeed({
+              status: () => ({ status: "ready" }),
+              generation: () => 1,
+              endpoint: () => "http://127.0.0.1:45999/mcp",
+              send: (command) =>
+                Effect.sync(() => {
+                  if (command.op === "bind") leases.set(command.binding.leaseId, command.binding);
+                  if (command.op === "revoke") leases.delete(command.leaseId);
+                  return true;
+                }),
+              stop: Effect.void,
+            }),
+          ).pipe(
+            Effect.provideService(HostProcess.HomeDirectory, config.baseDir),
+            Effect.provideService(HostProcess.Environment, {}),
+          );
+        }),
+      ).pipe(
+        Layer.provideMerge(McpGateway.layer.pipe(Layer.provideMerge(McpClientOAuth.layer))),
+        Layer.provide(settings),
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "ptc-shared-" })),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+      );
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const service = yield* ManagedPtc.ManagedPtcService;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const first = ThreadId.make("shared-ptc-a");
+        const second = ThreadId.make("shared-ptc-b");
+        const providerSessionId = idAllocator.derive.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const open = (threadId: ThreadId) =>
+          manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        yield* sink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ threadId: first, idAllocator, now }),
+            yield* makeThreadCreatedEvent({
+              threadId: second,
+              idAllocator,
+              now,
+              toolOverrides: { mcpServers: { files: false } },
+            }),
+          ],
+        });
+        const enabled = yield* service.update({
+          expectedRevision: "0",
+          change: { type: "setEnabled", enabled: true },
+        });
+        const shared = yield* open(first);
+        assert.strictEqual(yield* open(second), shared);
+        assert.deepEqual(
+          [...leases.values()].map(({ servers }) => Object.keys(servers)),
+          [["files"], []],
+        );
+        const thread = makeProviderThread({
+          threadId: second,
+          idAllocator,
+          now,
+          providerSessionId,
+        });
+        yield* manager.holdForTurnStart(
+          { providerSessionId, providerThreadId: thread.id, runOrdinal: 1 },
+          Effect.gen(function* () {
+            const pinned = yield* service.update({
+              expectedRevision: enabled.revision,
+              change: { type: "setPin", server: { projectId: null, name: "files" }, pinned: true },
+            });
+            assert.isTrue(pinned.pendingReconnect);
+            assert.strictEqual(yield* open(first), shared);
+            assert.equal((yield* Ref.get(state)).closeCount, 0);
+            assert.isTrue([...leases.values()].every((lease) => !lease.servers.files));
+          }),
+        );
+        assert.notStrictEqual(yield* open(first), shared);
+        assert.deepEqual(
+          (yield* sessions.read(first))?.tools?.servers.map(({ name }) => name),
+          ["files", "underscode-ce"],
+        );
+        assert.equal(leases.size, 1);
+        yield* manager.close(providerSessionId);
+        assert.equal(leases.size, 0);
+      }).pipe(
+        Effect.provide(
+          layerTest({ state, serverSettingsLayer: settings }).pipe(Layer.provideMerge(ptc)),
+        ),
+      );
+    }),
 );
 
 it.effect("an update waits for a busy shared runtime to close before replacing its tools", () =>

@@ -72,6 +72,7 @@ import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import { isCodeEngineExecTool, MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -478,6 +479,25 @@ export function openCodeBackgroundShellTask(input: {
     ...(input.needsUserAction === true ? { needsUserAction: true } : {}),
     ...(input.parentTaskId === undefined ? {} : { parentTaskId: input.parentTaskId }),
   };
+}
+
+export function userMcpServersForConnection(
+  session: McpProviderSession.McpProviderSessionConfig | undefined,
+  external: boolean,
+) {
+  const servers = session?.tools?.servers ?? [];
+  if (!external || !session) return servers;
+  const bearer = session.authorizationHeader.replace(/^Bearer\s+/i, "").trim();
+  return servers.filter(({ name, transport }) => {
+    if (name === MANAGED_CODE_ENGINE) return false;
+    if (transport.type === "http" && transport.url.startsWith(`${session.endpoint}/up/`))
+      return false;
+    const values =
+      transport.type === "http"
+        ? [transport.url, ...transport.headers.map(({ value }) => value)]
+        : [transport.command, ...transport.args, ...transport.env.map(({ value }) => value)];
+    return !bearer || !values.some((value) => value.includes(bearer));
+  });
 }
 
 /** OpenCode names tools `<server>_<tool>` and models reject names over 64 chars; a short hashed
@@ -1732,7 +1752,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           completedMetadata:
             status === "completed" ||
             result?.nativeTaskId !== undefined ||
-            tool.name.toLowerCase() === "execute"
+            isCodeEngineExecTool(tool.name, "opencode")
               ? result?.metadata
               : undefined,
           cwd: state.directory,
@@ -3240,7 +3260,11 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const childId = stringField(event.data.metadata, "sessionID");
           if (call !== undefined && childId !== undefined) yield* attachChild(call, childId);
           const tool = turn.tools.get(event.data.id);
-          if (tool?.name.toLowerCase() === "execute" && event.data.metadata !== undefined) {
+          if (
+            tool &&
+            isCodeEngineExecTool(tool.name, "opencode") &&
+            event.data.metadata !== undefined
+          ) {
             yield* emitTool(state, turn, event.data.id, "running", {
               output: undefined,
               metadata: event.data.metadata,
@@ -4494,6 +4518,45 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       return [...paths.values()];
     });
 
+    // The permission rules and the registration must come from the same resolved inventory.
+    const inventories = new WeakMap<
+      McpProviderSession.McpProviderSessionConfig,
+      {
+        directory: string;
+        servers: ReturnType<typeof userMcpServersForConnection>;
+      }
+    >();
+    const connectionServers = Effect.fn("OpenCode2Adapter.connectionServers")(function* (
+      session: McpProviderSession.McpProviderSessionConfig | undefined,
+      directory: string,
+    ) {
+      if (!session?.tools?.reportNativeMcp)
+        return userMcpServersForConnection(session, connection.external);
+      const previous = inventories.get(session);
+      if (previous?.directory === directory) return previous.servers;
+      const names = connection.external
+        ? []
+        : yield* client.mcp.list({ location: { directory } }).pipe(
+            Effect.timeout(INVENTORY_TIMEOUT),
+            Effect.map(({ data }) =>
+              data.flatMap(({ name, status }) =>
+                status.status === "disabled" || /^t3u-[a-f0-9]{8}-/u.test(name) ? [] : [name],
+              ),
+            ),
+            Effect.orElseSucceed(() => undefined),
+          );
+      const resolved =
+        names === undefined
+          ? session.tools.servers
+          : yield* session.tools.reportNativeMcp(names, connection.external);
+      const servers = userMcpServersForConnection(
+        { ...session, tools: { ...session.tools, servers: resolved } },
+        connection.external,
+      );
+      inventories.set(session, { directory, servers });
+      return servers;
+    });
+
     const rulesFor = Effect.fnUntraced(function* (
       thread: Pick<ThreadState, "directory" | "agent" | "grants">,
       policy: RulesPolicy,
@@ -4505,11 +4568,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         policy.runtimeMode === "full-access" && !plan
           ? []
           : yield* pathsFor(thread.directory, plan ? [thread.agent, "plan"] : [thread.agent]);
-      const tools =
-        appThreadId === null
-          ? undefined
-          : (yield* mcpSessions.read(ThreadId.make(appThreadId)))?.tools;
-      const servers = tools?.servers ?? [];
+      const mcpSession =
+        appThreadId === null ? undefined : yield* mcpSessions.read(ThreadId.make(appThreadId));
+      const tools = mcpSession?.tools;
+      const servers = yield* connectionServers(mcpSession, thread.directory);
       const prefix =
         appThreadId === null || servers.length === 0
           ? undefined
@@ -4892,9 +4954,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       directory: string,
       mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
     ) {
-      // Unlike T3's own endpoint, the user's servers do not depend on reaching
-      // T3, so an external OpenCode server gets them too.
-      const servers = mcpSession?.tools?.servers ?? [];
+      const servers = yield* connectionServers(mcpSession, directory);
       if (servers.length === 0 && state.userMcp.length === 0) return;
       const prefix = yield* userMcpPrefixFor(threadId);
       const wanted = new Set(servers.map((server) => `${prefix}-${server.name}`));
@@ -4931,6 +4991,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                     type: "remote",
                     url: server.transport.url,
                     headers: mcpServerVariableRecord(server.transport.headers),
+                    ...(server.name === MANAGED_CODE_ENGINE ? { oauth: false as const } : {}),
                   }),
           })
           .pipe(

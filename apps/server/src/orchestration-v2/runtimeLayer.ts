@@ -147,6 +147,7 @@ const layerContextHandoffServiceProvided = ContextHandoffService.layer.pipe(
 const layerProviderSessionManagerProvided = ProviderSessionManager.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      McpSignInNotices.layer.pipe(Layer.provide(Layer.merge(layerEventSink, IdAllocator.layer))),
       layerEventSink,
       IdAllocator.layer,
       layerProviderEventIngestorProvided,

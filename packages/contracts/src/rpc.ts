@@ -12,6 +12,7 @@ import {
   AgentToolsListError,
   AgentToolsListInput,
 } from "./agentTools.ts";
+import { PtcError, PtcGetInput, PtcSnapshot, PtcUpdateInput } from "./underscodePtc.ts";
 import {
   McpAppCallToolInput,
   McpAppCallToolResult,
@@ -638,6 +639,8 @@ export const WS_METHODS = {
   serverRefreshProviders: "server.refreshProviders",
   toolsList: "tools.list",
   toolsAgentMcpServers: "tools.agentMcpServers",
+  underscodePtcGet: "underscode.ptc.get",
+  underscodePtcUpdate: "underscode.ptc.update",
   serverGetProviderRuntimeModeLimits: "server.getProviderRuntimeModeLimits",
   serverUpdateProvider: "server.updateProvider",
   serverUpdateServer: "server.updateServer",
@@ -1012,6 +1015,17 @@ const WsToolsListRpc = Rpc.make(WS_METHODS.toolsList, {
   payload: AgentToolsListInput,
   success: AgentToolsList,
   error: Schema.Union([AgentToolsListError, ServerSettingsError, EnvironmentAuthorizationError]),
+});
+
+const WsPtcGetRpc = Rpc.make(WS_METHODS.underscodePtcGet, {
+  payload: PtcGetInput,
+  success: PtcSnapshot,
+  error: Schema.Union([PtcError, EnvironmentAuthorizationError]),
+});
+const WsPtcUpdateRpc = Rpc.make(WS_METHODS.underscodePtcUpdate, {
+  payload: PtcUpdateInput,
+  success: PtcSnapshot,
+  error: Schema.Union([PtcError, EnvironmentAuthorizationError]),
 });
 
 /** Servers the environment's agents load from their own configs, ready to add to T3's list. */
@@ -2750,6 +2764,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
   WsToolsAgentMcpServersRpc,
+  WsPtcGetRpc,
+  WsPtcUpdateRpc,
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,
   WsProviderAuthStartRpc,

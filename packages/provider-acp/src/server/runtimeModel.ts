@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 import * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpSchemaV1 from "effect-acp/schema-v1";
 import {
+  codeEngineToolIdentity,
   deriveToolActivityPresentation,
   mergeToolActivityData,
 } from "@t3tools/shared/toolActivity";
@@ -1304,14 +1305,8 @@ export function extractMcpToolCallIdentity(
     const name = ANTIGRAVITY_TOOL_TITLE.exec(trimmed)?.groups?.name ?? trimmed;
     // Antigravity exposes eager MCP tools as single-underscore `mcp_<server>_<tool>`
     // (titled `Run mcp_code-engine_exec` without `ServerName`/`ToolName` in rawInput).
-    const antigravityEagerCodeEngine =
-      /^mcp_(code[-_]engine|mcplex|agy[-_]ptc)_(exec|docs|read|spawn|task)$/i.exec(name);
-    if (antigravityEagerCodeEngine?.[1] && antigravityEagerCodeEngine[2]) {
-      return {
-        server: antigravityEagerCodeEngine[1],
-        tool: antigravityEagerCodeEngine[2],
-      };
-    }
+    const engine = codeEngineToolIdentity(name);
+    if (engine !== undefined) return engine;
     const qualifiedMatch = T3_MCP_TITLE_CALL.exec(name) ?? T3_MCP_TITLE_SUFFIX_CALL.exec(name);
     if (qualifiedMatch?.groups?.tool === T3_MCP_TOOL_CALL_PROXY) {
       return unwrapT3ToolCallProxy({ server: "t3-code", tool: T3_MCP_TOOL_CALL_PROXY }, rawInput);

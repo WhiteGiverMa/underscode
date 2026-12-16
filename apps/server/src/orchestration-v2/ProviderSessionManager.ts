@@ -66,6 +66,8 @@ import {
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as McpGateway from "../mcp/McpGateway.ts";
+import { McpSignInNotices } from "../mcp/McpSignInNotices.ts";
+import { ManagedPtcService } from "../underscode/ptc/ManagedPtcService.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
   environmentReferenceNames,
@@ -795,6 +797,12 @@ export const layerWithOptions = (
       const isMcpCredentialReserved = (threadId: ThreadId, mcpCredentialId: string) =>
         (mcpCredentialReservations.get(mcpReservationKey(threadId, mcpCredentialId)) ?? 0) > 0;
       const mcpGateway = yield* Effect.serviceOption(McpGateway.McpGateway);
+      const managed = yield* Effect.serviceOption(ManagedPtcService);
+      const notices = yield* Effect.serviceOption(McpSignInNotices);
+      type McpRuntime = {
+        driver: ProviderDriverKind;
+        runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined;
+      };
       const mcpGatewayEnabled = Option.isNone(serverSettings)
         ? Effect.succeed(false)
         : serverSettings.value.getSettings.pipe(
@@ -812,9 +820,11 @@ export const layerWithOptions = (
             readonly authorizationHeader: string;
           },
           tools: McpProviderSessionTools,
+          runtime: McpRuntime,
+          mcpProject: Effect.Success<ReturnType<typeof agentAccessSettings>>["mcpProject"],
         ) {
           if (Option.isNone(mcpGateway)) return tools;
-          return yield* mcpGateway.value.route({
+          const route = {
             enabled: yield* mcpGatewayEnabled,
             providerInstanceId,
             threadId,
@@ -822,6 +832,15 @@ export const layerWithOptions = (
             endpoint: credential.endpoint,
             authorizationHeader: credential.authorizationHeader,
             tools,
+          };
+          if (Option.isNone(managed)) return yield* mcpGateway.value.route(route);
+          return yield* managed.value.route({
+            ...route,
+            ...runtime,
+            mcpProject,
+            refresh: agentAccessSettings(threadId),
+            announce: (name) =>
+              Option.isSome(notices) ? notices.value.announce(threadId, name) : Effect.void,
           });
         },
       );
@@ -837,6 +856,7 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        runtime: McpRuntime,
       ): Effect.Effect<PreparedMcpCredential> =>
         mcpPrepareLock.withLock(
           threadId,
@@ -909,6 +929,8 @@ export const layerWithOptions = (
                       providerInstanceId,
                       existing,
                       tools,
+                      runtime,
+                      mcpProject,
                     ),
                   });
                 }).pipe(
@@ -939,17 +961,23 @@ export const layerWithOptions = (
               capabilities,
               subagent,
             });
+            const routed = yield* routeThroughGateway(
+              threadId,
+              providerInstanceId,
+              credential.config,
+              tools,
+              runtime,
+              mcpProject,
+            ).pipe(
+              // A managed bind may already have completed when the opener is interrupted.
+              Effect.onError(() => clearMcpSession(threadId, credential.config.providerSessionId)),
+            );
             yield* mcpSessions.set({
               ...credential.config,
               subagent,
               mcpProject,
               ...gatewaySignInRequiredFor(threadId),
-              tools: yield* routeThroughGateway(
-                threadId,
-                providerInstanceId,
-                credential.config,
-                tools,
-              ),
+              tools: routed,
               hasPendingWake: projectionStore
                 .getThreadRecords(threadId, ["runs", "subagents"])
                 .pipe(
@@ -2244,6 +2272,7 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly threadId: ThreadId;
         readonly providerInstanceId: ProviderInstanceId;
+        readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy | undefined;
       }) =>
         Effect.suspend(() => {
           let attachedTo: ProviderAdapter.ProviderAdapterSessionRuntime | undefined;
@@ -2263,7 +2292,10 @@ export const layerWithOptions = (
               Effect.uninterruptible,
             );
             if (attached !== undefined) {
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
+              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId, {
+                driver: attached.driver,
+                runtimePolicy: input.runtimePolicy,
+              });
               preparedForCleanup = prepared;
               if (prepared.mcpCredentialId !== undefined) {
                 const mcpCredentialId = prepared.mcpCredentialId;
@@ -2841,7 +2873,7 @@ export const layerWithOptions = (
         const busyTurn = <E>(
           input: Pick<
             ProviderAdapter.ProviderAdapterTurnInput,
-            "threadId" | "providerThread" | "runOrdinal" | "runId"
+            "threadId" | "providerThread" | "runOrdinal" | "runId" | "runtimePolicy"
           >,
           run: () => Effect.Effect<void, E>,
         ) =>
@@ -2851,8 +2883,14 @@ export const layerWithOptions = (
               providerSessionId,
               threadId: input.threadId,
               providerInstanceId: runtime.instanceId,
+              runtimePolicy: input.runtimePolicy,
             }),
           ).pipe(
+            Effect.andThen(
+              Option.isSome(managed)
+                ? managed.value.refresh(input.threadId, input.runtimePolicy)
+                : Effect.void,
+            ),
             // Failed or stopped starts may omit turn.terminal; clear their turns so sessions can idle.
             Effect.andThen(
               holdThreadLoaded({
@@ -2928,6 +2966,7 @@ export const layerWithOptions = (
                 providerSessionId,
                 threadId: input.threadId,
                 providerInstanceId: runtime.instanceId,
+                runtimePolicy: input.runtimePolicy,
               }),
             ).pipe(
               Effect.andThen(runtime.ensureThread(input)),
@@ -2963,6 +3002,7 @@ export const layerWithOptions = (
                 providerSessionId,
                 threadId,
                 providerInstanceId: runtime.instanceId,
+                runtimePolicy: input.runtimePolicy,
               }),
             ).pipe(
               Effect.andThen(
@@ -3003,6 +3043,7 @@ export const layerWithOptions = (
                 providerSessionId,
                 threadId: input.targetThreadId,
                 providerInstanceId: runtime.instanceId,
+                runtimePolicy: input.runtimePolicy,
               }),
             ).pipe(
               Effect.andThen(runtime.forkThread(input)),
@@ -3631,14 +3672,31 @@ export const layerWithOptions = (
                 }
               }
               const key = sessionKey(input.providerSessionId);
-              const existing = (yield* Ref.get(sessions)).get(key);
+              let existing = (yield* Ref.get(sessions)).get(key);
               const target = {
                 providerSessionId: input.providerSessionId,
                 instanceId: input.modelSelection.instanceId,
                 expectedDriver: input.expectedDriver,
               };
+              if (existing) yield* checkDriver(target, existing.runtime.driver);
+              if (
+                existing?.attachedThreadIds.has(input.threadId) &&
+                Option.isSome(managed) &&
+                (yield* managed.value.refresh(input.threadId, input.runtimePolicy))
+              ) {
+                const live = existing;
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                  keepIfBusyOtherThan: { providerThreadIds: [], throughRunOrdinal: 0 },
+                  keepIf: Effect.gen(function* () {
+                    if (yield* hasListeningAgentServerFor(live.attachedThreadIds)) return true;
+                    return yield* live.runtime.hasPendingBackgroundWork ?? Effect.succeed(false);
+                  }),
+                }).pipe(logReleaseFailure(input.providerSessionId));
+                existing = (yield* Ref.get(sessions)).get(key);
+              }
               if (existing !== undefined) {
-                yield* checkDriver(target, existing.runtime.driver);
                 const attached = existing.attachedThreadIds.has(input.threadId);
                 if (!attached && !existing.supportsMultipleProviderThreads) {
                   return yield* new ProviderSessionOpenError({
@@ -3652,6 +3710,7 @@ export const layerWithOptions = (
                   providerSessionId: input.providerSessionId,
                   threadId: input.threadId,
                   providerInstanceId: existing.runtime.instanceId,
+                  runtimePolicy: input.runtimePolicy,
                 });
                 yield* touchActivity(input.providerSessionId);
                 return existing.exposedRuntime;
@@ -3662,6 +3721,7 @@ export const layerWithOptions = (
               const prepared = yield* prepareMcpSession(
                 input.threadId,
                 input.modelSelection.instanceId,
+                { driver: adapter.driver, runtimePolicy: input.runtimePolicy },
               );
               const mcpCredentialId = prepared.mcpCredentialId;
               let reservationDropped = mcpCredentialId === undefined;

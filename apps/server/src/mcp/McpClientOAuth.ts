@@ -264,6 +264,8 @@ export class McpClientOAuth extends Context.Service<
       refused?: string,
     ) => Effect.Effect<string | undefined>;
     readonly holdsToken: (server: ResolvedMcpServer) => Effect.Effect<boolean>;
+    /** Cached discovery only; opening a session must not contact a downstream. */
+    readonly knownOAuth?: (server: ResolvedMcpServer) => boolean;
     /** Forgets T3's sign-in to the server, and any sign-in still waiting for its address. */
     readonly signOut: (server: ResolvedMcpServer) => Effect.Effect<void, McpClientOAuthError>;
   }
@@ -853,7 +855,15 @@ const make = Effect.gen(function* () {
     );
   });
 
-  return McpClientOAuth.of({ start, complete, status, accessToken, holdsToken, signOut });
+  return McpClientOAuth.of({
+    start,
+    complete,
+    status,
+    accessToken,
+    holdsToken,
+    signOut,
+    knownOAuth: (server) => discovered.get(urlOf(server) ?? "")?.value != null,
+  });
 });
 
 export const layer = Layer.effect(McpClientOAuth, make);

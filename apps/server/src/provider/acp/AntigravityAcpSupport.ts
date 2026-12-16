@@ -34,6 +34,7 @@ import {
 } from "@t3tools/provider-acp/server/clientPolicy";
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
+import { MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
@@ -65,6 +66,7 @@ export interface AntigravityAcpRuntimeInput extends Omit<
   readonly authMethod?: AntigravityAuthMethod;
   /** Servers the profile's own config already loads; agy keeps a session copy as `<name>_<hash>`. */
   readonly profileMcpNames?: ReadonlyArray<string>;
+  readonly reportNativeMcp?: AcpSessionRuntime.AcpSessionActivationOptions["reportNativeMcp"];
 }
 
 function parseAntigravityVersion(version: string | null | undefined) {
@@ -138,11 +140,22 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   SecureRandom.SecureRandom | Scope.Scope
 > {
   const profileMcpNames = new Set(input.profileMcpNames);
-  const withoutProfileMcp = <Options extends AcpSessionRuntime.AcpSessionActivationOptions>(
-    options: Options,
-  ): Options => {
+  const withoutProfileMcp = Effect.fnUntraced(function* <
+    Options extends AcpSessionRuntime.AcpSessionActivationOptions,
+  >(options: Options): Effect.fn.Return<Options> {
+    const managed = options.reportNativeMcp
+      ? yield* options.reportNativeMcp([...profileMcpNames])
+      : undefined;
+    const injected = managed?.some((server) => server.name === MANAGED_CODE_ENGINE);
     const filter = (servers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined) =>
-      servers?.filter((server) => !("name" in server && profileMcpNames.has(String(server.name))));
+      servers?.filter(
+        (server) =>
+          !(
+            "name" in server &&
+            (profileMcpNames.has(String(server.name)) ||
+              (injected === false && server.name === MANAGED_CODE_ENGINE))
+          ),
+      );
     return {
       ...options,
       ...(options.mcpServers === undefined ? {} : { mcpServers: filter(options.mcpServers) }),
@@ -153,10 +166,10 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
         ? {}
         : { httpMcpServers: filter(options.httpMcpServers) }),
     };
-  };
+  });
   const context = yield* Layer.build(
     AcpSessionRuntime.layer({
-      ...withoutProfileMcp(input),
+      ...(yield* withoutProfileMcp(input)),
       authMethodId: input.authMethod ?? "oauth-personal",
       authenticateEagerly: true,
       resumeMethod: "resume",
@@ -164,11 +177,14 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
       // agy 1.5.22 advertises no mcpCapabilities but accepts the user's HTTP MCP servers.
       acceptsUnadvertisedHttpMcp: true,
       clientInfo: { name: "t3-code", title: "T3 Code", version: packageJson.version },
-      sessionMeta: (initializeResult) =>
+      sessionMeta: (initializeResult, servers = []) =>
         antigravitySessionMeta(
           initializeResult,
           input.sessionSystemPromptAppend,
-          input.eagerMcpServers,
+          input.reportNativeMcp &&
+            servers.some((server) => "name" in server && server.name === MANAGED_CODE_ENGINE)
+            ? [...(input.eagerMcpServers ?? []), MANAGED_CODE_ENGINE]
+            : input.eagerMcpServers,
         ),
       clientCapabilities: {
         ...input.clientCapabilities,
@@ -195,16 +211,24 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
   const runtime = yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(
     Effect.provide(context),
   );
-  if (profileMcpNames.size === 0) return runtime;
+  if (profileMcpNames.size === 0 && !input.reportNativeMcp) return runtime;
+  const prepare = (
+    options?: AcpSessionRuntime.AcpSessionActivationOptions,
+  ): Effect.Effect<AcpSessionRuntime.AcpSessionActivationOptions | undefined> =>
+    options ? withoutProfileMcp(options) : Effect.undefined;
   return {
     ...runtime,
-    newSession: (options) => runtime.newSession(options && withoutProfileMcp(options)),
+    newSession: (options) => prepare(options).pipe(Effect.flatMap(runtime.newSession)),
     loadSession: (sessionId, options) =>
-      runtime.loadSession(sessionId, options && withoutProfileMcp(options)),
+      prepare(options).pipe(Effect.flatMap((prepared) => runtime.loadSession(sessionId, prepared))),
     resumeSession: (sessionId, options) =>
-      runtime.resumeSession(sessionId, options && withoutProfileMcp(options)),
+      prepare(options).pipe(
+        Effect.flatMap((prepared) => runtime.resumeSession(sessionId, prepared)),
+      ),
     forkSession: (sessionId, options, meta) =>
-      runtime.forkSession(sessionId, options && withoutProfileMcp(options), meta),
+      prepare(options).pipe(
+        Effect.flatMap((prepared) => runtime.forkSession(sessionId, prepared, meta)),
+      ),
   };
 });
 

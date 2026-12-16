@@ -372,6 +372,35 @@ describe("openCodeToolTurnItem", () => {
     updatedAt: DateTime.makeUnsafe("2026-11-04T00:00:00.250Z"),
   };
 
+  it("prefers managed CE traces and falls back to telemetry for thread-prefixed calls", () => {
+    const project = (completedMetadata?: Record<string, unknown>) =>
+      openCodeToolTurnItem(executeBase, {
+        name: "t3u-0123abcd-underscode-ce_exec",
+        input: { code: "// inspect workspace\nreturn 1;" },
+        output: "[ptc ok | 4 host ops | 545ms]\nResult: 1",
+        completedMetadata,
+      });
+    expect(project()).toMatchObject({
+      title: "inspect workspace",
+      metadata: { ptc: { durationMs: 545, opCount: 4 } },
+    });
+    const item = project({
+      result: {
+        _meta: {
+          ptc: {
+            durationMs: 12,
+            traces: [{ seq: 1, capability: "fs.read", target: "a.ts", status: "ok" }],
+          },
+          secret: "discard-me",
+        },
+      },
+    });
+    expect(item).toMatchObject({
+      metadata: { ptc: { durationMs: 12, traces: [{ capability: "fs.read" }] } },
+    });
+    expect(JSON.stringify(item)).not.toContain("discard-me");
+  });
+
   it("normalizes OpenCode Code Mode execute toolCalls metadata into PTC traces and derives title", () => {
     const item = openCodeToolTurnItem(executeBase, {
       name: "execute",

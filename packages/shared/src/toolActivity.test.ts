@@ -16,6 +16,13 @@ describe("toolActivity", () => {
   it("keeps script intent separate from the stored tool name and computer surface", () => {
     for (const name of [
       "code-engine.exec",
+      "underscode-ce.exec",
+      "mcp__underscode-ce__exec",
+      "Run mcp_underscode-ce_exec",
+      "t3u-0123abcd-underscode-ce_exec",
+      "t3u_0123abcd_underscode_ce_exec",
+      "agy-ptc/exec",
+      "mcplex.exec",
       "Code-engine.exec",
       "mcp__code-engine__exec",
       "mcp_code-engine_exec",
@@ -37,6 +44,9 @@ describe("toolActivity", () => {
     for (const name of [
       "exec",
       "other.exec",
+      "t3u-xxxx1234-underscode-ce_exec",
+      "underscode-ce.docs",
+      "some-underscode-ce_exec",
       "mcp__other__code_exec",
       "code-engine.docs",
       "Run mcp_code-engine_docs",

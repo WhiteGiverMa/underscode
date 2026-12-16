@@ -112,7 +112,7 @@ function jsonServers(servers: unknown, project?: string): ReadonlyArray<FoundMcp
 }
 
 /** A JSON (or JSONC) file with a top-level `mcpServers`. */
-function parseMcpServersJson(text: string): ReadonlyArray<FoundMcpServer> {
+export function parseMcpServersJson(text: string): ReadonlyArray<FoundMcpServer> {
   const file: unknown = parseJsonc(text);
   return isRecord(file) ? jsonServers(file.mcpServers) : [];
 }
@@ -208,7 +208,7 @@ interface ConfigFile {
   readonly parse: (text: string) => ReadonlyArray<FoundMcpServer>;
 }
 
-const configFiles = Effect.gen(function* () {
+export const configFiles = Effect.gen(function* () {
   const path = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
   const env = yield* HostProcess.Environment;
@@ -300,8 +300,14 @@ const listFrom = Effect.fn("AgentMcpServers.listFrom")(function* (
   icons: Option.Option<McpServerIcons.McpServerIcons["Service"]>,
 ) {
   const home = yield* HostProcess.HomeDirectory;
-  const tilde = (file: string) =>
-    file === home || file.startsWith(`${home}/`) ? `~${file.slice(home.length)}` : file;
+  const path = yield* Path.Path;
+  const tilde = (file: string) => {
+    const relative = path.relative(home, file);
+    if (!relative) return "~";
+    return path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`)
+      ? file
+      : `~/${relative.split(path.sep).join("/")}`;
+  };
   const merged = new Map<
     string,
     {

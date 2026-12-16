@@ -15,6 +15,7 @@ import {
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
+  PtcError,
   AuthSourceControlWriteScope,
   ThreadId,
   EnvironmentId,
@@ -33,6 +34,8 @@ import { EnvironmentRegistry } from "../connection/registry.ts";
 import { createCommandPermissions } from "./commandPermissions.ts";
 import { AVAILABLE_CONNECTION_STATE, BearerConnectionTarget } from "../connection/model.ts";
 import { createPeerLinkEnvironmentAtoms } from "./peerLinks.ts";
+import { EnvironmentCacheStore } from "../platform/persistence.ts";
+import { createServerEnvironmentAtoms } from "./server.ts";
 
 vi.mock("./session.ts", () => ({
   createEnvironmentSessionAtoms: () => ({ sessionStateAtom: sessions }),
@@ -102,6 +105,7 @@ describe("command permissions", () => {
   it.effect.each([
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.providerMcpSignInStart, scope: AuthProvidersManageScope },
+    { method: WS_METHODS.underscodePtcGet, scope: AuthProvidersManageScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -123,6 +127,10 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
+    {
+      method: WS_METHODS.underscodePtcUpdate,
+      scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
+    },
     {
       method: WS_METHODS.serverCheckSecretSource,
       scopes: [AuthSettingsWriteScope, AuthProvidersManageScope],
@@ -417,6 +425,79 @@ it.effect(
         environmentId: peer.environmentId,
       });
       expect(yield* readLinks).toEqual({ links: [] });
+    }),
+);
+
+it.effect(
+  "guards the PTC inventory and reloads it after a revision conflict or session change",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      let revision = "1";
+      const get = vi.fn(() => Effect.succeed({ revision }));
+      const client = {
+        [WS_METHODS.underscodePtcGet]: get,
+        [WS_METHODS.underscodePtcUpdate]: () =>
+          Effect.suspend(() => {
+            revision = "2";
+            return Effect.fail(new PtcError({ code: "revision_conflict" }));
+          }),
+        [WS_METHODS.subscribeServerConfig]: () => Stream.never,
+      };
+      const session = () => Option.some({ client } as unknown as RpcSession);
+      const supervisor = {
+        target: new BearerConnectionTarget({
+          environmentId: env,
+          label: "Test",
+          connectionId: "test",
+        }),
+        session: yield* SubscriptionRef.make(session()),
+        state: yield* SubscriptionRef.make({
+          ...AVAILABLE_CONNECTION_STATE,
+          phase: "connected" as const,
+        }),
+      } as EnvironmentSupervisor["Service"];
+      const runtime = Atom.runtime(
+        Layer.merge(
+          Layer.succeed(EnvironmentRegistry, {
+            run: (_id, effect) => Effect.provideService(effect, EnvironmentSupervisor, supervisor),
+            followStream: (_id, stream) =>
+              Stream.provideService(stream, EnvironmentSupervisor, supervisor),
+          } as EnvironmentRegistry["Service"]),
+          Layer.succeed(EnvironmentCacheStore, {
+            loadServerConfig: () => Effect.succeedNone,
+          } as unknown as EnvironmentCacheStore["Service"]),
+        ),
+      );
+      const atoms = createServerEnvironmentAtoms(runtime, {
+        initialConfigValueAtom: () => Atom.make(null),
+      });
+      const target = { environmentId: env, input: {} };
+      registry.set(sessions(env), AsyncResult.success(grant(false)));
+      const atom = atoms.underscodePtc(target);
+      registry.mount(atom);
+      const read = AtomRegistry.getResult(registry, atom, { suspendOnWaiting: true });
+      expect((yield* Effect.exit(read))._tag).toBe("Failure");
+      expect(get).not.toHaveBeenCalled();
+      const scopes = [AuthProvidersManageScope, AuthSettingsWriteScope] as const;
+      registry.set(
+        sessions(env),
+        AsyncResult.success({ ...grant(false), scopes, permissions: scopes }),
+      );
+      expect(registry.get(atoms.underscodePtcPermissionAtom(env))).toBe(true);
+      expect((yield* read).revision).toBe("1");
+      const failure = yield* atoms.updateUnderscodePtc
+        .run(registry, {
+          environmentId: env,
+          input: { expectedRevision: "1", change: { type: "setEnabled", enabled: true } },
+        })
+        .pipe(Effect.flip);
+      expect(failure).toMatchObject({ code: "revision_conflict" });
+      expect((yield* read).revision).toBe("2");
+      revision = "3";
+      yield* SubscriptionRef.set(supervisor.session, session());
+      yield* Effect.yieldNow;
+      expect((yield* read).revision).toBe("3");
     }),
 );
 

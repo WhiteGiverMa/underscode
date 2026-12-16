@@ -19,6 +19,8 @@ import { WS_METHODS } from "./rpc.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
+  [WS_METHODS.underscodePtcGet]: AuthProvidersManageScope,
+  [WS_METHODS.underscodePtcUpdate]: AuthSettingsWriteScope,
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // An MCP sign-in stores a credential for the agent, as an account sign-in does.
   [WS_METHODS.providerMcpSignInStart]: AuthProvidersManageScope,
@@ -146,7 +148,7 @@ export function clientRpcRequiredScopes(
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];
   }
   // Checking a secret source resolves a caller-named reference and applies it to providers.
-  if (method === WS_METHODS.serverCheckSecretSource) {
+  if (method === WS_METHODS.serverCheckSecretSource || method === WS_METHODS.underscodePtcUpdate) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)

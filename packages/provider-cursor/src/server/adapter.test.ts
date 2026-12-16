@@ -1645,6 +1645,36 @@ describe("CursorAdapter", () => {
     }
   });
 
+  it.live(
+    "reports native Cursor servers even when they need no inline override, excluding disabled ones",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "cursor-ptc-" });
+        const dir = path.join(cwd, ".cursor");
+        const slug = cwd.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "");
+        const project = path.join(dir, "projects", slug);
+        yield* fs.makeDirectory(project, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(dir, "mcp.json"),
+          `{"mcpServers":{"files":{"command":"node"},"docs":{"url":"https://docs.example/mcp"},"off":{"command":"unused"}}}`,
+        );
+        yield* fs.writeFileString(path.join(project, "mcp-disabled.json"), `["off"]`);
+        const nativeNames = new Set<string>();
+        const inline = yield* cursorWorkspaceMcpServers(
+          cwd,
+          {},
+          { includeProject: false, nativeNames },
+        ).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, cwd),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+        assert.deepEqual(inline, {});
+        assert.deepEqual([...nativeNames], ["files", "docs"]);
+      }).pipe(Effect.scoped, Effect.provide(CURSOR_TEST_LAYER)),
+  );
+
   it.effect.skipIf(!symlinksSupported)(
     "starts mcp.json servers that use Cursor's workspace variables",
     () =>

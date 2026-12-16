@@ -11,9 +11,11 @@ import {
   extractSkillNameFromOutput,
   formatReadToolLabel,
   formatSearchToolLabel,
+  isCodeEngineExecTool,
 } from "@t3tools/shared/toolActivity";
 import {
   compactToolResultPtcMetadata,
+  extractCodeEnginePtcMetadata,
   MAX_PTC_TRACES,
   MAX_TOOL_OUTPUT_IMAGES,
   readToolOutputImage,
@@ -504,7 +506,7 @@ export function openCodeToolTurnItem(
       const cleanedOutput =
         tool.name === "read" && output !== undefined ? nativeReadOutput(output) : output;
       const isSkillTool = normalizedToolName === "skill";
-      const isCodeModeExecute = normalizedToolName === "execute";
+      const isCodeModeExecute = isCodeEngineExecTool(tool.name, "opencode");
       const skillName = isSkillTool
         ? (boundedSkillName(recordString(tool.completedMetadata, "name")) ??
           extractSkillNameFromOutput(output) ??
@@ -513,9 +515,11 @@ export function openCodeToolTurnItem(
         : undefined;
       const normalizedInput =
         isSkillTool && skillName !== undefined ? { ...input, name: skillName } : input;
-      const executeMetadata = isCodeModeExecute
-        ? openCodeExecutePtcMetadata(base, tool.completedMetadata, tool.previousExecuteMetadata)
-        : undefined;
+      const executeMetadata = !isCodeModeExecute
+        ? undefined
+        : normalizedToolName === "execute"
+          ? openCodeExecutePtcMetadata(base, tool.completedMetadata, tool.previousExecuteMetadata)
+          : openCodeEngineMetadata(tool.completedMetadata, output, tool.previousExecuteMetadata);
       return {
         ...base,
         title:
@@ -544,4 +548,20 @@ export function openCodeToolTurnItem(
       };
     }
   }
+}
+
+function openCodeEngineMetadata(
+  metadata: unknown,
+  output: string | undefined,
+  previous: Readonly<Record<string, unknown>> | undefined,
+) {
+  const source = typeof metadata === "object" && metadata !== null ? metadata : {};
+  const result = "result" in source ? source.result : undefined;
+  const ptc =
+    extractCodeEnginePtcMetadata(source)?.ptc ??
+    extractCodeEnginePtcMetadata(result)?.ptc ??
+    extractCodeEnginePtcMetadata({ _meta: source })?.ptc ??
+    previous?.ptc;
+  const combined = extractCodeEnginePtcMetadata({ _meta: { ptc }, content: output });
+  return compactToolResultPtcMetadata(combined?.ptc, combined?.ptc?.status === "error");
 }

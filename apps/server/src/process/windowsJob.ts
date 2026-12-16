@@ -158,10 +158,27 @@ export interface WindowsKillJob {
   readonly pids: () => ReadonlyArray<number>;
 }
 
-export function windowsKillJob(pid: number): WindowsKillJob | undefined {
+export function windowsKillJob(pid: number, killOnClose = false): WindowsKillJob | undefined {
   try {
     const job = call("CreateJobObjectW", [0n, 0n], true) as bigint;
     if (job === 0n) return undefined;
+    if (killOnClose) {
+      // JOBOBJECT_EXTENDED_LIMIT_INFORMATION on x64; the last handle also closes on a parent crash.
+      const limits = Buffer.alloc(144);
+      limits.writeUInt32LE(0x2000, 16);
+      const { DataType, load } = loadFfi();
+      const configured = load({
+        library: KERNEL32,
+        funcName: "SetInformationJobObject",
+        retType: DataType.I32,
+        paramsType: [DataType.BigInt, DataType.U32, DataType.U8Array, DataType.U32],
+        paramsValue: [job, 9, limits, limits.length],
+      });
+      if (configured === 0) {
+        call("CloseHandle", [job], false);
+        return undefined;
+      }
+    }
     const target = openProcess(pid);
     const assigned = target !== 0n && assign(job, target);
     const created = assigned ? creationTime(target) : undefined;

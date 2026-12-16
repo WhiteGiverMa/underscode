@@ -1,0 +1,449 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Real child handles exercise the control pipe and its Windows job.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  type PtcChange,
+  type ResolvedMcpServer,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+
+import * as Config from "../../config.ts";
+import { McpClientOAuth } from "../../mcp/McpClientOAuth.ts";
+import * as Gateway from "../../mcp/McpGateway.ts";
+import { agentTools } from "../../mcp/resolveAgentTools.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
+import {
+  compatible,
+  controlChannel,
+  type Engine,
+  type Challenge,
+  type Binding,
+} from "./CodeEngineSupervisor.ts";
+import { make } from "./ManagedPtcService.ts";
+import { defaults } from "./PtcSettings.ts";
+import { grants, plan } from "./PtcPlanner.ts";
+
+const local: ResolvedMcpServer = {
+  name: "files",
+  transport: {
+    type: "stdio",
+    command: "files-mcp",
+    args: ["--stdio"],
+    env: [{ name: "API_KEY", value: "s$ecret", sensitive: true }],
+  },
+};
+const remote: ResolvedMcpServer = {
+  name: "github",
+  transport: { type: "http", url: "https://api.example/mcp", headers: [] },
+};
+const policy = {
+  cwd: process.cwd(),
+  interactionMode: "default",
+  runtimeMode: "full-access",
+} as const;
+const project = ProjectId.make("project");
+const instance = ProviderInstanceId.make("custom");
+const threadId = ThreadId.make("t1");
+const driver = ProviderDriverKind.make("claudeAgent");
+const settings = { ...defaults, enabled: true, pins: [{ name: "files", projectId: null }] };
+
+it("separates an inherited pin from a transport override and never denies a Claude pin by name", () => {
+  const inventory = { names: new Set(["files", "github", "mcplex"]), verified: true };
+  const input = {
+    servers: [local, remote],
+    settings,
+    inventory,
+    project: { id: project, servers: new Set<string>() },
+  };
+  const claude = plan({ ...input, harness: "claudeAgent" });
+  expect(claude.disabled).toEqual(new Set(["mcplex", "github"]));
+  expect(claude.routes.map(({ route, conflict }) => [route, conflict])).toEqual([
+    ["native", "skipped"],
+    ["folded", "suppressed"],
+  ]);
+  const codex = plan({ ...input, harness: "codex" });
+  expect([...codex.pins]).toEqual(["files"]);
+  expect(codex.disabled.has("files")).toBe(false);
+  const overridden = plan({
+    ...input,
+    harness: "codex",
+    project: { id: project, servers: new Set(["files"]) },
+  });
+  expect([...overridden.folded]).toEqual(["files", "github"]);
+  expect(overridden.routes[0]?.server.projectId).toBe(project);
+  for (const harness of ["antigravity", "cursor"] as const) {
+    const native = plan({ ...input, harness });
+    expect(native.blocked).toBe("native_engine");
+    expect(native.folded.size).toBe(0);
+    expect(native.disabled.size).toBe(0);
+  }
+  expect(plan({ ...input, harness: "pi" }).active).toBe(false);
+  expect(plan({ ...input, harness: "opencode" }).active).toBe(false);
+});
+
+it("bounds roots and rejects an incompatible or redirected managed endpoint", () => {
+  const grant = grants(
+    {
+      ...policy,
+      interactionMode: "plan",
+      workspace: { folders: [], extraRoots: ["relative", policy.cwd] },
+    },
+    (s) => s === policy.cwd,
+  );
+  expect(grant?.roots).toEqual([{ alias: "workspace", path: policy.cwd, readOnly: true }]);
+  expect(grant?.policy).toMatchObject({
+    allowNetwork: false,
+    allowShell: false,
+    allowWrite: false,
+  });
+  expect(
+    grants({ ...policy, maxRuntimeMode: "approval-required" }, () => true)?.policy.readOnly,
+  ).toBe(true);
+  expect(grants({ ...policy, cwd: null }, () => true)).toBeUndefined();
+  const hello = {
+    type: "ready",
+    protocolVersion: 1,
+    listenAddr: "127.0.0.1:33855",
+    endpointUrl: "http://127.0.0.1:33855/mcp",
+    version: "1",
+    capabilities: ["managed-v1", "gateway-loopback", "workspace-policy"],
+  } as const;
+  expect(compatible(hello)).toBe(true);
+  expect(compatible({ ...hello, capabilities: ["managed-v1"] })).toBe(false);
+  expect(compatible({ ...hello, endpointUrl: `${hello.endpointUrl}?redirect` })).toBe(false);
+});
+
+const fixture = Effect.gen(function* () {
+  const { baseDir } = yield* Config.ServerConfig;
+  const paths = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  let signedIn = false;
+  const oauth = Layer.succeed(
+    McpClientOAuth,
+    McpClientOAuth.of({
+      start: () => Effect.die("unused"),
+      complete: () => Effect.void,
+      accessToken: () => Effect.undefined,
+      holdsToken: () => Effect.succeed(signedIn),
+      status: () => Effect.succeed(signedIn ? "signedIn" : "signedOut"),
+      signOut: () => Effect.void,
+    }),
+  );
+  const app = Layer.mergeAll(
+    Gateway.layer.pipe(Layer.provideMerge(oauth)),
+    ServerSettingsService.layerTest({
+      providerInstances: { [instance]: { driver, enabled: true } },
+      mcpServers: {
+        files: { enabled: true, transport: local.transport },
+        github: { enabled: true, transport: remote.transport },
+      },
+      mcpGatewayEnabled: true,
+    }),
+  );
+  const services = yield* Layer.build(app);
+  const gateway = yield* Gateway.McpGateway.pipe(Effect.provide(services));
+  const config = yield* ServerSettingsService.pipe(Effect.provide(services));
+  const commands: Parameters<Engine["send"]>[0][] = [];
+  const grants = new Map<string, Binding>();
+  let running = true;
+  let emit: ((event: Challenge) => void) | undefined;
+  const service = yield* make((publish) => {
+    emit = publish;
+    return Effect.succeed({
+      generation: () => 1,
+      status: () => ({ status: running ? "ready" : "failed" }),
+      endpoint: () => (running ? "http://127.0.0.1:44991/mcp" : undefined),
+      send: (command) =>
+        Effect.sync(() => {
+          commands.push(command);
+          if (!running) return false;
+          if (command.op === "bind") grants.set(command.binding.leaseId, command.binding);
+          if (command.op === "revoke") grants.delete(command.leaseId);
+          return true;
+        }),
+      stop: Effect.void,
+    });
+  }).pipe(
+    Effect.provide(services),
+    Effect.provideService(HostProcess.HomeDirectory, baseDir),
+    Effect.provideService(HostProcess.Environment, {}),
+  );
+  const notice = yield* Deferred.make<string>();
+  const open = (credentialId: string, servers: readonly ResolvedMcpServer[], id = threadId) => {
+    const effective = {
+      tools: agentTools(servers, ["off"]),
+      mcpProject: { id: project, servers: new Set<string>() },
+    };
+    return service.route({
+      driver,
+      providerInstanceId: instance,
+      threadId: id,
+      credentialId,
+      runtimePolicy: policy,
+      enabled: true,
+      endpoint: "http://127.0.0.1:3884/mcp",
+      authorizationHeader: `Bearer ${credentialId}`,
+      ...effective,
+      refresh: Effect.succeed(effective),
+      announce: (name) => Deferred.succeed(notice, name).pipe(Effect.asVoid),
+    });
+  };
+  const update = (change: PtcChange) =>
+    service
+      .get({})
+      .pipe(
+        Effect.flatMap(({ revision }) => service.update({ expectedRevision: revision, change })),
+      );
+  return {
+    grants,
+    commands,
+    open,
+    update,
+    service,
+    gateway,
+    config,
+    notice,
+    challenge: (event: Challenge) => emit?.(event),
+    login: (value: boolean) => {
+      signedIn = value;
+    },
+    crash: () => {
+      running = false;
+    },
+    saved: fs.readFileString(paths.join(baseDir, "underscode", "ptc.json")),
+  };
+});
+
+const environment = Config.layerTest(policy.cwd, { prefix: "managed-ptc-" }).pipe(
+  Layer.provideMerge(NodeServices.layer),
+  Layer.provideMerge(NodeCrypto.layer),
+);
+
+it.live("matches control ACKs on a private pipe and waits for the child to shut down", () =>
+  Effect.gen(function* () {
+    const windows = yield* HostProcess.isWindows;
+    const child = NodeChildProcess.spawn(
+      process.execPath,
+      [
+        "-e",
+        String.raw`
+      const write = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+      write({ type: "ready", protocolVersion: 1, listenAddr: "127.0.0.1:35444",
+        endpointUrl: "http://127.0.0.1:35444/mcp", version: "1.0.0",
+        capabilities: ["managed-v1","gateway-loopback","workspace-policy"] });
+      const commands = require("node:readline").createInterface({input: process.stdin});
+      commands.on("line", (line) => {
+        const {id,op,binding,leaseId,serverNames} = JSON.parse(line);
+        if (op === "bind") {
+          if (binding.leaseSecret !== "secret" || binding.servers.github.kind !== "http") process.exit(2);
+          write({type:"event", event:"auth_challenge", leaseId:binding.leaseId,
+            serverName:"github", status:401, wwwAuthenticate:"Bearer"});
+        }
+        write({type:"ack", id, ok:op !== "invalidate" || (serverNames[0] === "github" && leaseId === "a")});
+        if (op === "shutdown") process.exitCode = 0;
+      });
+    `,
+      ],
+      { stdio: "pipe", detached: !windows, windowsHide: true },
+    );
+    const events: Challenge[] = [];
+    const states: string[] = [];
+    const pipe = controlChannel(
+      child,
+      (event) => events.push(event),
+      (state) => states.push(state),
+      windows,
+    );
+    yield* Effect.addFinalizer(() => pipe.shutdown);
+    expect(yield* pipe.send()).toBe(true);
+    expect(
+      yield* pipe.send({
+        op: "bind",
+        binding: {
+          ...grants(policy, () => true)!,
+          leaseId: "a",
+          leaseSecret: "secret",
+          revision: "1",
+          servers: { github: { kind: "http", url: "https://api.example/mcp", headers: {} } },
+        },
+      }),
+    ).toBe(true);
+    expect(events).toMatchObject([{ leaseId: "a", serverName: "github" }]);
+    expect(yield* pipe.send({ op: "invalidate", leaseId: "a", serverNames: ["missing"] })).toBe(
+      false,
+    );
+    expect(yield* pipe.send({ op: "invalidate", leaseId: "a", serverNames: ["github"] })).toBe(
+      true,
+    );
+    expect(yield* pipe.send({ op: "revoke", leaseId: "a" })).toBe(true);
+    yield* pipe.shutdown;
+    expect(child.exitCode).toBe(0);
+    expect(states).toEqual(["idle"]);
+  }).pipe(Effect.scoped),
+);
+
+it.live(
+  "isolates effective mappings, narrows a live lease and restores native tools on explicit opt-out",
+  () =>
+    Effect.gen(function* () {
+      const { grants, open, update, service, gateway, saved } = yield* fixture;
+      expect((yield* service.get({})).enabled).toBe(false);
+      yield* update({ type: "setEnabled", enabled: true });
+      const stale = yield* service
+        .update({ expectedRevision: "0", change: { type: "setEnabled", enabled: false } })
+        .pipe(Effect.flip);
+      expect(stale.code).toBe("revision_conflict");
+      const sandbox = yield* open("empty", [], ThreadId.make("other"));
+      expect(sandbox.servers.map((server) => server.name)).toEqual(["underscode-ce"]);
+      expect([...grants.values()][0]?.servers).toEqual({});
+      const tools = yield* open("credential-a", [local, remote]);
+      expect(tools.disabledSkills).toEqual(["off"]);
+      expect(tools.servers.map((server) => server.name)).toEqual(["underscode-ce"]);
+      expect(tools.servers).not.toEqual(sandbox.servers);
+      expect(JSON.stringify(tools)).not.toContain("credential-a");
+      const lease = [...grants.values()][1]!;
+      expect(lease.servers.files).toMatchObject({
+        kind: "stdio",
+        env: { API_KEY: "s$ecret" },
+        shared: true,
+      });
+      expect(lease.servers.github).toMatchObject({ kind: "http", url: "https://api.example/mcp" });
+      expect(lease.gateway).toBeUndefined();
+      expect(yield* service.refresh(threadId, { ...policy, interactionMode: "plan" })).toBe(false);
+      expect(grants.get(lease.leaseId)?.policy).toMatchObject({
+        readOnly: true,
+        allowWrite: false,
+        allowShell: false,
+        allowNetwork: false,
+      });
+      expect([...grants.values()][0]?.policy.readOnly).toBe(false);
+      const result = yield* update({
+        type: "setPin",
+        server: { name: "files", projectId: null },
+        pinned: true,
+      });
+      expect(result.pendingReconnect).toBe(true);
+      expect(Object.keys(grants.get(lease.leaseId)!.servers)).toEqual(["github"]);
+      expect(JSON.stringify(result)).not.toMatch(
+        /credential-a|files-mcp|api\.example|s\$ecret|Bearer/,
+      );
+      expect(yield* saved).not.toMatch(/credential-a|files-mcp|api\.example|s\$ecret|Bearer/);
+      const replaced = yield* open("credential-b", [local, remote]);
+      expect(replaced.servers.map(({ name }) => name)).toEqual(["files", "underscode-ce"]);
+      expect(grants.has(lease.leaseId)).toBe(false);
+      const unpinned = yield* update({
+        type: "setPin",
+        server: { name: "files", projectId: null },
+        pinned: false,
+      });
+      expect(unpinned.pendingReconnect).toBe(true);
+      expect([...grants.values()].every(({ servers }) => !servers.files)).toBe(true);
+      yield* open("credential-b", [local, remote]);
+      expect([...grants.values()].some(({ servers }) => servers.files?.kind === "stdio")).toBe(
+        true,
+      );
+      yield* gateway.revokeCredential("credential-a");
+      expect(grants.size).toBe(2);
+      yield* update({ type: "setEnabled", enabled: false });
+      expect(grants.size).toBe(0);
+      expect((yield* open("credential-c", [local, remote])).servers).toEqual([local, remote]);
+    }).pipe(Effect.scoped, Effect.provide(environment)),
+);
+
+it.live("drops orphan pins on removal before a new definition reuses the name", () =>
+  Effect.gen(function* () {
+    const { update, config, service, gateway } = yield* fixture;
+    const pinned = yield* update({
+      type: "setPin",
+      server: { projectId: null, name: "files" },
+      pinned: true,
+    });
+    yield* config.updateSettings({ mcpServers: { files: null } });
+    yield* gateway.policyChanged;
+    yield* config.updateSettings({
+      mcpServers: { files: { enabled: true, transport: remote.transport } },
+    });
+    const current = yield* service.get({});
+    expect(current.pins).toEqual([]);
+    expect(current.revision).not.toBe(pinned.revision);
+  }).pipe(Effect.scoped, Effect.provide(environment)),
+);
+
+it.live(
+  "rebinds a verified challenge and invalidates on sign-in, sign-out, policy and detach",
+  () =>
+    Effect.gen(function* () {
+      const { grants, commands, open, update, service, gateway, notice, challenge, login } =
+        yield* fixture;
+      yield* update({ type: "setEnabled", enabled: true });
+      yield* open("credential-a", [remote, local]);
+      const binding = [...grants.values()][0]!;
+      const { leaseId } = binding;
+      challenge({
+        type: "event",
+        event: "auth_challenge",
+        leaseId,
+        serverName: "github",
+        status: 401,
+        wwwAuthenticate: "Bearer",
+      });
+      expect(yield* Deferred.await(notice)).toBe("github");
+      expect(grants.get(leaseId)?.servers.github).toEqual({ kind: "gateway", name: "github" });
+      expect(grants.get(leaseId)?.gateway).toEqual({
+        port: 3884,
+        authorization: "Bearer credential-a",
+      });
+      const route = () =>
+        service
+          .get({ projectId: project })
+          .pipe(
+            Effect.map(({ routes }) =>
+              routes.find(
+                (route) => route.instanceId === instance && route.server.name === "github",
+              ),
+            ),
+          );
+      expect(yield* route()).toMatchObject({ reason: "sign_in_required" });
+      login(true);
+      yield* service.signedIn("github");
+      expect(yield* route()).toMatchObject({ route: "folded" });
+      expect(yield* gateway.signInRequired(threadId, "github")).toBe(false);
+      login(false);
+      yield* gateway.serverChanged("github");
+      expect(yield* route()).toMatchObject({ reason: "sign_in_required" });
+      expect(yield* gateway.signInRequired(threadId, "github")).toBe(true);
+      yield* gateway.policyChanged;
+      expect(
+        commands.flatMap((command) => (command.op === "invalidate" ? [command.serverNames] : [])),
+      ).toEqual([["github"], ["github"], ["github"], ["github"]]);
+      expect(grants.get(leaseId)?.leaseSecret).toBe(binding.leaseSecret);
+      yield* gateway.forgetThread(threadId);
+      expect(grants.size).toBe(0);
+      expect(service.folded(threadId, "github")).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(environment)),
+);
+
+it.live("keeps only pins when CE fails, and never exposes the folded gateway credential", () =>
+  Effect.gen(function* () {
+    const { crash, open, update, login, service } = yield* fixture;
+    yield* update({ type: "setEnabled", enabled: true });
+    yield* update({ type: "setPin", server: { projectId: null, name: "files" }, pinned: true });
+    login(true);
+    crash();
+    const tools = yield* open("credential-a", [local, remote]);
+    expect(tools.servers).toEqual([local]);
+    expect(JSON.stringify(tools)).not.toContain("credential-a");
+    expect((yield* service.get({})).engine.status).toBe("failed");
+  }).pipe(Effect.scoped, Effect.provide(environment)),
+);
