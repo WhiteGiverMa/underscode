@@ -900,7 +900,7 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
       }),
   );
 
-  it.effect("binds only a new user message and keeps missing or corrupt receipts unknown", () =>
+  it.effect("blocks missing or corrupt receipts only for a bound native ID", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -962,19 +962,19 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           content: "Continue",
         }),
       );
-      expect(yield* receipt()).toEqual({ state: "unknown" });
+      expect(yield* receipt()).toEqual({ state: "blocked" });
       yield* write(["messages", "read.json"], JSON.stringify({ old: true }));
       const unread = yield* receipt();
       expect(unread).toMatchObject({ state: "unread", id: "user-steer-1" });
 
       // Marking the user steer read in read.json clears it even while task-wake remains unread.
       yield* write(["messages", "read.json"], JSON.stringify({ "user-steer-1": true }));
-      if (unread.state !== "unknown") expect(yield* receipt(unread.snapshot)).toEqual(unread);
+      if (unread.state === "unread") expect(yield* receipt(unread.snapshot)).toEqual(unread);
       expect(yield* receipt()).toMatchObject({ state: "read", id: "user-steer-1" });
 
       // Corrupt read.json fails closed.
       yield* write(["messages", "read.json"], "{corrupt");
-      expect(yield* receipt()).toEqual({ state: "unknown" });
+      expect(yield* receipt()).toEqual({ state: "blocked" });
     }),
   );
 
@@ -994,52 +994,80 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
     stepPayload: userStepPayload(steerText),
   };
 
-  it.effect("prefers a native user stepPayload and reads only its own receipt", () =>
+  it.effect("binds a large image step by exact text and reads only its native receipt", () =>
     Effect.gen(function* () {
-      const { profileDirectory, writeInbox, append } = yield* makeSteerProfile(ROOT);
+      const { profileDirectory, writeInbox, append, fs, inbox } = yield* makeSteerProfile(ROOT);
       const receipt = yield* watchSteer(profileDirectory);
+      const stepPayload = userStepPayload(steerText, 84 * 1024);
+      expect(Buffer.from(stepPayload, "base64").length).toBeGreaterThan(112 * 1024);
       yield* writeInbox(
         "unrelated.json",
         JSON.stringify({
           ...inboxStep,
           id: "unrelated",
-          stepPayload: userStepPayload(steerText.trim()),
+          stepPayload: userStepPayload(steerText.trim(), 84 * 1024),
         }),
       );
       yield* writeInbox("read.json", '{"unrelated":true}');
       expect(yield* receipt()).toEqual({ state: "unknown" });
       yield* append(jsonLine(userStep));
-      yield* writeInbox("native-id.json", JSON.stringify(inboxStep));
+      yield* writeInbox("native-id.json", JSON.stringify({ ...inboxStep, stepPayload }));
       yield* writeInbox("read.json", '{"app-id":true}');
       const unread = yield* receipt();
       expect(unread).toMatchObject({ state: "unread", id: "native-id" });
       yield* writeInbox("read.json", '{"native-id":true}');
-      if (unread.state !== "unknown") expect(yield* receipt(unread.snapshot)).toEqual(unread);
+      if (unread.state === "unread") expect(yield* receipt(unread.snapshot)).toEqual(unread);
       expect(yield* receipt()).toMatchObject({ state: "read", id: "native-id" });
+      yield* fs.rename(inbox, inbox + ".old");
+      expect(yield* receipt()).toEqual({ state: "blocked" });
     }),
   );
 
-  it.effect("rejects damaged, oversized or ambiguous inbox evidence even with a direct input", () =>
+  it.effect("blocks damaged or ambiguous inbox evidence even with a direct input", () =>
     Effect.gen(function* () {
       const { profileDirectory, writeInbox, append } = yield* makeSteerProfile(ROOT);
       const receipt = yield* watchSteer(profileDirectory);
       yield* append(jsonLine(userStep));
       yield* writeInbox("read.json", '{"native-id":true}');
       yield* writeInbox("one.json", "{");
-      expect(yield* receipt()).toEqual({ state: "unknown" });
+      expect(yield* receipt()).toEqual({ state: "blocked" });
       for (const stepPayload of [
         inboxStep.stepPayload + "!",
         Buffer.from([8, 15, ...Buffer.from(inboxStep.stepPayload, "base64")]).toString("base64"),
         Buffer.from([0x9a, 1, 9, 0x12]).toString("base64"),
         Buffer.from([0x9a, 1, 3, 0x12, 1, 0xff]).toString("base64"),
-        "A".repeat(65_536),
+        userStepPayload(steerText, 84 * 1024).slice(0, -4),
       ]) {
         yield* writeInbox("one.json", JSON.stringify({ ...inboxStep, stepPayload }));
-        expect(yield* receipt()).toEqual({ state: "unknown" });
+        expect(yield* receipt()).toEqual({ state: "blocked" });
       }
-      yield* writeInbox("one.json", JSON.stringify(inboxStep));
-      yield* writeInbox("two.json", JSON.stringify({ ...inboxStep, id: "second" }));
-      expect(yield* receipt()).toEqual({ state: "unknown" });
+      const image = { ...inboxStep, stepPayload: userStepPayload(steerText, 84 * 1024) };
+      yield* writeInbox("one.json", JSON.stringify(image));
+      yield* writeInbox("two.json", JSON.stringify({ ...image, id: "second" }));
+      expect(yield* receipt()).toEqual({ state: "blocked" });
+    }),
+  );
+
+  it.effect("requires a complete scan within both the per-message and total steer budgets", () =>
+    Effect.gen(function* () {
+      const { profileDirectory, writeInbox, append } = yield* makeSteerProfile(ROOT);
+      const receipt = yield* watchSteer(profileDirectory);
+      yield* append(jsonLine(userStep));
+      yield* writeInbox("read.json", '{"native-id":true}');
+      const limit = 1024 * 1024;
+      const atLimit = JSON.stringify({
+        ...inboxStep,
+        stepPayload: userStepPayload(steerText, 575 * 1024),
+      }).padEnd(limit);
+      expect(Buffer.byteLength(atLimit)).toBe(limit);
+      yield* writeInbox("one.json", atLimit + " ");
+      expect(yield* receipt()).toEqual({ state: "blocked" });
+      yield* writeInbox("one.json", atLimit);
+      yield* writeInbox("two.json", '{"sender":"task-1"}'.padEnd(limit));
+      yield* writeInbox("three.json", '{"sender":"task-2"}');
+      expect(yield* receipt()).toEqual({ state: "blocked" });
+      yield* writeInbox("two.json", '{"sender":"task-1"}');
+      expect(yield* receipt()).toMatchObject({ state: "read", id: "native-id" });
     }),
   );
 

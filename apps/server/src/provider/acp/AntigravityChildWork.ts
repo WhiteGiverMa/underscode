@@ -1273,7 +1273,10 @@ async function readManagedChildFile(
   try {
     const stat = await handle.stat().catch(() => undefined);
     if (stat === undefined || !stat.isFile() || stat.size > maxBytes) return undefined;
-    return await handle.readFile("utf8").catch(() => undefined);
+    // Never follow a growing inbox file past the checked size. A short or growing file can retry.
+    const buffer = Buffer.alloc(stat.size + 1);
+    const read = await handle.read(buffer, 0, buffer.length, 0).catch(() => undefined);
+    return read?.bytesRead === stat.size ? buffer.toString("utf8", 0, stat.size) : undefined;
   } finally {
     await handle.close();
   }
@@ -1673,6 +1676,10 @@ async function findDetachedInvokeRecord(
 }
 
 const PENDING_REPLY_TAIL_BYTES = 64 * 1024;
+// Image data lives inside the Base64 step in the JSON envelope. Keep the old 32 × 64 KiB
+// aggregate budget while allowing individual candidates to use a full step's worth of space.
+const STEER_INBOX_MESSAGE_BYTES = MAX_STEP_BYTES;
+const STEER_INBOX_SCAN_BYTES = 2 * 1024 * 1024;
 const HIGH_PRIORITY_MESSAGE = "MESSAGE_PRIORITY_HIGH";
 const LOW_PRIORITY_MESSAGE = "MESSAGE_PRIORITY_LOW";
 
@@ -1710,7 +1717,7 @@ function inboxUserText(payload: unknown): string | undefined {
   if (
     typeof payload !== "string" ||
     !payload ||
-    payload.length > PENDING_REPLY_TAIL_BYTES ||
+    payload.length > STEER_INBOX_MESSAGE_BYTES ||
     payload.length % 4 !== 0
   )
     return undefined;
@@ -1973,6 +1980,7 @@ interface AntigravityChildrenAtWork {
 }
 
 const unknownReceipt: AcpSteerReceipt = { state: "unknown" };
+const blockedReceipt: AcpSteerReceipt = { state: "blocked" };
 
 type TranscriptWatermark = NonNullable<Awaited<ReturnType<typeof readLastTranscriptLine>>>;
 
@@ -2079,7 +2087,8 @@ export const watchAntigravityUserSteer = Effect.fn("watchAntigravityUserSteer")(
           return undefined;
       }
       const names = inbox ? await NodeFSP.readdir(inbox.path) : [];
-      if (names.length > MAX_INBOX_DIRECTORY_FILES) return undefined;
+      if (names.length > MAX_INBOX_DIRECTORY_FILES)
+        return { root, inbox: inbox?.info, names: undefined };
       const baseline = await readLastTranscriptLine(root, input.sessionId).catch(() => undefined);
       const full = deliveredReply(baseline)
         ? await readLastTranscriptLine(root, input.sessionId, "transcript_full.jsonl").catch(
@@ -2094,15 +2103,17 @@ export const watchAntigravityUserSteer = Effect.fn("watchAntigravityUserSteer")(
     "steer.baseline_step": before?.baseline?.step.step_index ?? -1,
   });
   let nativeId: string | undefined;
+  let requiresProof = false;
   return Effect.fn("readAntigravityUserSteerReceipt")(function* (
     snapshot?: Readonly<Record<string, boolean>>,
   ) {
     let directStep: number | undefined;
     let source = "none";
-    const receipt = yield* Effect.tryPromise({
+    const observed = yield* Effect.tryPromise({
       try: async (): Promise<AcpSteerReceipt> => {
         if (!before || (await antigravityProfileRoot(input.profileDirectory)) !== before.root)
           return unknownReceipt;
+        if (!before.names) return blockedReceipt;
         const inbox = await inboxPath(before.root);
         if (
           !inbox ||
@@ -2115,7 +2126,7 @@ export const watchAntigravityUserSteer = Effect.fn("watchAntigravityUserSteer")(
         let receipts = snapshot;
         if (nativeId === undefined) {
           const names = await NodeFSP.readdir(path);
-          if (names.length > MAX_INBOX_DIRECTORY_FILES) return unknownReceipt;
+          if (names.length > MAX_INBOX_DIRECTORY_FILES) return blockedReceipt;
           // A new, empty inbox may not have a read.json yet. This snapshot proves no native IDs.
           if (!names.length && !before.names.size) receipts ??= {};
           const candidates = names.filter(
@@ -2124,32 +2135,39 @@ export const watchAntigravityUserSteer = Effect.fn("watchAntigravityUserSteer")(
               name !== "read.json" &&
               (name === `${input.messageId}.json` || !before.names.has(name)),
           );
-          if (candidates.length > 32) return unknownReceipt;
+          // Only a complete, unambiguous scan can establish that no native receipt applies.
+          if (candidates.length > 32) return blockedReceipt;
+          let remaining = STEER_INBOX_SCAN_BYTES;
           let match: string | undefined;
           for (const name of candidates) {
-            const raw = await readManagedChildFile(path, name, PENDING_REPLY_TAIL_BYTES);
-            if (raw === undefined) return unknownReceipt;
+            const raw = await readManagedChildFile(
+              path,
+              name,
+              Math.min(STEER_INBOX_MESSAGE_BYTES, remaining),
+            );
+            if (raw === undefined) return blockedReceipt;
+            remaining -= Buffer.byteLength(raw);
             const decoded = decodeInboxPriorityMessage(raw);
-            if (Option.isNone(decoded)) return unknownReceipt;
+            if (Option.isNone(decoded)) return blockedReceipt;
             const message = decoded.value;
             if (!message.sender || (message.sender === "user" && !message.priority))
-              return unknownReceipt;
+              return blockedReceipt;
             if (message.sender !== "user" || message.priority !== HIGH_PRIORITY_MESSAGE) continue;
             const id = message.id ?? name.slice(0, -5);
-            if (!id) return unknownReceipt;
+            if (!id) return blockedReceipt;
             if (message.stepPayload !== undefined) {
               const body = inboxUserText(message.stepPayload);
               if (body === undefined || (message.content !== undefined && message.content !== body))
-                return unknownReceipt;
+                return blockedReceipt;
               if (body !== input.text) {
-                if (id === input.messageId) return unknownReceipt;
+                if (id === input.messageId) return blockedReceipt;
                 continue;
               }
             } else if (id !== input.messageId) {
-              if (typeof message.content !== "string") return unknownReceipt;
+              if (typeof message.content !== "string") return blockedReceipt;
               if (message.content !== input.text) continue;
             }
-            if (match !== undefined) return unknownReceipt;
+            if (match !== undefined) return blockedReceipt;
             match = id;
           }
           nativeId = match;
@@ -2190,7 +2208,11 @@ export const watchAntigravityUserSteer = Effect.fn("watchAntigravityUserSteer")(
         };
       },
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
-    }).pipe(Effect.orElseSucceed(() => unknownReceipt));
+    }).pipe(Effect.orElseSucceed(() => blockedReceipt));
+    // An unreadable candidate can disappear before settlement. Only positive evidence can
+    // resolve it; losing the file must not re-enable the receiptless next-hop fallback.
+    requiresProof ||= nativeId !== undefined || observed.state === "blocked";
+    const receipt = requiresProof && observed.state === "unknown" ? blockedReceipt : observed;
     yield* Effect.annotateCurrentSpan({
       "steer.receipt": receipt.state,
       "steer.source": source,

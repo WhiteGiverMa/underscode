@@ -65,6 +65,12 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
+import {
+  directUserStep,
+  jsonLine,
+  makeSteerProfile,
+  userStepPayload,
+} from "../../provider/acp/AntigravityChildWork.testkit.ts";
 import { normalizeAntigravitySessionUpdate } from "../../provider/acp/AntigravityProtocol.ts";
 import { ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE } from "../../provider/antigravityAuthSupport.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
@@ -2050,7 +2056,12 @@ describe("AntigravityAdapter work after the prompt ends", () => {
   );
 
   describe("deferred mid-turn prompt steers", () => {
-    const openSteerHarness = (hasPendingReply?: () => Effect.Effect<boolean>) =>
+    const openSteerHarness = (
+      options: {
+        profileDirectory?: string;
+        hasPendingReply?: () => Effect.Effect<boolean>;
+      } = {},
+    ) =>
       openRunningCommand(
         {},
         {
@@ -2059,7 +2070,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           initialToolCalls: [],
           skipInitialReply: true,
           skipInitialUsage: true,
-          ...(hasPendingReply ? { hasPendingReply } : {}),
+          ...options,
         },
       );
     const steerEvents = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
@@ -2110,6 +2121,81 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       ).pipe(Layer.provideMerge(layerSession));
     })();
 
+    // Replay the provider stream around the web-created user row at its original insertion point.
+    const projectSteer = Effect.fn("projectSteer")(function* (
+      agy: Effect.Success<ReturnType<typeof openSteerHarness>>,
+      turn: AdapterHarness.TurnHandle,
+      beforeSteerCount: number,
+      steerId: MessageId,
+      text: string,
+    ) {
+      const providerTurnId = (yield* turn.awaitStarted()).id;
+      const allEvents = agy.harness.events();
+      const now = yield* DateTime.now;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const providerSessionId = agy.harness.session.providerSession.id;
+      yield* eventSink.write({
+        events: [
+          {
+            id: yield* idAllocator.allocate.event({ threadId: agy.threadId }),
+            type: "thread.created",
+            threadId: agy.threadId,
+            occurredAt: now,
+            payload: {
+              ...agy.thread.appThread,
+              projectId: ProjectId.make("project-antigravity-wake"),
+              worktreePath: null,
+              branchPullRequest: null,
+              activeOrderKey: null,
+            },
+          },
+        ],
+      });
+      const ingest = (event: ProviderAdapter.ProviderAdapterEvent) =>
+        ingestor.ingestNormalized({
+          providerSessionId,
+          providerInstanceId: agy.instanceId,
+          threadId: agy.threadId,
+          event,
+        });
+      for (const event of allEvents.slice(0, beforeSteerCount)) yield* ingest(event);
+      const steerItem: OrchestrationV2TurnItem = {
+        id: idAllocator.derive.userTurnItem({ messageId: steerId }),
+        threadId: agy.threadId,
+        runId: turn.runId,
+        nodeId: null,
+        providerThreadId: turn.providerThread.id,
+        providerTurnId,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed",
+        title: null,
+        startedAt: now,
+        completedAt: now,
+        updatedAt: now,
+        type: "user_message",
+        createdBy: "user",
+        creationSource: "web",
+        messageId: steerId,
+        inputIntent: "steer",
+        text,
+        attachments: [],
+      };
+      yield* ingest({
+        type: "turn_item.updated",
+        driver: ProviderDriverKind.make("antigravity"),
+        turnItem: steerItem,
+      });
+      for (const event of allEvents.slice(beforeSteerCount)) yield* ingest(event);
+      return [
+        ...(yield* projectionStore.getThreadSnapshot(agy.threadId)).projection.turnItems,
+      ].sort((a, b) => a.ordinal - b.ordinal);
+    });
+
     it.effect(
       "orders a mid-reasoning steer after the first final reply in persisted projections",
       () =>
@@ -2123,9 +2209,8 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             (e) => e.turnItem.type === "reasoning",
           );
           const beforeSteerCount = agy.harness.events().length;
-          const providerTurnId = (yield* turn.awaitStarted()).id;
-
-          yield* turn.steer("Also check the second case", { messageId: steerId });
+          const text = "Also check the second case";
+          yield* turn.steer(text, { messageId: steerId });
           const firstAnswer = "I'll fix this in the next release. For now, restart the server.";
           const secondAnswer =
             "The second case also looks good after checking the handler, projection store, and ordering invariants across both replies in detail.";
@@ -2137,78 +2222,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           yield* agy.releaseSteer;
           yield* turn.awaitTerminal();
 
-          const allEvents = agy.harness.events();
-          const beforeSteer = allEvents.slice(0, beforeSteerCount);
-          const afterSteer = allEvents.slice(beforeSteerCount);
-          assert.deepEqual(steerEvents(afterSteer), [
+          assert.deepEqual(steerEvents(agy.harness.events().slice(beforeSteerCount)), [
             [steerId, "pending", false],
             [steerId, "completed", true],
           ]);
-
-          const now = yield* DateTime.now;
-          const eventSink = yield* EventSink.EventSinkV2;
-          const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
-          const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
-          const idAllocator = yield* IdAllocator.IdAllocatorV2;
-          const providerSessionId = agy.harness.session.providerSession.id;
-          yield* eventSink.write({
-            events: [
-              {
-                id: yield* idAllocator.allocate.event({ threadId: agy.threadId }),
-                type: "thread.created",
-                threadId: agy.threadId,
-                occurredAt: now,
-                payload: {
-                  ...agy.thread.appThread,
-                  projectId: ProjectId.make("project-antigravity-wake"),
-                  worktreePath: null,
-                  branchPullRequest: null,
-                  activeOrderKey: null,
-                },
-              },
-            ],
-          });
-          const ingest = (event: ProviderAdapter.ProviderAdapterEvent) =>
-            ingestor.ingestNormalized({
-              providerSessionId,
-              providerInstanceId: agy.instanceId,
-              threadId: agy.threadId,
-              event,
-            });
-          for (const event of beforeSteer) yield* ingest(event);
-          const steerItem: OrchestrationV2TurnItem = {
-            id: idAllocator.derive.userTurnItem({ messageId: steerId }),
-            threadId: agy.threadId,
-            runId: turn.runId,
-            nodeId: null,
-            providerThreadId: turn.providerThread.id,
-            providerTurnId,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 0,
-            status: "completed",
-            title: null,
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            type: "user_message",
-            createdBy: "user",
-            creationSource: "web",
-            messageId: steerId,
-            inputIntent: "steer",
-            text: "Also check the second case",
-            attachments: [],
-          };
-          yield* ingest({
-            type: "turn_item.updated",
-            driver: ProviderDriverKind.make("antigravity"),
-            turnItem: steerItem,
-          });
-          for (const event of afterSteer) yield* ingest(event);
-
-          const items = [
-            ...(yield* projectionStore.getThreadSnapshot(agy.threadId)).projection.turnItems,
-          ].sort((a, b) => a.ordinal - b.ordinal);
+          const items = yield* projectSteer(agy, turn, beforeSteerCount, steerId, text);
           const firstReplyItem = items.find(
             (i) => i.type === "assistant_message" && i.text === firstAnswer,
           );
@@ -2229,6 +2247,160 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           assert.isBelow(firstReplyItem!.ordinal, persistedSteer!.ordinal);
           assert.isBelow(persistedSteer!.ordinal, secondReplyItem!.ordinal);
         }).pipe(Effect.provide(layerIngest)),
+    );
+
+    // Reuse the native message IDs on purpose: only a real steer cut separates the two replies.
+    const reply = (text: string) => ({ ...u.msg(text), messageId: "answer" });
+    const thought = (text: string) => ({ ...u.thought(text), messageId: "thinking" });
+    const timeline = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+      items.map((item) => {
+        const id = item.nativeItemRef?.nativeId;
+        switch (item.type) {
+          case "user_message":
+            return [item.ordinal, item.messageId, item.text, item.status];
+          case "assistant_message":
+            return [item.ordinal, id?.split(":message:").at(-1), item.text, item.phase];
+          case "reasoning":
+            return [item.ordinal, id?.split(":message:").at(-1), item.text];
+          default:
+            return [item.ordinal, item.type, id];
+        }
+      });
+
+    it.effect(
+      "projects a direct steer before its first thought and command while a daemon runs",
+      () =>
+        Effect.gen(function* () {
+          const profile = yield* makeSteerProfile(SESSION_ID);
+          const agy = yield* openSteerHarness({ profileDirectory: profile.profileDirectory });
+          const turn = yield* agy.thread.startTurn("Start the server");
+          yield* agy.send(
+            u.tc("server", "serve", "execute", "in_progress", {
+              CommandLine: "serve",
+              IsDaemon: true,
+            }),
+          );
+          yield* agy.send(reply("Server ready"));
+          yield* agy.send(AGY_USAGE);
+          yield* agy.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) => e.turnItem.type === "assistant_message",
+          );
+          const before = agy.harness.events().length;
+          const text = "Check the port";
+          const id = yield* turn.steer(text, { messageId: MessageId.make("direct") });
+          yield* profile.append(jsonLine(directUserStep(text)));
+          yield* agy.send(thought("Checking"));
+          yield* agy.send(u.tc("check", "check", "execute", "completed", { CommandLine: "check" }));
+          yield* agy.send({ ...AGY_USAGE, used: 10_000 });
+          yield* agy.send(reply("Port 8080"));
+          yield* agy.send({ ...AGY_USAGE, used: 11_000 });
+          yield* agy.releaseSteer;
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+
+          const items = yield* projectSteer(agy, turn, before, id, text);
+          assert.deepEqual(timeline(items), [
+            [1, "command_execution", "server"],
+            [2, "answer", "Server ready", "final_answer"],
+            [3, id, text, "completed"],
+            [4, "thinking:steer:1", "Checking"],
+            [5, "command_execution", "check"],
+            [6, "answer:steer:1", "Port 8080", "final_answer"],
+          ]);
+        }).pipe(Effect.provide(layerIngest)),
+    );
+
+    const imageMessage = (text: string, imageBytes: number) =>
+      encodeJson({
+        id: "native",
+        sender: "user",
+        priority: "MESSAGE_PRIORITY_HIGH",
+        stepPayload: userStepPayload(text, imageBytes),
+      });
+
+    it.effect.each([
+      { imageBytes: 84 * 1024, exceedsBudget: false },
+      { imageBytes: 600 * 1024, exceedsBudget: true },
+    ])(
+      "does not assign an old thought to an image steer ($imageBytes bytes)",
+      ({ imageBytes, exceedsBudget }) =>
+        Effect.gen(function* () {
+          const profile = yield* makeSteerProfile(SESSION_ID);
+          const agy = yield* openSteerHarness({ profileDirectory: profile.profileDirectory });
+          const turn = yield* agy.thread.startTurn("Read the file");
+          yield* agy.send(u.tc("file", "read_file", "read", "completed"));
+          yield* agy.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) => e.turnItem.nativeItemRef?.nativeId === "file",
+          );
+          const before = agy.harness.events().length;
+          const text = "Check this screenshot";
+          const id = yield* turn.steer(text, { messageId: MessageId.make("image") });
+          yield* profile.writeInbox("native.json", imageMessage(text, imageBytes));
+          yield* agy.send(AGY_USAGE);
+          yield* agy.send(thought("Reading"));
+          yield* agy.send(reply("File contents"));
+          yield* agy.send({ ...AGY_USAGE, used: 10_000 });
+          yield* agy.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) => e.turnItem.type === "assistant_message",
+          );
+          assert.deepEqual(steerEvents(agy.harness.events()), [[id, "pending", false]]);
+          yield* profile.writeInbox("read.json", '{"native":true}');
+          yield* agy.send(thought("Comparing"));
+          if (exceedsBudget) {
+            // Inbox cleanup must not convert an unverifiable receipt to a receiptless dispatch.
+            yield* profile.fs.remove(profile.path.join(profile.inbox, "native.json"));
+          } else {
+            yield* agy.send(reply("Screenshot matches"));
+          }
+          yield* agy.send({ ...AGY_USAGE, used: 11_000 });
+          yield* agy.releaseSteer;
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          if (exceedsBudget) {
+            assert.deepEqual(steerEvents(agy.harness.events()), [[id, "pending", false]]);
+            return;
+          }
+          const items = yield* projectSteer(agy, turn, before, id, text);
+          assert.deepEqual(timeline(items), [
+            [1, "dynamic_tool", "file"],
+            [3, "thinking", "Reading"],
+            [4, "answer", "File contents", "final_answer"],
+            [5, id, text, "completed"],
+            [6, "thinking:steer:1", "Comparing"],
+            [7, "answer:steer:1", "Screenshot matches", "final_answer"],
+          ]);
+        }).pipe(Effect.provide(layerIngest)),
+    );
+
+    it.effect(
+      "does not reuse one native image receipt for two identical steers, even at settlement",
+      () =>
+        Effect.gen(function* () {
+          const profile = yield* makeSteerProfile(SESSION_ID);
+          const agy = yield* openSteerHarness({ profileDirectory: profile.profileDirectory });
+          const turn = yield* agy.thread.startTurn("Review");
+          yield* agy.send(thought("Planning"));
+          yield* agy.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) => e.turnItem.type === "reasoning",
+          );
+          const text = "Compare";
+          const first = yield* turn.steer(text, { messageId: MessageId.make("first") });
+          const second = yield* turn.steer(text, { messageId: MessageId.make("second") });
+          yield* profile.writeInbox("native.json", imageMessage(text, 84 * 1024));
+          yield* profile.writeInbox("read.json", '{"native":true}');
+          yield* agy.send(AGY_USAGE);
+          yield* agy.send(reply("Compared"));
+          yield* agy.send({ ...AGY_USAGE, used: 10_000 });
+          yield* agy.releaseSteer;
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          assert.deepEqual(steerEvents(agy.harness.events()), [
+            [first, "pending", false],
+            [second, "pending", false],
+            [first, "completed", true],
+          ]);
+        }).pipe(Effect.provide(layerSession)),
     );
 
     it.effect(
@@ -2401,7 +2573,9 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       },
     ])("$label", ({ stop }) =>
       Effect.gen(function* () {
-        const agy = yield* openSteerHarness(stop ? undefined : () => Effect.succeed(false));
+        const agy = yield* openSteerHarness(
+          stop ? {} : { hasPendingReply: () => Effect.succeed(false) },
+        );
         const steerId = MessageId.make(`message-antigravity-${stop ? "stop" : "settle"}-steer`);
         const turn = yield* agy.thread.startTurn("prompt 1");
         yield* agy.send(u.thought("Thinking."));

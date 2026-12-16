@@ -10,6 +10,7 @@ import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
   antigravitySubagentOutput,
+  antigravityToolBlocksSteer,
   antigravityToolOutlivesPrompt,
   classifyAntigravitySubagentToolCall,
   createAntigravityPromptSteerBoundary,
@@ -26,7 +27,7 @@ import {
   parseSessionUpdateEvent,
   withTrackedPermissionToolCall,
 } from "@t3tools/provider-acp/server/runtimeModel";
-import { acpToolCallDiffPatch } from "@t3tools/provider-acp/server/adapter";
+import { acpToolCallDiffPatch, type AcpSteerReceipt } from "@t3tools/provider-acp/server/adapter";
 import { acpChangedPathsOfToolCall } from "@t3tools/provider-acp/server/clientPolicy";
 import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
 
@@ -1213,7 +1214,7 @@ describe("Antigravity prompt steer boundary", () => {
       opts: {
         known?: boolean;
         completed?: boolean;
-        receipt?: "read" | "unread" | "unknown";
+        receipt?: AcpSteerReceipt["state"];
         visible?: boolean;
       } = {},
     ) =>
@@ -1284,12 +1285,51 @@ describe("Antigravity prompt steer boundary", () => {
     expect(step(tool("thoughtless-hop"))).toBe("release_deferred");
   });
 
+  it("releases a direct steer before the first visible frame despite a resident daemon", () => {
+    const daemon = {
+      sessionId,
+      update: { ...commandStarted.update, rawInput: { CommandLine: "serve", IsDaemon: true } },
+    };
+    const foreground = antigravityToolBlocksSteer(
+      normalizeAntigravityToolCall(parseToolUpdate(daemon).toolCall),
+    );
+    for (const frame of [
+      thought("New request"),
+      { sessionId, update: { sessionUpdate: "plan", entries: [] } } as const,
+      tool("next"),
+    ]) {
+      const { queue, step } = trace();
+      step(daemon);
+      step(usage());
+      step(message("Delivered"));
+      expect(queue({ reply: true, foreground })).toBe("finalize_prior_reply");
+      expect(step(frame)).toBe("release_deferred");
+      expect(step(thought("Same request"))).toBe("none");
+      expect(step(usage(11_000))).toBe("none");
+      expect(step(message("Answer"))).toBe("none");
+      expect(step(usage(12_000))).toBe("finalize_reply");
+    }
+  });
+
   it("keeps a foreground tool's post-tool reply before the steer even after dispatch usage", () => {
     const { queue, step, permission } = trace();
-    step(tool("awaited"));
+    const awaited = {
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "awaited",
+        kind: "read",
+        title: "read_file",
+        status: "in_progress",
+      },
+    } as const;
+    const foreground = antigravityToolBlocksSteer(
+      normalizeAntigravityToolCall(parseToolUpdate(awaited).toolCall),
+    );
+    step(awaited);
     step(usage());
     step(tool("awaited", "in_progress", "tool_call_update"));
-    expect(queue({ foreground: true })).toBe("defer");
+    expect(queue({ foreground })).toBe("defer");
     expect(permission("awaited", true)).toBe("none");
     expect(step(tool("awaited", "completed", "tool_call_update"))).toBe("none");
     expect(step(message("Result of the foreground request"))).toBe("none");
@@ -1406,7 +1446,7 @@ describe("Antigravity prompt steer boundary", () => {
 
   it.each([null, "reply"])("keeps the first receipt decision for every chunk (id %s)", (id) => {
     for (const sealed of [true, false]) {
-      for (const receipt of [undefined, "read", "unknown", "unread"] as const) {
+      for (const receipt of [undefined, "read", "unknown", "unread", "blocked"] as const) {
         const { queue, step } = trace();
         if (sealed) {
           step(usage());
@@ -1416,7 +1456,7 @@ describe("Antigravity prompt steer boundary", () => {
         }
         expect(queue({ reply: sealed })).toBe(sealed ? "finalize_prior_reply" : "defer");
         expect(step(usage(12_000))).toBe(sealed ? "none" : "mark_reply_complete");
-        const anchor = receipt === "unknown" || receipt === "unread";
+        const anchor = receipt !== undefined && receipt !== "read";
         expect(step(message("Answer", id), receipt === undefined ? {} : { receipt })).toBe(
           anchor ? "anchor_post_usage_reply" : "release_deferred",
         );
