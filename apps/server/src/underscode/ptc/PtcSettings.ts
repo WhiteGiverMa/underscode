@@ -4,6 +4,8 @@ import {
   ProviderDriverKind,
   PtcError,
   PtcHarness,
+  PtcHarnessMode,
+  ptcHarnessMode,
   PtcServerRef,
   type ManagedPolicySummary,
   type PtcUpdateInput,
@@ -21,7 +23,7 @@ const Document = Schema.Struct({
   version: Schema.Literal(1),
   revision: Schema.optionalKey(Schema.NonEmptyString),
   enabled: Schema.Boolean,
-  harnesses: Schema.Record(PtcHarness, Schema.Boolean),
+  harnesses: Schema.Record(PtcHarness, Schema.Union([Schema.Boolean, PtcHarnessMode])),
   pins: Schema.Array(PtcServerRef),
 });
 export type Settings = typeof Document.Type;
@@ -42,6 +44,12 @@ export const defaults: Settings = {
 
 export const sameRef = (a: PtcServerRef, b: PtcServerRef) =>
   a.projectId === b.projectId && a.name === b.name;
+
+export function effectiveMode(doc: Settings, harness: PtcHarness): PtcHarnessMode {
+  const mode = ptcHarnessMode(doc.harnesses[harness]);
+  // The master switch only controls folding. An explicit opt-out survives it.
+  return mode === "fold" && (!doc.enabled || harness === "pi") ? "direct" : mode;
+}
 
 export const hasDefinition = (settings: ServerSettings, { projectId, name }: PtcServerRef) =>
   projectId === null
@@ -108,7 +116,10 @@ export const makeSettings = Effect.fn("PtcSettings.make")(function* () {
         if (change.harness === "pi") return yield* new PtcError({ code: "unsupported" });
         return yield* save({
           ...doc,
-          harnesses: { ...doc.harnesses, [change.harness]: change.enabled },
+          harnesses: {
+            ...doc.harnesses,
+            [change.harness]: "mode" in change ? change.mode : change.enabled,
+          },
         });
       case "setPin": {
         if (

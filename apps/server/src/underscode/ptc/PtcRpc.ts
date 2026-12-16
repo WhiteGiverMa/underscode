@@ -1,6 +1,7 @@
 import {
   PTC_HARNESSES,
   ProviderInstanceId,
+  ptcHarnessMode,
   resolveProjectProviderInstanceEnabled,
   type ManagedPolicySummary,
   type PtcEngine,
@@ -74,7 +75,8 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
   for (const harness of PTC_HARNESSES) {
     const blocked = locked(policy, harness);
     const supported = harness !== "pi" && !blocked;
-    const enabled = supported && doc.harnesses[harness];
+    const mode = ptcHarnessMode(doc.harnesses[harness]);
+    const enabled = supported && mode === "fold";
     const reason =
       harness === "pi"
         ? "unsupported"
@@ -83,7 +85,7 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
           : harness === "opencode"
             ? "native_execute"
             : undefined;
-    harnesses[harness] = { enabled, supported, ...(reason ? { reason } : {}) };
+    harnesses[harness] = { enabled, mode, supported, ...(reason ? { reason } : {}) };
     const sessions = entries.filter(
       (entry) =>
         entry.harness === harness && (!projectId || entry.session.mcpProject?.id === projectId),

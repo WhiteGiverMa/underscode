@@ -1346,7 +1346,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         // added servers with every client in the directory, including threads
         // that switched them off, so it gets none, like T3's own. One that fails
         // to register must not stop the session.
-        const servers = yield* resolveOpenCodeMcpServers(
+        const { servers } = yield* resolveOpenCodeMcpServers(
           mcpSession?.tools,
           connection.external,
           connection.external

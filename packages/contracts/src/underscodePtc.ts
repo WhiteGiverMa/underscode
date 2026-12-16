@@ -14,6 +14,12 @@ export const PTC_HARNESSES = [
 ] as const;
 export const PtcHarness = Schema.Literals(PTC_HARNESSES);
 export type PtcHarness = typeof PtcHarness.Type;
+export const PtcHarnessMode = Schema.Literals(["fold", "direct", "off"]);
+export type PtcHarnessMode = typeof PtcHarnessMode.Type;
+
+/** Version 1 toggles controlled folding only; false still injected user servers. */
+export const ptcHarnessMode = (value: PtcHarnessMode | boolean): PtcHarnessMode =>
+  typeof value === "boolean" ? (value ? "fold" : "direct") : value;
 
 export const PtcServerRef = Schema.Struct({
   projectId: Schema.NullOr(ProjectId),
@@ -63,6 +69,7 @@ export const PtcSnapshot = Schema.Struct({
     PtcHarness,
     Schema.Struct({
       enabled: Schema.Boolean,
+      mode: Schema.optionalKey(PtcHarnessMode),
       supported: Schema.Boolean,
       reason: Schema.optionalKey(PtcReason),
     }),
@@ -76,6 +83,11 @@ export type PtcSnapshot = typeof PtcSnapshot.Type;
 
 export const PtcChange = Schema.Union([
   Schema.Struct({ type: Schema.Literal("setEnabled"), enabled: Schema.Boolean }),
+  Schema.Struct({
+    type: Schema.Literal("setHarness"),
+    harness: PtcHarness,
+    mode: PtcHarnessMode,
+  }),
   Schema.Struct({
     type: Schema.Literal("setHarness"),
     harness: PtcHarness,

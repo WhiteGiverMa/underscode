@@ -21,6 +21,8 @@ describe("toolActivity", () => {
       "Run mcp_underscode-ce_exec",
       "t3u-0123abcd-underscode-ce_exec",
       "t3u_0123abcd_underscode_ce_exec",
+      "t3u-s-0123abcd-code-engine_exec",
+      "t3u_s_0123abcd_mcplex_exec",
       "agy-ptc/exec",
       "mcplex.exec",
       "Code-engine.exec",

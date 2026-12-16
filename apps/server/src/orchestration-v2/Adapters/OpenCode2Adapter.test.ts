@@ -2914,7 +2914,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         });
         const location = { "location[directory]": WORK };
         const control = "t3-code-c26f2f1fb6fbbcc2";
-        const missing = ["oracle", "supermemory"].map((name) => `t3u-c26f2f1f-${name}`);
+        const missing = ["t3u-s-741f94eb-oracle", "t3u-s-984a8881-supermemory"];
         const registered = external ? missing : [control, ...missing];
         const harness = yield* openHarness(
           [
@@ -2929,6 +2929,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 { name: "browse", status: { status: "pending" } },
                 { name: "oracle", status: { status: "disabled" } },
                 { name: "t3u-deadbeef-supermemory", status: { status: "connected" } },
+                { name: "t3u-s-deadbeef-oracle", status: { status: "connected" } },
               ]),
             ),
             ...req("session.update", {
@@ -2957,11 +2958,137 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect(
+    "shares a stateless MCP until the last thread unloads, but isolates CE and gateway tokens",
+    () =>
+      Effect.gen(function* () {
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        const other = ThreadId.make(`${threadId}:2`);
+        const sid = "ses_f148ca2deffeOtherSession000";
+        const shared = "t3u-s-64682baf-oracle";
+        const location = { "location[directory]": WORK };
+        const env = ["A", "B"].map((name, index) => ({
+          name,
+          value: String(index + 1),
+          sensitive: false,
+        }));
+        yield* setMcpSession(mcp);
+        const session = (yield* mcp.read(threadId))!;
+        for (const id of [threadId, other]) {
+          yield* Effect.addFinalizer(() => mcp.clear(id));
+          yield* mcp.set({
+            ...session,
+            threadId: id,
+            authorizationHeader: `Bearer ${id}`,
+            tools: {
+              servers: [
+                {
+                  name: "oracle",
+                  transport: {
+                    type: "stdio",
+                    command: "node",
+                    args: ["oracle"],
+                    env: id === other ? env.toReversed() : env,
+                  },
+                },
+                {
+                  name: "auth",
+                  transport: { type: "stdio", command: "agent", args: [`--token=${id}`], env: [] },
+                },
+                {
+                  name: "underscode-ce",
+                  transport: { type: "http", url: "http://127.0.0.1:4444/mcp", headers: [] },
+                },
+              ],
+              fingerprint: id,
+              disabledSkills: [],
+            },
+          });
+        }
+        const open = (sessionID: string, hash: string, first: boolean) => {
+          const control = `t3-code-${hash}`;
+          const auth = `t3u-${hash.slice(0, 8)}-auth`;
+          const ce = `t3u-${hash.slice(0, 8)}-underscode-ce`;
+          return {
+            start: [
+              ...reqData("session.get", { sessionID }, sessionInfo({ id: sessionID })),
+              ...openRequests([], [], sessionID),
+              ...req(
+                "mcp.list",
+                location,
+                dirResp(first ? [] : [{ name: shared, status: { status: "connected" } }]),
+              ),
+              ...req("session.update", {
+                sessionID,
+                permissions: [
+                  rule("*", "*", "allow"),
+                  rule("t3-code-*", "*", "deny"),
+                  rule(`${control}_*`, "*", "allow"),
+                  rule("t3u-*", "*", "deny"),
+                  ...[auth, shared, ce].map((name) => rule(`${name}_*`, "*", "allow")),
+                ],
+              }),
+              ...req("mcp.add", { server: control, ...location }),
+              ...(first
+                ? req("mcp.add", {
+                    server: shared,
+                    ...location,
+                    config: { type: "local", environment: { A: "1", B: "2" } },
+                  })
+                : []),
+              ...req("mcp.add", { server: auth, ...location }),
+              ...req("mcp.add", { server: ce, ...location, config: { oauth: false } }),
+              ...req("session.instructions.entry.put", { sessionID, key: "t3-code" }),
+              ...promptSeq("<any>", "<any>", sessionID),
+              execOk(sessionID),
+            ],
+            stop: [
+              ...req("mcp.remove", { server: control, ...location }),
+              ...[...(first ? [] : [shared]), auth, ce].map((server) =>
+                out("mcp.remove", { server, ...location }),
+              ),
+              ...Array.from({ length: first ? 2 : 3 }, () => reply("mcp.remove", null)),
+            ],
+          };
+        };
+        const a = open(SESSION, "c26f2f1fb6fbbcc2", true);
+        const b = open(sid, "bd7f5cf0a066759c", false);
+        const harness = yield* openHarness([
+          ...opening,
+          ...a.start,
+          ...b.start,
+          ...a.stop,
+          ...b.stop,
+        ]);
+        const threads = [];
+        for (const [id, nativeId] of [
+          [threadId, SESSION],
+          [other, sid],
+        ] as const) {
+          const thread = yield* harness.ensureThread({
+            threadId: id,
+            existingProviderThread: baseProviderThread(yield* DateTime.now, {
+              id: ProviderThreadId.make(`provider:${id}`),
+              appThreadId: id,
+              nativeThreadRef: { driver: OPENCODE_PROVIDER, nativeId, strength: "strong" },
+            }),
+          });
+          const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+          yield* TestClock.adjust("500 millis");
+          assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+          threads.push(thread);
+        }
+        for (const thread of threads)
+          yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
+      }),
+  );
+
   it.effect("keeps a thread's own MCP servers and skill switches in step with settings", () =>
     Effect.gen(function* () {
       const mcp = yield* McpProviderSessions.McpProviderSessions;
       yield* Effect.addFinalizer(() => mcp.clear(threadId));
-      const uMcp = (s: string) => `t3u-c26f2f1f-${s}`;
+      const uMcp = (s: string) =>
+        s === "docs" ? "t3u-s-2d8b6481-docs" : "t3u-s-1cd5d702-docs_wiki";
       const setTools = (servers: ReadonlyArray<string>, disabledSkills: ReadonlyArray<string>) =>
         setMcpSession(mcp, {
           servers: servers.map((name) => ({
