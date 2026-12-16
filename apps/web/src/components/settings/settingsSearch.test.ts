@@ -226,4 +226,37 @@ describe("searchSettings", () => {
       to: "/settings/extensions",
     });
   });
+
+  it("gates Code Mode (PTC) search entry on underscodePtc availability and exposes Tools when supported", () => {
+    const baseAvailability = {
+      localEnvironmentDisabled: false,
+      hasCloudPublicConfig: false,
+      hasEnvironment: true,
+      hasProviderSettingsEnvironment: true,
+      canManageLocalBackend: true,
+      isWslSettingsRowVisible: false,
+      hasThreadAutoSettlement: false,
+    };
+    const withoutPtc = filterAvailableSettingsSearchItems({
+      ...baseAvailability,
+      hasUnderscodePtcEnvironment: false,
+      hasMcpGatewayEnvironment: false,
+    });
+    expect(withoutPtc.some((item) => item.id === "underscode-ptc")).toBe(false);
+
+    const withPtc = filterAvailableSettingsSearchItems({
+      ...baseAvailability,
+      hasUnderscodePtcEnvironment: true,
+      hasMcpGatewayEnvironment: true,
+    });
+    expect(withPtc.some((item) => item.id === "underscode-ptc")).toBe(true);
+
+    for (const query of ["code mode", "ptc", "pin", "fold"]) {
+      const matches = searchSettings(query, withPtc);
+      expect(
+        matches.some((item) => item.id === "underscode-ptc" && item.to === "/settings/tools"),
+        query,
+      ).toBe(true);
+    }
+  });
 });

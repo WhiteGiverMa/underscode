@@ -49,10 +49,11 @@ afterEach(() => {
 });
 
 describe("extensions registry", () => {
-  it("host-stamps built-in extensions and registers the first two built-ins", () => {
+  it("host-stamps built-in extensions and registers the built-in modules", () => {
     expect(BUILT_IN_EXTENSIONS.map((extension) => extension.id)).toEqual([
       "timeline.floating-dock",
       "timeline.bottom-collapse",
+      "underscode.ptc",
     ]);
 
     for (const definition of BUILT_IN_EXTENSION_DEFINITIONS) {
@@ -77,6 +78,7 @@ describe("extensions registry", () => {
   it("declares expected lifecycles and extension point metadata", () => {
     const dock = getExtensionById("timeline.floating-dock");
     const collapse = getExtensionById("timeline.bottom-collapse");
+    const ptc = getExtensionById("underscode.ptc");
 
     expect(dock).toMatchObject({
       id: "timeline.floating-dock",
@@ -94,12 +96,19 @@ describe("extensions registry", () => {
       uses: ["timeline.floating-dock.slot"],
     });
 
+    expect(ptc).toMatchObject({
+      id: "underscode.ptc",
+      lifecycle: "configurable",
+      scope: "environment",
+    });
+
     expect(extensionSearchAnchorId("timeline.floating-dock")).toBe(
       "extension-timeline-floating-dock",
     );
     expect(extensionSearchAnchorId("timeline.bottom-collapse")).toBe(
       "extension-timeline-bottom-collapse",
     );
+    expect(extensionSearchAnchorId("underscode.ptc")).toBe("extension-underscode-ptc");
   });
 
   it("guards reserved namespaces, built-in IDs, dotted sub-IDs, and invalid formats", () => {

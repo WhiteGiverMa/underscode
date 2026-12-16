@@ -1,6 +1,7 @@
 import type { SyntaxToken } from "@t3tools/client-runtime/work-log/embedded-scripts";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import { isCodeEngineExecTool } from "@t3tools/shared/toolActivity";
 import { extractCodeEnginePtcMetadata } from "@t3tools/shared/toolOutput";
 import { turnItemNeedsDetailFetch } from "@t3tools/client-runtime/work-log/item-detail";
 import { useGT, useMessages } from "gt-react";
@@ -663,7 +664,8 @@ function CodeEngineDetailsDialogBody({
   const showSubtitle =
     model.label.trim().length > 0 &&
     model.label.trim().toLowerCase() !== "execute" &&
-    !model.label.trim().toLowerCase().endsWith(".exec");
+    !model.label.trim().toLowerCase().endsWith(".exec") &&
+    !isCodeEngineExecTool(model.label.trim());
 
   return (
     <>

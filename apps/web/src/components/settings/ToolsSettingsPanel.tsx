@@ -52,6 +52,8 @@ import { toastManager } from "../ui/toast";
 import { useMcpServerDialog } from "./McpServerDialog";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
+import { PtcServerRouteControl } from "./underscode/PtcServerRouteControl";
+import { PtcSettingsSection } from "./underscode/PtcSettingsSection";
 import {
   classifyMcpServerGroup,
   configOf,
@@ -160,6 +162,7 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
 
   return (
     <SettingsPageContainer>
+      <PtcSettingsSection environmentId={environmentId} />
       {canManage && settings && failures.length > 0 ? (
         <SettingsSection id="mcp-failures" title={gt`Needs attention`}>
           {failures.map(
@@ -734,6 +737,13 @@ function McpGatewayServerRow({
 
   const actions = !canManage ? null : (
     <div className="flex items-center justify-end gap-1.5">
+      <PtcServerRouteControl
+        environmentId={environmentId}
+        serverName={server.name}
+        canEdit={canEdit}
+        editDisabledReason={editDisabledReason}
+        lockedReason={lockedReason}
+      />
       {signInControl}
       {config === undefined ? (
         <span aria-hidden className="inline-block size-8 shrink-0 sm:size-7" />

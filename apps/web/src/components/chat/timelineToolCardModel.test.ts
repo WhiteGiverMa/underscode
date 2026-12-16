@@ -71,6 +71,24 @@ describe("timeline tool card model", () => {
         }),
       ),
     ).toBe(true);
+    for (const toolName of [
+      "underscode-ce.exec",
+      "mcp__underscode-ce__exec",
+      "Run mcp_underscode-ce_exec",
+      "t3u-0123abcd-underscode-ce_exec",
+    ]) {
+      expect(
+        isCodeEngineToolCardEntry(
+          entry({
+            structuredPayload: {
+              type: "dynamic_tool",
+              toolName,
+            } as TimelineWorkEntry["structuredPayload"],
+          }),
+        ),
+        toolName,
+      ).toBe(true);
+    }
     expect(isShellToolCardEntry(entry({ command: "echo hi" }))).toBe(true);
 
     const settledExitOne = deriveTimelineToolCardModel({
