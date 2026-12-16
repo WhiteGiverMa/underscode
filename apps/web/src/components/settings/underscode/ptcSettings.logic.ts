@@ -69,6 +69,10 @@ export function countEnabledPtcHarnesses(snapshot: PtcSnapshot): number {
 
 export type PtcServerBadgeKind = "unavailable" | "conflict" | "pinned" | "folded";
 
+export function isRealPtcConflict(conflict: PtcServerRoute["conflict"]): boolean {
+  return conflict === "suppressed" || conflict === "skipped";
+}
+
 export interface PtcServerRouteSummary {
   readonly pinned: boolean;
   readonly badge: PtcServerBadgeKind | null;
@@ -102,7 +106,7 @@ export function summarizePtcServerRoute(
   if (activeRoutes.some((route) => route.route === "unavailable")) {
     return { pinned, badge: "unavailable", activeRoutes };
   }
-  if (activeRoutes.some((route) => route.conflict !== undefined)) {
+  if (activeRoutes.some((route) => isRealPtcConflict(route.conflict))) {
     return { pinned, badge: "conflict", activeRoutes };
   }
   if (pinned || activeRoutes.every((route) => route.route === "pinned")) {
@@ -180,9 +184,7 @@ export function formatPtcRouteDetailLine(route: PtcServerRoute, resolve: Message
         : resolve(msg("Native version kept"));
     return `${harness}: ${detail}`;
   }
-  if (route.conflict === "unknown") {
-    return `${harness}: ${resolve(msg("Native servers unverified"))}`;
-  }
+
   if (route.route === "pinned") {
     return `${harness}: ${resolve(msg("Top-level direct"))}`;
   }

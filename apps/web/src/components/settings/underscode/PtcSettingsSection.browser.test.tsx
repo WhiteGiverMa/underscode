@@ -101,7 +101,7 @@ describe("PtcSettingsSection and PtcServerRouteControl", () => {
       enabled: true,
       engine: { status: "ready", version: "1.0.0" },
       routes: [
-        { server: github, harness: "codex", route: "folded" },
+        { server: github, harness: "codex", route: "folded", conflict: "unknown" },
         {
           server: context7,
           harness: "codex",

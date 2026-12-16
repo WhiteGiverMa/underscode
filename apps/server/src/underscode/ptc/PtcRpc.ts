@@ -1,6 +1,7 @@
 import {
   PTC_HARNESSES,
   ProviderInstanceId,
+  resolveProjectProviderInstanceEnabled,
   type ManagedPolicySummary,
   type PtcEngine,
   type PtcGetInput,
@@ -86,13 +87,18 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
       (entry) =>
         entry.harness === harness && (!projectId || entry.session.mcpProject?.id === projectId),
     );
+    const configuredInstances = Object.entries(current.providerInstances)
+      .filter(([, instance]) => instance.driver === harness)
+      .map(([id]) => ProviderInstanceId.make(id));
     const instances = new Set(
-      Object.entries(current.providerInstances)
-        .filter(([, instance]) => instance.driver === harness)
-        .map(([id]) => ProviderInstanceId.make(id)),
+      configuredInstances.filter((id) =>
+        resolveProjectProviderInstanceEnabled(current, projectId ?? null, id),
+      ),
     );
     for (const entry of sessions) instances.add(entry.session.providerInstanceId);
-    for (const instanceId of instances.size ? instances : [undefined]) {
+    const targets =
+      instances.size > 0 ? [...instances] : configuredInstances.length > 0 ? [] : [undefined];
+    for (const instanceId of targets) {
       const live = sessions.filter((entry) => entry.session.providerInstanceId === instanceId);
       const inventory =
         doc.enabled && enabled && definitions.length > 0

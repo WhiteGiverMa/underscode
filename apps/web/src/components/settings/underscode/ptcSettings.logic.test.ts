@@ -137,6 +137,18 @@ describe("ptcSettings.logic", () => {
       "Codex: Code Engine unavailable",
     );
 
+    const unverifiedSnapshot = makeSnapshot({
+      routes: [
+        { server: github, harness: "codex", route: "folded", conflict: "unknown" },
+        { server: github, harness: "antigravity", route: "folded", conflict: "unknown" },
+      ],
+    });
+    const unverifiedSummary = summarizePtcServerRoute(unverifiedSnapshot, github);
+    expect(unverifiedSummary.badge).toBe("folded");
+    expect(formatPtcRouteTooltip(unverifiedSummary.activeRoutes, resolveMessage)).toBe(
+      "Codex: PTC folded\nAntigravity: PTC folded",
+    );
+
     const disabledSnapshot = makeSnapshot({
       enabled: false,
       pins: [anysearch],

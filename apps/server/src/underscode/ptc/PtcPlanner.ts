@@ -116,12 +116,14 @@ export function grants(
     path,
     readOnly,
   }));
+  const unrestricted = full && !readOnly;
   const policy: Binding["policy"] = {
     readOnly,
     allowWrite: !readOnly,
-    allowShell: full && !readOnly,
-    allowNetwork: full && !readOnly,
-    commandGuard: "ask",
+    allowShell: unrestricted,
+    allowNetwork: unrestricted,
+    strictWorkspace: !unrestricted,
+    commandGuard: unrestricted ? "off" : "ask",
   };
   return { roots, policy };
 }

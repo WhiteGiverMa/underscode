@@ -106,10 +106,34 @@ it("bounds roots and rejects an incompatible or redirected managed endpoint", ()
     allowNetwork: false,
     allowShell: false,
     allowWrite: false,
+    strictWorkspace: true,
+    commandGuard: "ask",
   });
+  expect(grants(policy, () => true)?.policy).toMatchObject({
+    readOnly: false,
+    allowWrite: true,
+    allowShell: true,
+    allowNetwork: true,
+    strictWorkspace: false,
+    commandGuard: "off",
+  });
+  expect(grants({ ...policy, runtimeMode: "auto-accept-edits" }, () => true)?.policy).toMatchObject(
+    {
+      readOnly: false,
+      allowWrite: true,
+      allowShell: false,
+      allowNetwork: false,
+      strictWorkspace: true,
+      commandGuard: "ask",
+    },
+  );
   expect(
-    grants({ ...policy, maxRuntimeMode: "approval-required" }, () => true)?.policy.readOnly,
-  ).toBe(true);
+    grants({ ...policy, maxRuntimeMode: "approval-required" }, () => true)?.policy,
+  ).toMatchObject({
+    readOnly: true,
+    strictWorkspace: true,
+    commandGuard: "ask",
+  });
   expect(grants({ ...policy, cwd: null }, () => true)).toBeUndefined();
   const hello = {
     type: "ready",
@@ -168,7 +192,10 @@ const fixture = Effect.gen(function* () {
         Effect.sync(() => {
           commands.push(command);
           if (!running) return false;
-          if (command.op === "bind") grants.set(command.binding.leaseId, command.binding);
+          if (command.op === "bind") {
+            if (grants.has(command.binding.leaseId)) return false;
+            grants.set(command.binding.leaseId, command.binding);
+          }
           if (command.op === "revoke") grants.delete(command.leaseId);
           return true;
         }),
@@ -445,5 +472,43 @@ it.live("keeps only pins when CE fails, and never exposes the folded gateway cre
     expect(tools.servers).toEqual([local]);
     expect(JSON.stringify(tools)).not.toContain("credential-a");
     expect((yield* service.get({})).engine.status).toBe("failed");
+  }).pipe(Effect.scoped, Effect.provide(environment)),
+);
+
+it.live("omits disabled provider instances from PTC snapshot routes", () =>
+  Effect.gen(function* () {
+    const { config, update, service } = yield* fixture;
+    const disabledCursor = ProviderInstanceId.make("cursor");
+    yield* config.updateSettings({
+      providerInstances: {
+        [instance]: { driver, enabled: false },
+        [disabledCursor]: { driver: ProviderDriverKind.make("cursor"), enabled: false },
+      },
+    });
+    yield* update({ type: "setEnabled", enabled: true });
+    const snap = yield* service.get({});
+    expect(snap.routes.some((route) => route.harness === "claudeAgent")).toBe(false);
+    expect(snap.routes.some((route) => route.harness === "cursor")).toBe(false);
+    expect(snap.routes.some((route) => route.harness === "codex" && route.route === "folded")).toBe(
+      true,
+    );
+
+    // Project-level override disabling a machine-enabled instance also omits it in project scope.
+    yield* config.updateSettings({
+      providerInstances: {
+        [instance]: { driver, enabled: true },
+      },
+      projectSettingsOverrides: {
+        [project]: {
+          providerInstances: {
+            [instance]: { enabled: false },
+          },
+        },
+      },
+    });
+    const machineSnap = yield* service.get({});
+    expect(machineSnap.routes.some((route) => route.instanceId === instance)).toBe(true);
+    const projectSnap = yield* service.get({ projectId: project });
+    expect(projectSnap.routes.some((route) => route.instanceId === instance)).toBe(false);
   }).pipe(Effect.scoped, Effect.provide(environment)),
 );

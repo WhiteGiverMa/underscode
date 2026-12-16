@@ -51,7 +51,20 @@ export const makeBindings = Effect.fn("PtcBindings.make")(function* (engine: Eng
       gatewayChanged ||
       old === undefined ||
       !Equal.equals(old.servers, grant.servers);
-    if (!changed && invalidate.length === 0) return previous?.server;
+    if (!changed) {
+      if (invalidate.length === 0 || !previous) return previous?.server;
+      if (
+        !(yield* engine.send({ op: "invalidate", leaseId, serverNames: [...new Set(invalidate)] }))
+      ) {
+        yield* revoke(credential);
+        return undefined;
+      }
+      return previous.server;
+    }
+    if (old) {
+      leases.delete(credential);
+      if (!(yield* engine.send({ op: "revoke", leaseId }))) return undefined;
+    }
     const binding: Binding = { ...grant, leaseId, leaseSecret, revision: yield* random.uuidV4() };
     if (!(yield* engine.send({ op: "bind", binding }))) {
       yield* revoke(credential);

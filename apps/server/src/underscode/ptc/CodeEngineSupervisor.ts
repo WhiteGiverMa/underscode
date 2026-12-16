@@ -33,7 +33,8 @@ export interface Binding {
     allowShell: boolean;
     allowWrite: boolean;
     allowNetwork: boolean;
-    commandGuard: "ask";
+    strictWorkspace: boolean;
+    commandGuard: "ask" | "off";
   };
   readonly gateway?: { port: number; authorization: string };
   readonly servers: Record<string, Downstream>;
