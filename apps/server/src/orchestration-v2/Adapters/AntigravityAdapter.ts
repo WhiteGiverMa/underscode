@@ -69,6 +69,7 @@ import {
   normalizeAntigravityToolCall,
 } from "../../provider/acp/AntigravityProtocol.ts";
 import { isAntigravitySignInRequiredError } from "../../provider/antigravityAuthSupport.ts";
+import * as ExtraPrompts from "../../underscode/prompts/ExtraPrompts.ts";
 import {
   AcpProviderCapabilities,
   makeAcpAdapter,
@@ -320,6 +321,13 @@ export function makeAntigravityAcpAdapterFlavor(
             );
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
+      const extraPrompts = yield* ExtraPrompts.load(
+        options.host.paths.baseDir,
+        ANTIGRAVITY_PROVIDER,
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+        Effect.provideService(Path.Path, options.path),
+      );
       const runtime = yield* options
         .withProcess(
           Scope.close(scope, Exit.void),
@@ -327,7 +335,9 @@ export function makeAntigravityAcpAdapterFlavor(
             ...input,
             ...(profileMcpLogFile === undefined ? {} : { profileMcpLogFile }),
             clientFileReads: true,
-            sessionSystemPromptAppend: PULL_REQUEST_LINKING_INSTRUCTIONS,
+            sessionSystemPromptAppend: extraPrompts
+              ? `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${extraPrompts}`
+              : PULL_REQUEST_LINKING_INSTRUCTIONS,
             eagerMcpServers: ["t3-code"],
           }),
         )

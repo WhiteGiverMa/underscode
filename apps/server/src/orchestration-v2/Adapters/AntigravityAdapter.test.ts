@@ -35,6 +35,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
@@ -789,7 +790,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
           random,
           fileSystem,
           path,
-          host: undefined as never,
+          host: yield* ProviderHost.ProviderHost,
           selfInvocation: undefined as never,
           makeRuntime: ({ profileMcpLogFile }) =>
             Effect.gen(function* () {
@@ -832,7 +833,7 @@ describe("AntigravityAdapter profile MCP wait", () => {
           assert.lengthOf(requests, 2);
           assert.deepEqual(calls, ["prompt"]);
         }
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }).pipe(Effect.scoped, Effect.provide(layerSession)),
   );
 });
 
@@ -3103,12 +3104,68 @@ describe("AntigravityAdapter runtime restart", () => {
 });
 
 describe("AntigravityAdapter session system prompt", () => {
+  it.effect("appends full extra prompts after PR linking only when a runtime starts", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir } = (yield* ProviderHost.ProviderHost).paths;
+      const directory = path.join(baseDir, "underscode");
+      const file = path.join(baseDir, "prompt.md");
+      const original = `extra rules: ${"x".repeat(33 * 1024)} end`;
+      yield* fs.makeDirectory(directory);
+      yield* fs.writeFileString(file, original);
+      yield* fs.writeFileString(
+        path.join(directory, "extra-prompts.json"),
+        encodeJson({
+          version: 1,
+          enabled: true,
+          entries: [{ path: file, providers: ["antigravity"] }],
+        }),
+      );
+      const agy = yield* openAgyHarness({
+        runtime: {
+          initializeResult: agyInit("1.5.30", {
+            agentCapabilities: {
+              sessionCapabilities: { resume: {} },
+              _meta: { antigravity: { systemPrompt: { append: true } } },
+            },
+          }),
+        },
+      });
+      yield* agy.thread.turn("first");
+      yield* fs.writeFileString(file, "updated rules");
+      yield* agy.thread.turn("second");
+      assert.propertyVal(
+        agy.controller().attachedInput(),
+        "sessionSystemPromptAppend",
+        `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\n${original}`,
+      );
+      const sent = encodeJson(agy.controller().prompts());
+      assert.notInclude(sent, "extra rules:");
+      assert.notInclude(sent, "updated rules");
+      assert.notInclude(sent, "<pull_request_linking>");
+
+      yield* agy.controller().terminate(acpTransportError("agent exited"));
+      yield* agy.thread.turn("third");
+      assert.propertyVal(
+        agy.controller().attachedInput(),
+        "sessionSystemPromptAppend",
+        `${PULL_REQUEST_LINKING_INSTRUCTIONS}\n\nupdated rules`,
+      );
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   it.effect(
     "carries PR linking once per turn on 1.5.1, which does not advertise a system prompt append",
     () =>
       Effect.gen(function* () {
         const agy = yield* openAgyHarness({ agentVersion: "1.5.1" });
         yield* agy.thread.turn("open a PR");
+        assert.propertyVal(
+          agy.controller().attachedInput(),
+          "sessionSystemPromptAppend",
+          PULL_REQUEST_LINKING_INSTRUCTIONS,
+        );
         const sent = encodeJson(agy.controller().prompts()[0]?.prompt);
         assert.include(sent, "through the Antigravity harness, as gemini-test-low");
         assert.include(sent, "<pull_request_linking>");
