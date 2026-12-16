@@ -177,7 +177,7 @@ describe("toolCallDiff", () => {
     expect(paths(windows)).toEqual(["src\\a.ts"]);
   });
 
-  it("keeps multi-file OpenCode patches whole but wraps a lone added file's Index: contents", () => {
+  it("distinguishes complete OpenCode patches from raw file contents starting with Index:", () => {
     // Captured from OpenCode 1.19.4 apply_patch.
     const file = (path: string, hunk = "") =>
       `Index: ${path}\n${"=".repeat(67)}\n--- ${path}\n+++ ${path}\n${hunk}\n`;
@@ -224,6 +224,28 @@ describe("toolCallDiff", () => {
     );
     expect(paths(relPatch)).toEqual(["new.txt", "second.txt", "empty.txt"]);
     expect(relPatch).toContain("\n--- /w/x\n+++ /w/y\n");
+
+    // OpenCode 2 reports relative targets but absolute Index: headers, even for a lone add.
+    const update = { operation: "update", path: "src/a.ts" };
+    const modified = file("/w/src/a.ts", "@@ -1 +1 @@\n-old\n+changed");
+    for (const item of [
+      { fileName: "new.txt", diffStr: file("/w/new.txt", "@@ -0,0 +1,1 @@\n+new") },
+      { fileName: update.path, diffStr: modified, changes: [update] },
+      {
+        fileName: "new.txt",
+        diffStr: added + modified,
+        changes: [{ operation: "add", path: "new.txt" }, update],
+      },
+    ]) {
+      const { patch } = toolCallDiff(item, "/w");
+      expect(patch).not.toContain("+Index: ");
+      const rendered = getRenderablePatch(patch);
+      if (rendered?.kind !== "files") throw new Error("Expected a file diff");
+      expect(rendered.files.map(resolveFileDiffPath)).toEqual(
+        item.changes?.map((change) => change.path) ?? ["new.txt"],
+      );
+      for (const diff of rendered.files) expect(diff.hunks).toHaveLength(1);
+    }
   });
 
   it("preserves complete patches and unsupported provider output", () => {

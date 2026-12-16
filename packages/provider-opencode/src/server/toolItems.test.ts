@@ -116,30 +116,33 @@ describe("openCodeToolTurnItem", () => {
     expect(item).toMatchObject({ type: "file_change", fileName: "src/index.ts", ...expected });
   });
 
+  const patchBase = {
+    id: TurnItemId.make("patch-item"),
+    threadId: ThreadId.make("thread"),
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 0,
+    status: "completed",
+    title: "patch",
+    startedAt: null,
+    completedAt: null,
+    updatedAt: DateTime.makeUnsafe("2026-11-04T00:00:00Z"),
+  } as const;
+  const filePatch = (file: string, hunk: string) =>
+    `Index: /workspace/${file}\n${"=".repeat(67)}\n--- /workspace/${file}\n+++ /workspace/${file}\n${hunk}\n`;
+
   it.each([
     { names: ["first", "second"], listed: true },
     { names: ["first"], listed: false },
   ])("names the files an apply_patch added: $names", ({ names, listed }) => {
-    const patch = (name: string) =>
-      `Index: /workspace/${name}.txt\n${"=".repeat(67)}\n--- /workspace/${name}.txt\n+++ /workspace/${name}.txt\n@@ -0,0 +1,1 @@\n+${name}\n`;
+    const patch = (name: string) => filePatch(`${name}.txt`, `@@ -0,0 +1,1 @@\n+${name}`);
     const diff = `${names.map(patch).join("\n")}\n`;
     const item = openCodeToolTurnItem(
-      {
-        id: TurnItemId.make("patch-item"),
-        threadId: ThreadId.make("thread"),
-        runId: null,
-        nodeId: null,
-        providerThreadId: null,
-        providerTurnId: null,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: 0,
-        status: "completed",
-        title: "apply_patch",
-        startedAt: null,
-        completedAt: null,
-        updatedAt: DateTime.makeUnsafe("2026-11-04T00:00:00Z"),
-      },
+      { ...patchBase, title: "apply_patch" },
       // Captured from OpenCode 1.19.4.
       {
         name: "apply_patch",
@@ -155,6 +158,109 @@ describe("openCodeToolTurnItem", () => {
     expect(item).toMatchObject({ fileName: "/workspace/first.txt", diffStr: diff });
     expect(item.type === "file_change" && item.changes).toEqual(listed ? changes : undefined);
   });
+
+  const added = {
+    file: "new.txt",
+    status: "added",
+    additions: 1,
+    deletions: 0,
+    patch: filePatch("new.txt", "@@ -0,0 +1,1 @@\n+new"),
+  };
+  const modified = {
+    file: "src/a.ts",
+    status: "modified",
+    additions: 1,
+    deletions: 1,
+    patch: filePatch("src/a.ts", "@@ -1 +1 @@\n-old\n+changed"),
+  };
+  const deleted = {
+    file: "gone.txt",
+    status: "deleted",
+    additions: 0,
+    deletions: 1,
+    patch: filePatch("gone.txt", "@@ -1,1 +0,0 @@\n-gone"),
+  };
+  const add = "*** Add File: new.txt\n+new";
+  const update = "*** Update File: src/a.ts\n@@\n-old\n+changed";
+  const remove = "*** Delete File: gone.txt";
+  const patchInput = (...changes: string[]) => ({
+    patchText: ["*** Begin Patch", ...changes, "*** End Patch"].join("\n"),
+  });
+
+  it.each([
+    { name: "patch", file: added, input: patchInput(add) },
+    { name: "patch", file: deleted, input: patchInput(remove) },
+    { name: "patch", file: modified, input: patchInput(update) },
+    {
+      name: "edit",
+      file: modified,
+      input: { path: "src/a.ts", oldString: "old", newString: "changed" },
+    },
+  ])("keeps the OpenCode 2 $name diff for one $file.status file", ({ name, file, input }) => {
+    const item = openCodeToolTurnItem(
+      { ...patchBase, title: name },
+      {
+        name,
+        input,
+        output: undefined,
+        completedMetadata: { files: [file] },
+      },
+    );
+    expect(item).toMatchObject({
+      type: "file_change",
+      fileName: file.file,
+      additions: file.additions,
+      deletions: file.deletions,
+      diffStr: expect.stringContaining(file.patch),
+    });
+    expect(item.type === "file_change" && item.changes).toEqual(
+      file.status === "modified" ? [{ operation: "update", path: "src/a.ts" }] : undefined,
+    );
+  });
+
+  it("lists and totals all files in an OpenCode 2 patch in order", () => {
+    const item = openCodeToolTurnItem(patchBase, {
+      name: "patch",
+      input: patchInput(add, update, remove),
+      output: undefined,
+      completedMetadata: { files: [added, modified, deleted] },
+    });
+    expect(item).toMatchObject({
+      type: "file_change",
+      fileName: "new.txt",
+      additions: 2,
+      deletions: 2,
+      changes: [
+        { operation: "add", path: "new.txt" },
+        { operation: "update", path: "src/a.ts" },
+        { operation: "delete", path: "gone.txt" },
+      ],
+      diffStr: expect.stringContaining(`${added.patch}\n${modified.patch}\n${deleted.patch}`),
+    });
+  });
+
+  it.each([
+    { status: "running", input: patchInput(add, update), path: "new.txt", output: undefined },
+    {
+      status: "failed",
+      input: {
+        patchText:
+          "*** Begin Patch\r\n*** Update File: src/file with spaces.ts\r\n@@\r\n-old\r\n+new\r\n*** End Patch",
+      },
+      path: "src/file with spaces.ts",
+      output: "Failed to find expected lines",
+    },
+  ] as const)(
+    "names the first target of a $status patch without metadata",
+    ({ status, input, path, output }) => {
+      const item = openCodeToolTurnItem(
+        { ...patchBase, status },
+        { name: "patch", input, output, completedMetadata: undefined },
+      );
+      expect(item).toMatchObject({ type: "file_change", fileName: path });
+      expect(item.type === "file_change" && item.diffStr).toBe(output);
+    },
+  );
 
   it("splits grep output into one result per matched line", () => {
     const item = openCodeToolTurnItem(
