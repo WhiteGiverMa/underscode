@@ -106,7 +106,9 @@ it("offers to open a subagent running in a linked environment", async () => {
   const dialog = page.getByRole("dialog");
   await expect.element(dialog.getByRole("heading", { name: "Subagents" })).toBeVisible();
   const agent = dialog.getByRole("button", { name: "Open subagent: Implement Anzen" });
-  await expect.element(agent.getByText("Running")).toBeVisible();
+  await expect.element(agent).toBeVisible();
+  await expect.element(agent).toHaveAttribute("aria-description", "Running");
+  await expect.element(agent.getByText("Running")).not.toBeInTheDocument();
 });
 
 it("offers Details for a task the line already shows only when the line is cut off", async () => {
@@ -230,7 +232,7 @@ it("never streams command output for a running subagent and routes virtualized l
           driver: ProviderDriverKind.make("opencode"),
           providerInstanceId: ProviderInstanceId.make("test"),
           childThreadId: ThreadId.make("child"),
-          prompt: "Review changes",
+          prompt: "Act as the reviewer and inspect every file",
           result: null,
         },
       ]}
@@ -242,10 +244,68 @@ it("never streams command output for a running subagent and routes virtualized l
   );
 
   expect(commandOutputRequest).not.toHaveBeenCalled();
-  await page.getByRole("button", { name: /Review changes/ }).click();
+  const subagentButton = page.getByRole("button", { name: /Review changes/ });
+  await expect.element(subagentButton).toHaveAttribute("aria-description", "Running");
+  await expect.element(subagentButton.getByText("Running")).not.toBeInTheDocument();
+  await expect.element(subagentButton.getByText(/Act as the reviewer/)).not.toBeInTheDocument();
+  expect(subagentButton.element().querySelector("svg")).not.toBeNull();
+  await subagentButton.click();
   expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("child"), undefined, "primary");
 
   await screen.getByRole("button", { name: "Run background check", exact: true }).click();
   expect(onLocateTimelineEntry).toHaveBeenCalledWith(cmdItemId);
   expect(onLocated).toHaveBeenCalledTimes(2);
+});
+
+it("shows trailing status text for a failed background subagent while keeping avatar and hiding prompt detail", async () => {
+  const failedItemId = TurnItemId.make("subagent-failed-item");
+  await using _screen = await render(
+    <BackgroundWorkDetailsContent
+      environmentId={EnvironmentId.make("test")}
+      threadId={ThreadId.make("thread")}
+      tasks={[
+        {
+          taskId: "subagent-failed",
+          itemId: failedItemId,
+          kind: "subagent",
+          description: "Run nightly audit",
+          childThreadId: ThreadId.make("child-failed"),
+        },
+      ]}
+      turnItems={[
+        {
+          id: failedItemId,
+          threadId: ThreadId.make("thread"),
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "failed",
+          title: "Run nightly audit",
+          startedAt: DateTime.makeUnsafe("2026-11-09T00:00:00Z"),
+          completedAt: DateTime.makeUnsafe("2026-11-09T00:01:00Z"),
+          updatedAt: DateTime.makeUnsafe("2026-11-09T00:01:00Z"),
+          type: "subagent",
+          subagentId: NodeId.make("subagent-failed-1"),
+          origin: "app_owned",
+          driver: ProviderDriverKind.make("opencode"),
+          providerInstanceId: ProviderInstanceId.make("test"),
+          childThreadId: ThreadId.make("child-failed"),
+          prompt: "Act as the auditor and check all logs",
+          result: "Process exited with code 1",
+        },
+      ]}
+      onOpenThread={() => undefined}
+      lineLabel={undefined}
+    />,
+  );
+
+  const failedButton = page.getByRole("button", { name: /Run nightly audit/ });
+  await expect.element(failedButton).toBeVisible();
+  await expect.element(failedButton.getByText("Failed")).toBeVisible();
+  await expect.element(failedButton.getByText(/Act as the auditor/)).not.toBeInTheDocument();
+  expect(failedButton.element().querySelector("svg")).not.toBeNull();
 });

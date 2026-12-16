@@ -473,7 +473,7 @@ export function SubagentTurnItemLink({
       threadId={background?.childThreadId ?? item.childThreadId}
       remote={item.remoteChild}
       onOpenThread={onOpenThread}
-      background={background ? { ...background, prompt: item.prompt } : undefined}
+      background={background}
     />
   );
 }
@@ -483,7 +483,6 @@ const SUBAGENT_DETAIL_PREVIEW_MAX_LENGTH = 2_048;
 function SubagentTimelineLink(props: {
   readonly background?:
     | {
-        readonly prompt: string;
         readonly action: ReactNode;
         readonly onOpen: () => void;
       }
@@ -542,7 +541,7 @@ function SubagentTimelineLink(props: {
   const progress = (agent?.progress ?? props.progress)?.trim();
   const settled = SETTLED_SUBAGENT_STATUSES.has(status ?? liveStatus);
   const rawDetail = settled ? result || progress : progress || result;
-  const detail = subagentCardDetail(rawDetail || props.background?.prompt.slice(0, 500));
+  const detail = subagentCardDetail(rawDetail);
   const failed = status === "failed";
   const timing = {
     status: liveStatus,
@@ -564,7 +563,7 @@ function SubagentTimelineLink(props: {
   );
   if (props.background) {
     const { action, onOpen } = props.background;
-    const showDetail = detail && detail !== props.title;
+    const trailingStatus = open && action ? action : failed ? statusLabel : null;
     return (
       <Tooltip>
         <TooltipTrigger
@@ -586,26 +585,24 @@ function SubagentTimelineLink(props: {
             />
           }
         >
-          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+          <EnvironmentSubagentAvatar
+            environmentId={props.parentRef.environmentId}
+            providerInstanceId={props.providerInstanceId}
+            driver={props.driver}
+            remote={remote}
+            status={liveStatus}
+          />
+          <span className="min-w-0 flex-1 truncate text-foreground">{props.title}</span>
+          {trailingStatus ? (
             <span
-              className={cn("truncate text-foreground", showDetail && "sm:max-w-3/5 sm:shrink-0")}
+              className={cn(
+                "shrink-0 text-xs font-normal text-muted-foreground",
+                failed && !(open && action) && "text-destructive-foreground",
+              )}
             >
-              {props.title}
+              {trailingStatus}
             </span>
-            {showDetail ? (
-              <span className="truncate text-xs font-normal text-muted-foreground max-sm:hidden">
-                {detail}
-              </span>
-            ) : null}
-          </span>
-          <span
-            className={cn(
-              "shrink-0 text-xs font-normal text-muted-foreground",
-              failed && "text-destructive-foreground",
-            )}
-          >
-            {open && action ? action : statusLabel}
-          </span>
+          ) : null}
           {timing.startedAt ? (
             <span className="min-w-9 shrink-0 text-end text-xs font-normal text-muted-foreground tabular-nums">
               <AgentElapsed agent={timing} compact />
