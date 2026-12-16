@@ -2200,7 +2200,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 
-  describe("deferred mid-turn prompt steers", () => {
+  describe("mid-turn steer delivery", () => {
     const openSteerHarness = (
       options: {
         profileDirectory?: string;
@@ -2267,12 +2267,10 @@ describe("AntigravityAdapter work after the prompt ends", () => {
     })();
 
     // Replay the provider stream around the web-created user row at its original insertion point.
-    const projectSteer = Effect.fn("projectSteer")(function* (
+    const projectSteers = Effect.fn("projectSteers")(function* (
       agy: Effect.Success<ReturnType<typeof openSteerHarness>>,
       turn: AdapterHarness.TurnHandle,
-      beforeSteerCount: number,
-      steerId: MessageId,
-      text: string,
+      steers: ReadonlyArray<{ before: number; id: MessageId; text: string }>,
     ) {
       const providerTurnId = (yield* turn.awaitStarted()).id;
       const allEvents = agy.harness.events();
@@ -2306,43 +2304,47 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           threadId: agy.threadId,
           event,
         });
-      for (const event of allEvents.slice(0, beforeSteerCount)) yield* ingest(event);
-      const steerItem: OrchestrationV2TurnItem = {
-        id: idAllocator.derive.userTurnItem({ messageId: steerId }),
-        threadId: agy.threadId,
-        runId: turn.runId,
-        nodeId: null,
-        providerThreadId: turn.providerThread.id,
-        providerTurnId,
-        nativeItemRef: null,
-        parentItemId: null,
-        ordinal: 0,
-        status: "completed",
-        title: null,
-        startedAt: now,
-        completedAt: now,
-        updatedAt: now,
-        type: "user_message",
-        createdBy: "user",
-        creationSource: "web",
-        messageId: steerId,
-        inputIntent: "steer",
-        text,
-        attachments: [],
-      };
-      yield* ingest({
-        type: "turn_item.updated",
-        driver: ProviderDriverKind.make("antigravity"),
-        turnItem: steerItem,
-      });
-      for (const event of allEvents.slice(beforeSteerCount)) yield* ingest(event);
+      let offset = 0;
+      for (const { before, id: steerId, text } of steers) {
+        for (const event of allEvents.slice(offset, before)) yield* ingest(event);
+        offset = before;
+        const steerItem: OrchestrationV2TurnItem = {
+          id: idAllocator.derive.userTurnItem({ messageId: steerId }),
+          threadId: agy.threadId,
+          runId: turn.runId,
+          nodeId: null,
+          providerThreadId: turn.providerThread.id,
+          providerTurnId,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 0,
+          status: "completed",
+          title: null,
+          startedAt: now,
+          completedAt: now,
+          updatedAt: now,
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: steerId,
+          inputIntent: "steer",
+          text,
+          attachments: [],
+        };
+        yield* ingest({
+          type: "turn_item.updated",
+          driver: ProviderDriverKind.make("antigravity"),
+          turnItem: steerItem,
+        });
+      }
+      for (const event of allEvents.slice(offset)) yield* ingest(event);
       return [
         ...(yield* projectionStore.getThreadSnapshot(agy.threadId)).projection.turnItems,
       ].sort((a, b) => a.ordinal - b.ordinal);
     });
 
     it.effect(
-      "orders a mid-reasoning steer after the first final reply in persisted projections",
+      "preserves the original steer ordinal across streaming replies and receiptless settlement",
       () =>
         Effect.gen(function* () {
           const agy = yield* openSteerHarness();
@@ -2369,9 +2371,11 @@ describe("AntigravityAdapter work after the prompt ends", () => {
 
           assert.deepEqual(steerEvents(agy.harness.events().slice(beforeSteerCount)), [
             [steerId, "pending", false],
-            [steerId, "completed", true],
+            [steerId, "completed", false],
           ]);
-          const items = yield* projectSteer(agy, turn, beforeSteerCount, steerId, text);
+          const items = yield* projectSteers(agy, turn, [
+            { before: beforeSteerCount, id: steerId, text },
+          ]);
           const firstReplyItem = items.find(
             (i) => i.type === "assistant_message" && i.text === firstAnswer,
           );
@@ -2389,12 +2393,113 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             "final_answer",
           );
           assert.equal(persistedSteer?.status, "completed");
-          assert.isBelow(firstReplyItem!.ordinal, persistedSteer!.ordinal);
-          assert.isBelow(persistedSteer!.ordinal, secondReplyItem!.ordinal);
+          assert.isBelow(persistedSteer!.ordinal, firstReplyItem!.ordinal);
+          assert.isBelow(firstReplyItem!.ordinal, secondReplyItem!.ordinal);
         }).pipe(Effect.provide(layerIngest)),
     );
 
-    // Reuse the native message IDs on purpose: only a real steer cut separates the two replies.
+    it.effect(
+      "keeps two steers in arrival order when their receipts appear together after tools",
+      () =>
+        Effect.gen(function* () {
+          const profile = yield* makeAgyProfile();
+          yield* profile.writeJson(SESSION_ID, "messages", "read.json", {});
+          const agy = yield* openSteerHarness({ profileDirectory: profile.dir });
+          const turn = yield* agy.thread.startTurn("Investigate");
+          yield* agy.send(u.tc("logs", "read_file", "read", "completed"));
+          yield* agy.harness.awaitEventOf(
+            "turn_item.updated",
+            (e) => e.turnItem.nativeItemRef?.nativeId === "logs",
+          );
+          const steers = [];
+          for (const [key, text] of [
+            ["a", "Ask for a review"],
+            ["b", "Wait for it"],
+          ] as const) {
+            const before = agy.harness.events().length;
+            const id = yield* turn.steer(text, { messageId: MessageId.make(key) });
+            steers.push({ before, id, text });
+            yield* profile.writeJson(SESSION_ID, "messages", `native-${key}.json`, {
+              id: `native-${key}`,
+              sender: "user",
+              priority: "MESSAGE_PRIORITY_HIGH",
+              content: text,
+            });
+          }
+          yield* agy.send(u.thought("Checking instructions."));
+          yield* agy.send(AGY_USAGE);
+          yield* agy.send(u.tc("instructions", "read_file", "read", "completed"));
+          yield* profile.writeJson(SESSION_ID, "messages", "read.json", {
+            "native-a": true,
+            "native-b": true,
+          });
+          yield* agy.send(u.thought("Waiting."));
+          yield* agy.harness.awaitEventOf(
+            "steer.updated",
+            (e) => e.messageId === "b" && e.status === "completed",
+          );
+          yield* agy.releaseSteer;
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          const items = yield* projectSteers(agy, turn, steers);
+          assert.deepEqual(
+            items.map((i) => (i.type === "user_message" ? [i.messageId, i.status] : i.type)),
+            [
+              "dynamic_tool",
+              ["a", "completed"],
+              ["b", "completed"],
+              "reasoning",
+              "dynamic_tool",
+              "reasoning",
+            ],
+          );
+        }).pipe(Effect.provide(layerIngest)),
+    );
+
+    it.effect("rolls back a live receipt when the dispatched prompt subsequently fails", () =>
+      Effect.gen(function* () {
+        const profile = yield* makeSteerProfile(SESSION_ID);
+        const reject = yield* Deferred.make<void>();
+        const agy = yield* openRunningCommand(
+          {},
+          {
+            profileDirectory: profile.profileDirectory,
+            agentVersion: "1.5.26",
+            holdsFirstPrompt: true,
+            initialToolCalls: [],
+            onFollowUpPrompt: () =>
+              Deferred.await(reject).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    acpRequestError({
+                      code: -32603,
+                      message: "Rejected",
+                      method: "session/prompt",
+                    }),
+                  ),
+                ),
+              ),
+          },
+        );
+        const turn = yield* agy.thread.startTurn("Check");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (e) => e.turnItem.type === "assistant_message",
+        );
+        const id = yield* turn.steer("Retry", { messageId: MessageId.make("retry") });
+        yield* profile.append(jsonLine(directUserStep("Retry")));
+        yield* agy.send(u.thought("Reading"));
+        yield* agy.harness.awaitEventOf("steer.updated", (e) => e.status === "completed");
+        yield* Deferred.succeed(reject, undefined);
+        assert.equal((yield* turn.awaitTerminal()).status, "failed");
+        assert.deepEqual(steerEvents(agy.harness.events()), [
+          [id, "pending", false],
+          [id, "completed", false],
+          [id, "pending", false],
+        ]);
+      }).pipe(Effect.provide(layerSession)),
+    );
+
+    // agy can reuse a native text id across replies in a single turn.
     const reply = (text: string) => ({ ...u.msg(text), messageId: "answer" });
     const thought = (text: string) => ({ ...u.thought(text), messageId: "thinking" });
     const timeline = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
@@ -2443,7 +2548,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           yield* agy.releaseSteer;
           assert.equal((yield* turn.awaitTerminal()).status, "completed");
 
-          const items = yield* projectSteer(agy, turn, before, id, text);
+          const items = yield* projectSteers(agy, turn, [{ before, id, text }]);
           assert.deepEqual(timeline(items), [
             [1, "command_execution", "server"],
             [2, "answer", "Server ready", "final_answer"],
@@ -2467,7 +2572,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       { imageBytes: 84 * 1024, exceedsBudget: false },
       { imageBytes: 600 * 1024, exceedsBudget: true },
     ])(
-      "does not assign an old thought to an image steer ($imageBytes bytes)",
+      "keeps an image steer in place and requires a readable receipt ($imageBytes bytes)",
       ({ imageBytes, exceedsBudget }) =>
         Effect.gen(function* () {
           const profile = yield* makeSteerProfile(SESSION_ID);
@@ -2506,14 +2611,14 @@ describe("AntigravityAdapter work after the prompt ends", () => {
             assert.deepEqual(steerEvents(agy.harness.events()), [[id, "pending", false]]);
             return;
           }
-          const items = yield* projectSteer(agy, turn, before, id, text);
+          const items = yield* projectSteers(agy, turn, [{ before, id, text }]);
           assert.deepEqual(timeline(items), [
             [1, "dynamic_tool", "file"],
-            [3, "thinking", "Reading"],
-            [4, "answer", "File contents", "final_answer"],
-            [5, id, text, "completed"],
-            [6, "thinking:steer:1", "Comparing"],
-            [7, "answer:steer:1", "Screenshot matches", "final_answer"],
+            [2, id, text, "completed"],
+            [3, "thinking:steer:1", "Reading"],
+            [4, "answer:steer:1", "File contents", "final_answer"],
+            [5, "thinking:steer:2", "Comparing"],
+            [6, "answer:steer:2", "Screenshot matches", "final_answer"],
           ]);
         }).pipe(Effect.provide(layerIngest)),
     );
@@ -2543,13 +2648,13 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           assert.deepEqual(steerEvents(agy.harness.events()), [
             [first, "pending", false],
             [second, "pending", false],
-            [first, "completed", true],
+            [first, "completed", false],
           ]);
         }).pipe(Effect.provide(layerSession)),
     );
 
     it.effect(
-      "releases the read steer prefix without splitting a named reply on receipt changes",
+      "confirms only the read prefix without splitting a named reply on receipt changes",
       () =>
         Effect.gen(function* () {
           const profile = yield* makeAgyProfile("agy-receipt-");
@@ -2600,12 +2705,12 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           yield* answer("reply-a", " still");
           yield* read('{"native-a":true,"native-b":true}');
           yield* answer("reply-a", " answering");
-          yield* agy.send({ ...AGY_USAGE, used: 11_000 });
           assert.isFalse(
             steerEvents(agy.harness.events()).some(
               ([id, status]) => id === "b" && status === "completed",
             ),
           );
+          yield* agy.send({ ...AGY_USAGE, used: 11_000 });
           yield* answer("reply-b", "B");
           yield* agy.send({ ...AGY_USAGE, used: 12_000 });
           yield* agy.releaseSteer;
@@ -2613,8 +2718,8 @@ describe("AntigravityAdapter work after the prompt ends", () => {
           assert.deepEqual(steerEvents(agy.harness.events()), [
             [MessageId.make("a"), "pending", false],
             [MessageId.make("b"), "pending", false],
-            [MessageId.make("a"), "completed", true],
-            [MessageId.make("b"), "completed", true],
+            [MessageId.make("a"), "completed", false],
+            [MessageId.make("b"), "completed", false],
           ]);
           assert.includeMembers(finalAssistantTexts(agy.harness.events()), [
             "A still answering",
@@ -2666,12 +2771,15 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         assert.include(finals, secondSteerAnswer);
         assert.deepStrictEqual(
           steerEvents(agy.harness.events()).filter(([id]) => id === secondSteerId),
-          [],
+          [
+            [secondSteerId, "pending", false],
+            [secondSteerId, "completed", false],
+          ],
         );
       }).pipe(Effect.provide(layerSession)),
     );
 
-    it.effect("marks a steer read at the next model step when no assistant text preceded it", () =>
+    it.effect("never treats another tool or thought as a read receipt", () =>
       Effect.gen(function* () {
         const agy = yield* openSteerHarness();
         const steerId = MessageId.make("message-antigravity-tool-only-steer");
@@ -2699,10 +2807,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
         );
         assert.deepEqual(
           steerEvents(agy.harness.events()).filter(([id]) => id === steerId),
-          [
-            [steerId, "pending", false],
-            [steerId, "completed", true],
-          ],
+          [[steerId, "pending", false]],
         );
         yield* agy.releaseSteer;
         yield* turn.awaitTerminal();
@@ -2713,7 +2818,7 @@ describe("AntigravityAdapter work after the prompt ends", () => {
       { label: "settles an absorbed steer in place", stop: false },
       {
         label:
-          "leaves a deferred steer pending on Stop so orchestration reports delivery unconfirmed",
+          "leaves an unread steer pending on Stop so orchestration reports delivery unconfirmed",
         stop: true,
       },
     ])("$label", ({ stop }) =>
