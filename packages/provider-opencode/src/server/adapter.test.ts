@@ -1028,6 +1028,10 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), {
             servers: [
               {
+                name: "github",
+                transport: { type: "stdio", command: "github-mcp", args: [], env: [] },
+              },
+              {
                 name: "reports",
                 transport: { type: "stdio", command: "reports-mcp", args: [], env: [] },
               },
@@ -1038,6 +1042,8 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
             ...(owned ? { exitCode: Effect.never } : {}),
             sdk: {
               mcp: {
+                status: async () =>
+                  ok({ github: { status: "connected" }, reports: { status: "disabled" } }),
                 add: async ({ name }: { name: string }) => (
                   added.push(name),
                   ok({ [name]: { status: "connected" } })

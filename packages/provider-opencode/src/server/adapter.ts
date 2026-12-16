@@ -90,6 +90,7 @@ import {
   makeSubagentChildThread,
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
+import { resolveOpenCodeMcpServers } from "./nativeMcp.ts";
 import { openCodeCommandFailed, openCodeToolOutput, openCodeToolTurnItem } from "./toolItems.ts";
 
 export const OPENCODE_PROVIDER = ProviderDriverKind.make("opencode");
@@ -1345,24 +1346,19 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
         // added servers with every client in the directory, including threads
         // that switched them off, so it gets none, like T3's own. One that fails
         // to register must not stop the session.
-        const report = mcpSession?.tools?.reportNativeMcp;
-        let servers = mcpSession?.tools?.servers ?? [];
-        if (report) {
-          const names = connection.external
-            ? []
-            : yield* OpenCodeRuntime.runOpenCodeSdk("mcp.status", (signal) =>
+        const servers = yield* resolveOpenCodeMcpServers(
+          mcpSession?.tools,
+          connection.external,
+          connection.external
+            ? Effect.succeed([])
+            : OpenCodeRuntime.runOpenCodeSdk("mcp.status", (signal) =>
                 client.mcp.status(undefined, { signal, throwOnError: true }),
               ).pipe(
-                Effect.timeout("1 second"),
-                Effect.map((response) =>
-                  Object.entries(response.data ?? {}).flatMap(([name, value]) =>
-                    value.status === "disabled" ? [] : [name],
-                  ),
+                Effect.map(({ data }) =>
+                  Object.entries(data ?? {}).map(([name, status]) => ({ name, status })),
                 ),
-                Effect.orElseSucceed(() => undefined),
-              );
-          if (names) servers = yield* report(names, connection.external);
-        }
+              ),
+        );
         for (const server of connection.external ? [] : servers) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({

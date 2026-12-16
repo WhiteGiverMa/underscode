@@ -141,6 +141,8 @@ describe("ptcSettings.logic", () => {
       routes: [
         { server: github, harness: "codex", route: "folded", conflict: "unknown" },
         { server: github, harness: "antigravity", route: "folded", conflict: "unknown" },
+        // A native route from an opted-out harness must not turn the badge yellow.
+        { server: github, harness: "opencode", route: "native", conflict: "skipped" },
       ],
     });
     const unverifiedSummary = summarizePtcServerRoute(unverifiedSnapshot, github);

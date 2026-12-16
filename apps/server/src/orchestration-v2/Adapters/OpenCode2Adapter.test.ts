@@ -2881,6 +2881,82 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       }),
   );
 
+  it.effect.each([
+    { external: false, managed: false },
+    { external: true, managed: false },
+    { external: false, managed: true },
+    { external: true, managed: true },
+  ])(
+    "only registers missing user MCP servers (external=$external, managed=$managed)",
+    ({ external, managed }) =>
+      Effect.gen(function* () {
+        const mcp = yield* McpProviderSessions.McpProviderSessions;
+        yield* Effect.addFinalizer(() => mcp.clear(threadId));
+        const servers = ["github", "browse", "oracle", "supermemory"].map((name) => ({
+          name,
+          transport: { type: "http" as const, url: `https://${name}.example/mcp`, headers: [] },
+        }));
+        const reports: unknown[] = [];
+        yield* setMcpSession(mcp, {
+          // A managed plan can start empty until runtime discovery restores a pin.
+          servers: managed ? [] : servers,
+          disabledSkills: [],
+          fingerprint: "tools",
+          ...(managed
+            ? {
+                reportNativeMcp: (names, remote) =>
+                  Effect.sync(() => {
+                    reports.push({ names, remote });
+                    return servers;
+                  }),
+              }
+            : {}),
+        });
+        const location = { "location[directory]": WORK };
+        const control = "t3-code-c26f2f1fb6fbbcc2";
+        const missing = ["oracle", "supermemory"].map((name) => `t3u-c26f2f1f-${name}`);
+        const registered = external ? missing : [control, ...missing];
+        const harness = yield* openHarness(
+          [
+            ...opening,
+            ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
+            ...openRequests(),
+            ...req(
+              "mcp.list",
+              location,
+              dirResp([
+                { name: "github", status: { status: "connected" } },
+                { name: "browse", status: { status: "pending" } },
+                { name: "oracle", status: { status: "disabled" } },
+                { name: "t3u-deadbeef-supermemory", status: { status: "connected" } },
+              ]),
+            ),
+            ...req("session.update", {
+              sessionID: SESSION,
+              permissions: [...t3Rules, ...missing.map((name) => rule(`${name}_*`, "*", "allow"))],
+            }),
+            ...registered.flatMap((server) => req("mcp.add", { server, ...location })),
+            ...req("session.instructions.entry.put", { sessionID: SESSION, key: "t3-code" }),
+            ...promptSeq(),
+            execOk(),
+            ...registered.map((server) => out("mcp.remove", { server, ...location })),
+            ...registered.map(() => reply("mcp.remove", null)),
+          ],
+          { external },
+        );
+        const thread = yield* harness.ensureThread({
+          existingProviderThread: baseProviderThread(yield* DateTime.now),
+        });
+        const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
+        yield* TestClock.adjust("500 millis");
+        assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
+        assert.deepEqual(
+          reports,
+          managed ? [{ names: ["github", "browse"], remote: external }] : [],
+        );
+      }),
+  );
+
   it.effect("keeps a thread's own MCP servers and skill switches in step with settings", () =>
     Effect.gen(function* () {
       const mcp = yield* McpProviderSessions.McpProviderSessions;
@@ -2919,13 +2995,17 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         });
       const rmMcp = (s: string, res: unknown = null) =>
         req("mcp.remove", { server: uMcp(s), "location[directory]": WORK }, res);
+      const list = (res: unknown = dirResp([])) =>
+        req("mcp.list", { "location[directory]": WORK }, res);
       yield* setTools(["docs", "docs_wiki"], ["grill-me"]);
       const harness = yield* openHarness(
         [
           ...opening,
           ...reqData("session.get", { sessionID: SESSION }, sessionInfo()),
           ...openRequests(),
+          ...list({ status: 500, body: { message: "inventory unavailable" } }),
           ...rulesOut(["docs", "docs_wiki"], ["grill-me"]),
+          ...list("<hang>"),
           ...addMcp("docs"),
           ...addMcp("docs_wiki"),
           ...req("session.instructions.entry.put", {
@@ -2935,11 +3015,14 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           }),
           ...promptSeq(),
           execOk(),
+          // The same live session discovers a native copy after the timeout.
+          ...list(dirResp([{ name: "docs_wiki", status: { status: "connected" } }])),
           ...rulesOut(["docs"], ["grill-me"], ["docs_wiki"]),
           ...rmMcp("docs_wiki", { status: 500, body: { message: "busy" } }),
           ...addMcp("docs"),
           ...promptSeq("<any>", PROMPT_ID),
           ...reconnected({}, "succeeded"),
+          ...list(),
           ...rmMcp("docs_wiki"),
           ...addMcp("docs"),
           ...promptSeq(),
@@ -2952,10 +3035,10 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
       const thread = yield* harness.ensureThread({
         existingProviderThread: baseProviderThread(yield* DateTime.now),
       });
-      for (const servers of [["docs", "docs_wiki"], ["docs"], ["docs"]]) {
-        yield* setTools(servers, ["grill-me"]);
+      for (const servers of [["docs", "docs_wiki"], undefined, ["docs"]]) {
+        if (servers) yield* setTools(servers, ["grill-me"]);
         const started = yield* thread.startTurn("hi").pipe(Effect.forkScoped);
-        yield* TestClock.adjust("250 millis");
+        yield* TestClock.adjust("1250 millis");
         assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
       }
       yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });

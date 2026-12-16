@@ -70,6 +70,7 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
     }
   const harnesses = {} as Record<PtcHarness, PtcSnapshot["harnesses"][PtcHarness]>;
   const routes: PtcServerRoute[] = [];
+  let pendingReconnect = false;
   for (const harness of PTC_HARNESSES) {
     const blocked = locked(policy, harness);
     const supported = harness !== "pi" && !blocked;
@@ -87,19 +88,18 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
       (entry) =>
         entry.harness === harness && (!projectId || entry.session.mcpProject?.id === projectId),
     );
-    const configuredInstances = Object.entries(current.providerInstances)
-      .filter(([, instance]) => instance.driver === harness)
-      .map(([id]) => ProviderInstanceId.make(id));
     const instances = new Set(
-      configuredInstances.filter((id) =>
-        resolveProjectProviderInstanceEnabled(current, projectId ?? null, id),
-      ),
+      Object.entries(current.providerInstances)
+        .filter(([, instance]) => instance.driver === harness)
+        .map(([id]) => ProviderInstanceId.make(id)),
     );
     for (const entry of sessions) instances.add(entry.session.providerInstanceId);
-    const targets =
-      instances.size > 0 ? [...instances] : configuredInstances.length > 0 ? [] : [undefined];
-    for (const instanceId of targets) {
+    // An attached thread can outlive its provider being disabled in this scope.
+    for (const instanceId of instances.size ? instances : [undefined]) {
+      const id = instanceId ?? ProviderInstanceId.make(harness);
+      if (!resolveProjectProviderInstanceEnabled(current, projectId ?? null, id)) continue;
       const live = sessions.filter((entry) => entry.session.providerInstanceId === instanceId);
+      pendingReconnect ||= live.some((entry) => entry.pending);
       const inventory =
         doc.enabled && enabled && definitions.length > 0
           ? yield* scan(harness, instanceId ? current.providerInstances[instanceId] : undefined)
@@ -166,6 +166,6 @@ export const snapshot = Effect.fn("PtcRpc.snapshot")(function* (
     pins: doc.pins,
     engine,
     routes,
-    pendingReconnect: entries.some((entry) => entry.pending),
+    pendingReconnect,
   };
 });

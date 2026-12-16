@@ -111,6 +111,7 @@ import {
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { OPENCODE_PROVIDER, openCodePermissionRequestKind } from "../adapter.ts";
+import { resolveOpenCodeMcpServers } from "../nativeMcp.ts";
 import {
   openCodeCodeModeHtmlRenders,
   openCodeCodeModeSentMessages,
@@ -484,8 +485,8 @@ export function openCodeBackgroundShellTask(input: {
 export function userMcpServersForConnection(
   session: McpProviderSession.McpProviderSessionConfig | undefined,
   external: boolean,
+  servers = session?.tools?.servers ?? [],
 ) {
-  const servers = session?.tools?.servers ?? [];
   if (!external || !session) return servers;
   const bearer = session.authorizationHeader.replace(/^Bearer\s+/i, "").trim();
   return servers.filter(({ name, transport }) => {
@@ -4530,29 +4531,15 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       session: McpProviderSession.McpProviderSessionConfig | undefined,
       directory: string,
     ) {
-      if (!session?.tools?.reportNativeMcp)
-        return userMcpServersForConnection(session, connection.external);
+      if (!session?.tools) return [];
       const previous = inventories.get(session);
       if (previous?.directory === directory) return previous.servers;
-      const names = connection.external
-        ? []
-        : yield* client.mcp.list({ location: { directory } }).pipe(
-            Effect.timeout(INVENTORY_TIMEOUT),
-            Effect.map(({ data }) =>
-              data.flatMap(({ name, status }) =>
-                status.status === "disabled" || /^t3u-[a-f0-9]{8}-/u.test(name) ? [] : [name],
-              ),
-            ),
-            Effect.orElseSucceed(() => undefined),
-          );
-      const resolved =
-        names === undefined
-          ? session.tools.servers
-          : yield* session.tools.reportNativeMcp(names, connection.external);
-      const servers = userMcpServersForConnection(
-        { ...session, tools: { ...session.tools, servers: resolved } },
+      const resolved = yield* resolveOpenCodeMcpServers(
+        session.tools,
         connection.external,
+        client.mcp.list({ location: { directory } }).pipe(Effect.map(({ data }) => data)),
       );
+      const servers = userMcpServersForConnection(session, connection.external, resolved);
       inventories.set(session, { directory, servers });
       return servers;
     });
@@ -4955,6 +4942,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
     ) {
       const servers = yield* connectionServers(mcpSession, directory);
+      // Consume the rules' snapshot. A live directory may change or recover before the next turn.
+      if (mcpSession) inventories.delete(mcpSession);
       if (servers.length === 0 && state.userMcp.length === 0) return;
       const prefix = yield* userMcpPrefixFor(threadId);
       const wanted = new Set(servers.map((server) => `${prefix}-${server.name}`));

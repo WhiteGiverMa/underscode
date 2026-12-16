@@ -207,13 +207,18 @@ const fixture = Effect.gen(function* () {
     Effect.provideService(HostProcess.Environment, {}),
   );
   const notice = yield* Deferred.make<string>();
-  const open = (credentialId: string, servers: readonly ResolvedMcpServer[], id = threadId) => {
+  const open = (
+    credentialId: string,
+    servers: readonly ResolvedMcpServer[],
+    id = threadId,
+    provider = driver,
+  ) => {
     const effective = {
       tools: agentTools(servers, ["off"]),
       mcpProject: { id: project, servers: new Set<string>() },
     };
     return service.route({
-      driver,
+      driver: provider,
       providerInstanceId: instance,
       threadId: id,
       credentialId,
@@ -475,9 +480,43 @@ it.live("keeps only pins when CE fails, and never exposes the folded gateway cre
   }).pipe(Effect.scoped, Effect.provide(environment)),
 );
 
+it.live("keeps OpenCode native when off and reconciles pinned and folded names when on", () =>
+  Effect.gen(function* () {
+    const { config, update, service, open, grants } = yield* fixture;
+    const opencode = ProviderDriverKind.make("opencode");
+    yield* config.updateSettings({
+      providerInstances: { [instance]: { driver: opencode, enabled: true } },
+    });
+    yield* update({ type: "setEnabled", enabled: true });
+    yield* update({ type: "setPin", server: { projectId: null, name: "files" }, pinned: true });
+    const direct = yield* open("direct", [local, remote], threadId, opencode);
+    expect(direct.servers).toEqual([local, remote]);
+    const snapshot = yield* service.get({});
+    expect(snapshot.harnesses.opencode).toMatchObject({ enabled: false, reason: "native_execute" });
+    expect(
+      snapshot.routes
+        .filter((route) => route.harness === "opencode")
+        .map(({ route, conflict }) => [route, conflict]),
+    ).toEqual([
+      ["native", undefined],
+      ["native", undefined],
+    ]);
+    expect(grants.size).toBe(0);
+
+    yield* update({ type: "setHarness", harness: "opencode", enabled: true });
+    const managed = yield* open("managed", [local, remote], threadId, opencode);
+    const localServers = yield* managed.reportNativeMcp!(["files"], false);
+    expect(localServers.map(({ name }) => name)).toEqual(["underscode-ce"]);
+    expect(Object.keys([...grants.values()][0]!.servers)).toEqual(["github"]);
+    expect(yield* managed.reportNativeMcp!(["github"], true)).toEqual([local]);
+    expect(grants.size).toBe(0);
+  }).pipe(Effect.scoped, Effect.provide(environment)),
+);
+
 it.live("omits disabled provider instances from PTC snapshot routes", () =>
   Effect.gen(function* () {
-    const { config, update, service } = yield* fixture;
+    const { config, update, service, open } = yield* fixture;
+    yield* open("still-attached", [local, remote]);
     const disabledCursor = ProviderInstanceId.make("cursor");
     yield* config.updateSettings({
       providerInstances: {
@@ -487,6 +526,7 @@ it.live("omits disabled provider instances from PTC snapshot routes", () =>
     });
     yield* update({ type: "setEnabled", enabled: true });
     const snap = yield* service.get({});
+    expect(snap.pendingReconnect).toBe(false);
     expect(snap.routes.some((route) => route.harness === "claudeAgent")).toBe(false);
     expect(snap.routes.some((route) => route.harness === "cursor")).toBe(false);
     expect(snap.routes.some((route) => route.harness === "codex" && route.route === "folded")).toBe(
@@ -510,5 +550,6 @@ it.live("omits disabled provider instances from PTC snapshot routes", () =>
     expect(machineSnap.routes.some((route) => route.instanceId === instance)).toBe(true);
     const projectSnap = yield* service.get({ projectId: project });
     expect(projectSnap.routes.some((route) => route.instanceId === instance)).toBe(false);
+    expect(projectSnap.pendingReconnect).toBe(false);
   }).pipe(Effect.scoped, Effect.provide(environment)),
 );
