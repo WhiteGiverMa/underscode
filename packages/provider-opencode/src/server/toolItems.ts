@@ -1,3 +1,4 @@
+import { FileDiff } from "@opencode/schema/file-diff";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
@@ -11,6 +12,7 @@ import {
   sentMessageFromToolItem,
   type ToolOutputImage,
 } from "@t3tools/shared/toolOutput";
+import * as Schema from "effect/Schema";
 
 export function openCodeToolOutput(
   output: string | undefined,
@@ -94,16 +96,48 @@ function recordText(input: Record<string, unknown>, ...keys: ReadonlyArray<strin
   return undefined;
 }
 
-// Native apply_patch takes only patch text; the changed paths arrive in completed metadata.
-function applyPatchChanges(metadata: unknown) {
-  const files = (metadata as { readonly files?: unknown } | null | undefined)?.files;
-  return (Array.isArray(files) ? files : []).flatMap((file: unknown) => {
+function applyPatchChanges(files: ReadonlyArray<unknown>) {
+  return files.flatMap((file) => {
     const operation = recordString(file, "type")?.trim();
     const path = recordString(file, "filePath")?.trim();
     if (operation === undefined || path === undefined) return [];
     const movePath = recordString(file, "movePath")?.trim();
     return [movePath ? { operation, path: movePath, oldPath: path } : { operation, path }];
   });
+}
+
+const isFileDiff = Schema.is(FileDiff.Info);
+const fileOperations = { added: "add", deleted: "delete", modified: "update" };
+
+function fileChangeMetadata(toolName: string, metadata: unknown) {
+  const raw = (metadata as { readonly files?: unknown } | null | undefined)?.files;
+  const files: ReadonlyArray<unknown> = Array.isArray(raw) ? raw : [];
+  const diffs = files.filter(
+    (file): file is FileDiff.Info => isFileDiff(file) && file.file.trim().length > 0,
+  );
+  // OpenCode 2 records one unified patch per file; 1.x apply_patch reports a single diff.
+  if (diffs.length > 0) {
+    return {
+      files: diffs.map(({ file, status }) => ({
+        operation: fileOperations[status],
+        path: file.trim(),
+      })),
+      diff: diffs.map(({ patch }) => patch).join("\n"),
+      counts: {
+        additions: diffs.reduce((sum, file) => sum + file.additions, 0),
+        deletions: diffs.reduce((sum, file) => sum + file.deletions, 0),
+      },
+    };
+  }
+  return {
+    files: toolName === "apply_patch" ? applyPatchChanges(files) : [],
+    diff: recordString(metadata, "diff", "patch"),
+  };
+}
+
+function firstPatchTextPath(patchText: unknown) {
+  if (typeof patchText !== "string") return undefined;
+  return /^\*\*\* (?:Add|Update|Delete) File:[ \t]*(\S.*)/m.exec(patchText)?.[1]?.trimEnd();
 }
 
 function recordNumber(input: unknown, ...keys: ReadonlyArray<string>): number | undefined {
@@ -312,17 +346,20 @@ export function openCodeToolTurnItem(
     case "file_change": {
       const oldStr = recordText(input, "oldString", "oldText");
       const newStr = recordText(input, "newString", "content", "newText");
-      const diffStr =
-        recordString(tool.completedMetadata, "diff", "patch") ??
-        (base.status === "failed" && output?.trim() ? output : undefined);
-      const files = tool.name === "apply_patch" ? applyPatchChanges(tool.completedMetadata) : [];
+      const { files, diff, counts } = fileChangeMetadata(tool.name, tool.completedMetadata);
+      const diffStr = diff ?? (base.status === "failed" && output?.trim() ? output : undefined);
       // Clients read the diff of a lone add or delete change as raw file contents.
       const lone = files.length === 1 && ["add", "delete"].includes(files[0]?.operation ?? "");
       const changes = lone ? [] : files;
       return {
         ...base,
         type: "file_change",
-        fileName: recordString(input, "filePath", "path", "file") ?? files[0]?.path ?? tool.name,
+        fileName:
+          recordString(input, "filePath", "path", "file") ??
+          files[0]?.path ??
+          firstPatchTextPath(input.patchText) ??
+          tool.name,
+        ...counts,
         ...(oldStr === undefined ? {} : { oldStr }),
         ...(newStr === undefined ? {} : { newStr }),
         ...(diffStr === undefined ? {} : { diffStr }),
