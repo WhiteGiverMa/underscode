@@ -49,7 +49,10 @@ import {
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
 import { extractAntigravityRawEditTexts } from "../../provider/acp/AntigravityEditLocation.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  antigravityReplyReference,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
@@ -550,6 +553,7 @@ export function makeAntigravityAcpAdapterFlavor(
       : {
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
+          replyReference: antigravityReplyReference,
           watchPromptOutcome: (sessionId, turnStart) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
           subagentsOutlivingPrompt: ({

@@ -92,6 +92,19 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const SESSION_ID = "mock-session-1";
 const END_TURN = { stopReason: "end_turn" as const };
 const AGY_USAGE = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
+const replyRef = { version: 1, scope: "runtime-1", toolCallId: "call_reply" } as const;
+const kitReply = {
+  sessionUpdate: "agent_message_chunk",
+  content: { type: "text", text: "Reply from the tool." },
+  _meta: { "t3-agy-kit/reply": replyRef },
+} as const;
+const replyStop = {
+  ...replyRef,
+  conversationId: SESSION_ID,
+  terminationReason: "TERMINAL_CUSTOM_HOOK",
+  fullyIdle: false,
+  stepIdx: 1,
+} as const;
 const AGY_MODELS = [
   { modelId: "gemini-test-low", name: "Gemini Test Low" },
   { modelId: "gemini-test-high", name: "Gemini Test High" },
@@ -1097,6 +1110,137 @@ describe("AntigravityAdapter workspace changes", () => {
 });
 
 describe("AntigravityAdapter silent prompts", () => {
+  it.effect("accepts a normal prompt return without waiting for a reply hook", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile();
+      const agy = yield* openAgyHarness({
+        profileDirectory: profile.dir,
+        runtime: {
+          onPrompt: Effect.fn("reply.onPrompt")(function* (_p, _o, ctrl) {
+            yield* ctrl.emitSessionUpdate(AGY_USAGE);
+            yield* ctrl.emitSessionUpdate(kitReply);
+            return END_TURN;
+          }),
+        },
+      });
+      const { turn, terminal } = yield* agy.thread.turn("reply");
+      assert.equal(terminal.status, "completed");
+      assert.equal(agy.harness.assistantText(turn), kitReply.content.text);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "verifies a post-approval reply Stop before detaching, then wakes on command exit",
+    () =>
+      Effect.gen(function* () {
+        const profile = yield* makeAgyProfile();
+        const agy = yield* openRunningCommand(
+          { WaitMsBeforeAsync: 5000 },
+          { profileDirectory: profile.dir, holdsFirstPrompt: true, skipInitialReply: true },
+        );
+        const turn = yield* agy.thread.startTurn("Run the command");
+        yield* agy.harness.awaitEventOf(
+          "turn_item.updated",
+          (event) => event.turnItem.nativeItemRef?.nativeId === agy.command.toolCallId,
+        );
+        yield* agy.send(AGY_USAGE);
+        yield* agy.controller().requestPermission({
+          sessionId: SESSION_ID,
+          toolCall: {
+            toolCallId: replyRef.toolCallId,
+            title: "Run mcp_reply_reply",
+            status: "pending",
+          },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        });
+        yield* profile.writePlannerStep(0, { withToolCall: true });
+        yield* profile.appendStep(132, 3, "delivered");
+        yield* agy.send(kitReply);
+        yield* profile.writeJson(SESSION_ID, "", "t3-reply.json", replyStop);
+        yield* TestClock.adjust("5 seconds");
+        yield* agy.send({
+          sessionUpdate: "tool_call_update",
+          ...agy.command,
+          status: "in_progress",
+        });
+        assert.isFalse(yield* Deferred.isDone(agy.prompts[0]!.released!));
+        yield* TestClock.adjust("5 seconds");
+        assert.equal((yield* turn.awaitTerminal()).status, "completed");
+        assert.equal(agy.controller().cancels(), 0);
+        assert.isTrue(yield* Deferred.isDone(agy.prompts[0]!.released!));
+        assert.isTrue(yield* agy.harness.session.hasPendingBackgroundWork!);
+        yield* agy.send(u.cmdDone(agy.command));
+        assert.lengthOf(agy.offers, 1);
+        yield* agy.offers[0]!.dispatchIfCurrent!(Effect.void);
+        const wake = yield* agy.thread.startTurn("wake", agy.continuation);
+        // A wake has no new session/prompt RPC. Usage, again, arrives before the tool result.
+        const wakeRef = { ...replyRef, toolCallId: "wake_reply" };
+        yield* agy.send(AGY_USAGE);
+        yield* profile.writePlannerStep(2, { withToolCall: true });
+        yield* profile.appendStep(132, 3, "delivered");
+        yield* agy.send({
+          ...kitReply,
+          content: { type: "text", text: "The command finished." },
+          _meta: { "t3-agy-kit/reply": wakeRef },
+        });
+        yield* TestClock.adjust("4 seconds");
+        assert.lengthOf(agy.harness.eventsOf("turn.terminal"), 1);
+        yield* profile.writeJson(SESSION_ID, "", "t3-reply.json", {
+          ...replyStop,
+          ...wakeRef,
+          stepIdx: 3,
+          fullyIdle: true,
+        });
+        yield* TestClock.adjust("6 seconds");
+        assert.equal((yield* wake.awaitTerminal()).status, "completed");
+        assert.equal(agy.harness.assistantText(wake), "The command finished.");
+        assert.lengthOf(agy.prompts, 1);
+        assert.equal(agy.controller().cancels(), 0);
+        assert.equal(agy.spawnCount(), 1);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("never lets a stale Stop close later output or a new steer", () =>
+    Effect.gen(function* () {
+      const profile = yield* makeAgyProfile();
+      const agy = yield* openRunningCommand(
+        { WaitMsBeforeAsync: 5000 },
+        { profileDirectory: profile.dir, agentVersion: "1.5.29", holdsFirstPrompt: true },
+      );
+      const turn = yield* agy.thread.startTurn("Run");
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "assistant_message",
+      );
+      yield* profile.writePlannerStep(0, { withToolCall: true });
+      yield* profile.appendStep(132, 3, "delivered");
+      for (const mismatch of [
+        { scope: "old-runtime" },
+        { conversationId: "another" },
+        { toolCallId: "other" },
+        { stepIdx: 0 },
+        { terminationReason: "NO_TOOL_CALL" },
+      ]) {
+        yield* profile.writeJson(SESSION_ID, "", "t3-reply.json", { ...replyStop, ...mismatch });
+        yield* agy.send(kitReply);
+        yield* TestClock.adjust("11 seconds");
+        assert.isFalse(yield* Deferred.isDone(agy.prompts[0]!.released!));
+      }
+      yield* profile.writeJson(SESSION_ID, "", "t3-reply.json", replyStop);
+      yield* agy.send(kitReply);
+      yield* agy.send(u.msg("Still going."));
+      yield* TestClock.adjust("11 seconds");
+      assert.isFalse(yield* Deferred.isDone(agy.prompts[0]!.released!));
+      yield* agy.send(kitReply);
+      yield* turn.steer("Wait for me");
+      yield* TestClock.adjust("11 seconds");
+      assert.isFalse(yield* Deferred.isDone(agy.prompts[1]!.released!));
+      yield* agy.send(u.cmdDone(agy.command));
+      yield* agy.releaseSteer;
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   // regression: #44286 agy finished the reply but never answered session/prompt
   it.effect("completes a silent prompt whose session log already records the finished reply", () =>
     Effect.gen(function* () {

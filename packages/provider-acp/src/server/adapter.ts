@@ -480,9 +480,20 @@ interface AcpPromptOutcomeFailure {
   readonly resumeWith?: string;
 }
 
+interface AcpReplyReference {
+  readonly scope: string;
+  readonly toolCallId: string;
+}
+
+export interface AcpPromptOutcomeOptions {
+  readonly retired?: boolean;
+  readonly reply?: AcpReplyReference;
+  readonly canDetach?: boolean;
+}
+
 type AcpPromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: AcpPromptOutcomeOptions,
 ) => Effect.Effect<AcpPromptOutcomeFailure | "completed" | undefined>;
 
 export interface AcpApprovalPresentation {
@@ -510,6 +521,10 @@ export interface AcpAdapterFlavor {
     sessionId: string,
     turnStart?: AcpPromptOutcomeCheck,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
+  /** Identifies a candidate for native verification, never proof of completion on its own. */
+  readonly replyReference?: (
+    update: EffectAcpSchema.SessionUpdate,
+  ) => AcpReplyReference | undefined;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
@@ -2330,6 +2345,7 @@ interface ActiveAcpTurn {
   backgroundFinalizeGeneration: number;
   unsettledReplyVerifyGeneration: number;
   unsettledReplyVerifyFiber: Fiber.Fiber<void> | undefined;
+  replyReference: AcpReplyReference | undefined;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
   /** A model text/thought stream is open; tool output alone does not set this. */
@@ -8593,6 +8609,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                             // evidence of a new model request. Visible requests were observed at
                             // admission; only hasPendingReply can announce a wire-silent wake.
                             if (flavor.replyEndsWithUsageUpdate === true) {
+                              context.replyReference = undefined;
                               context.replyOpen = true;
                               yield* cancelUnsettledReplyVerification(context);
                             }
@@ -8752,6 +8769,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     return existing !== undefined && isDetachableOpenPromptCommand(existing);
                   })();
                 if (!isRunningCommandProgress) {
+                  context.replyReference = undefined;
                   context.replyOpen = true;
                   yield* cancelUnsettledReplyVerification(context);
                 }
@@ -9077,6 +9095,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   context.earlyInjectedReportObserved = true;
                 }
                 yield* appendText(context, "assistant", text, update.messageId);
+                const reply = flavor.replyReference?.(update);
+                if (reply !== undefined) {
+                  // The wrapper emits a single complete message, even when usage preceded it.
+                  yield* closeTextStreams(context);
+                  context.replyReference = reply;
+                  context.replyOpen = false;
+                  yield* scheduleUnsettledReplyVerification(context);
+                }
               } else {
                 context.anchoringPostUsageReply = false;
               }
@@ -12033,7 +12059,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           if (hasDeferredBackgroundWork(context)) return;
           context.backgroundFinalizeGeneration += 1;
           const generation = context.backgroundFinalizeGeneration;
-          const replyOpen = context.replyOpen;
+          // A wake can carry a reply after usage with no RPC left to settle. Keep the open-reply
+          // fallback until the native Stop is verified; the marker alone cannot shorten it.
+          const replyOpen = context.replyOpen || context.replyReference !== undefined;
           const debounce = replyOpen ? ACP_OPEN_REPLY_QUIET_LIMIT : ACP_DEFERRED_FINALIZE_DEBOUNCE;
           yield* Effect.gen(function* () {
             yield* Effect.sleep(debounce);
@@ -12066,6 +12094,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ? isDetachableOpenPromptCommand
           : undefined;
 
+        const canVerifySilentReply = (context: ActiveAcpTurn) =>
+          !context.finalized &&
+          !context.interrupted &&
+          !context.replyOpen &&
+          context.pendingPromptSteers.length === 0 &&
+          (context.promptSettled
+            ? context.promptSettledStatus === "completed" && context.replyReference !== undefined
+            : !Deferred.isDoneUnsafe(context.promptWireSettled));
+
         const retireFinishedSilentPrompt = Effect.fn("AcpAdapter.retireFinishedSilentPrompt")(
           function* (
             context: ActiveAcpTurn,
@@ -12079,18 +12116,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               runtimeGeneration,
               Effect.gen(function* () {
                 const stillCurrent = () =>
-                  !context.finalized &&
-                  !context.interrupted &&
-                  !context.promptSettled &&
-                  !context.replyOpen &&
+                  canVerifySilentReply(context) &&
                   context.unsettledReplyVerifyGeneration === verifyGeneration &&
                   promptActivitySeq === activitySeq &&
                   context.promptDispatched === dispatched &&
-                  context.pendingPromptSteers.length === 0;
+                  (context.promptSettled || Deferred.isDoneUnsafe(dispatched));
                 if (!stillCurrent()) return "skipped" as const;
                 if ((yield* Ref.get(activeTurn)) !== context) return "skipped" as const;
-                if (!(yield* Deferred.isDone(context.promptDispatched))) return "skipped" as const;
-                if (yield* Deferred.isDone(context.promptWireSettled)) return "skipped" as const;
                 const checkPromptOutcome = context.inactivityOutcomeCheck;
                 if (checkPromptOutcome === undefined) return "skipped" as const;
                 yield* reconcileOutlivingSubagents(context);
@@ -12101,9 +12133,21 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) {
                   return "skipped" as const;
                 }
+                const detachableCommands = canDetachOpenPromptCommands
+                  ? [...context.tools.values()].filter(isDetachableOpenPromptCommand)
+                  : [];
+                const canDetach =
+                  detachableCommands.length > 0 ||
+                  (canDetachOpenPromptCommands &&
+                    (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId)));
                 const recorded = yield* checkPromptOutcome(
                   { stopReason: "end_turn" },
-                  { retired: true },
+                  {
+                    retired: true,
+                    ...(context.replyReference === undefined
+                      ? {}
+                      : { reply: context.replyReference, canDetach }),
+                  },
                 ).pipe(
                   Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                   Effect.catchCause((cause) =>
@@ -12124,19 +12168,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       );
                 if (pendingReply) return "skipped" as const;
                 // A native response or agent request can land during the reads above.
-                if (!stillCurrent() || (yield* Deferred.isDone(context.promptWireSettled))) {
-                  return "skipped" as const;
-                }
+                if (!stillCurrent()) return "skipped" as const;
                 if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) {
                   return "skipped" as const;
                 }
-                const detachableCommands = canDetachOpenPromptCommands
-                  ? [...context.tools.values()].filter(isDetachableOpenPromptCommand)
-                  : [];
-                const hasPriorDetachedCommands =
-                  canDetachOpenPromptCommands &&
-                  (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId));
-                if (detachableCommands.length > 0 || hasPriorDetachedCommands) {
+                if (!stillCurrent()) return "skipped" as const;
+                if (canDetach) {
                   context.unsettledReplyVerifyFiber = undefined;
                   if (detachableCommands.length > 0) {
                     const newlyAwaited: Array<string> = [];
@@ -12159,6 +12196,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   yield* Deferred.succeed(context.foregroundIdle, undefined);
                   yield* finalizeTurn(context, "completed");
                   return "detached" as const;
+                }
+                if (context.promptSettled) {
+                  // A continuation has no stuck prompt to recycle.
+                  context.unsettledReplyVerifyFiber = undefined;
+                  yield* finalizeTurn(context, "completed");
+                  return "completed" as const;
                 }
                 // Recycling would kill native swarm work; the inactivity watchdog keeps tracking it.
                 if (backgroundActivity !== undefined) return "skipped" as const;
@@ -12199,16 +12242,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           yield* cancelUnsettledReplyVerification(context);
           if (
             followsAgentWorkState ||
-            context.promptSettled ||
-            context.finalized ||
-            context.interrupted ||
-            context.replyOpen ||
-            context.pendingPromptSteers.length > 0 ||
+            !canVerifySilentReply(context) ||
             context.inactivityOutcomeCheck === undefined
           ) {
             return;
           }
-          if (yield* Deferred.isDone(context.promptWireSettled)) return;
           if (hasDeferredBackgroundWork(context, ignoreDetachableCommand)) return;
           if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) return;
           const verifyGeneration = context.unsettledReplyVerifyGeneration;
@@ -13054,9 +13092,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     yield* closeTextStreams(context);
                     yield* schedulePostSettleHoldExpiry(context);
                     if (pendingReply || pendingSteerReply) {
+                      context.replyReference = undefined;
                       context.replyOpen = true;
                       context.steerBoundary?.onReplyResumed?.();
                       if (pendingReply) yield* scheduleDeferredFinalize(context);
+                    } else if (context.replyReference !== undefined) {
+                      yield* scheduleUnsettledReplyVerification(context);
                     }
                     yield* (
                       options.testHooks?.afterPromptSettledWithBackgroundWork?.() ?? Effect.void
@@ -13395,6 +13436,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               backgroundFinalizeGeneration: 0,
               unsettledReplyVerifyGeneration: 0,
               unsettledReplyVerifyFiber: undefined,
+              replyReference: undefined,
               replyOpen: false,
               modelTextOpen: false,
               nativePromptId: undefined,
@@ -13427,8 +13469,17 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 discard: true,
               });
             }
+            const previous = yield* Ref.getAndSet(lastPromptedTurn, context);
+            if (
+              isContinuationTurn &&
+              flavor.replyReference &&
+              previous?.nativeThreadId === requestedSessionId
+            ) {
+              // A wake can already be buffered. Its native steps belong to the same prompt,
+              // so a new watermark taken here would miss a reply already written to disk.
+              context.inactivityOutcomeCheck = previous.inactivityOutcomeCheck;
+            }
             yield* Ref.set(activeTurn, context);
-            yield* Ref.set(lastPromptedTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
             const runningTurn = providerTurnPayload(context, "running", null);
             yield* emitProviderEvent({
@@ -13571,6 +13622,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   // A roster wake has no coordinator reply to close with a usage update.
                   if (
                     continuationWasRequested !== "worker" &&
+                    context.replyReference === undefined &&
                     flavor.replyEndsWithUsageUpdate === true
                   ) {
                     context.replyOpen = true;
@@ -13779,6 +13831,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   context.promptSettledStatus = null;
                   yield* cancelPostSettleHold(context);
                   context.backgroundFinalizeGeneration += 1;
+                  context.replyReference = undefined;
                   yield* cancelUnsettledReplyVerification(context);
                   context.promptSentAt = yield* Clock.currentTimeMillis;
                   const previousPromptSettled = yield* Deferred.isDone(context.promptWireSettled);
