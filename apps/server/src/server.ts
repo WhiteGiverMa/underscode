@@ -129,6 +129,7 @@ import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as McpServerIcons from "./mcp/McpServerIcons.ts";
 import * as McpSignInNotices from "./mcp/McpSignInNotices.ts";
 import * as McpGatewayHttp from "./mcp/McpGatewayHttp.ts";
+import * as ManagedPtcService from "./underscode/ptc/ManagedPtcService.ts";
 import * as PreviewAutomationBroker from "./mcp/PreviewAutomationBroker.ts";
 import * as DeviceService from "./device/DeviceService.ts";
 import * as DeviceHubProxy from "./device/DeviceHubProxy.ts";
@@ -1446,6 +1447,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(layerRuntimeServices),
       // Serve and session recovery can shut down together while the HTTP listener still owns its port.
       Layer.merge(layerTailscaleServe),
+      Layer.provideMerge(ManagedPtcService.layer.pipe(Layer.provide(layerServerSettings))),
       // One gateway for the sessions that route through it and the /mcp/up route that serves them.
       Layer.provideMerge(
         McpGateway.layer.pipe(

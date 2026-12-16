@@ -5,9 +5,9 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { hashToolInput } from "@t3tools/provider-core/server/McpProviderSessions";
-import { extractMcpToolResultMeta } from "@t3tools/shared/toolOutput";
+import { isCodeEngineServer, MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
+import { extractCodeEnginePtcMetadata, extractMcpToolResultMeta } from "@t3tools/shared/toolOutput";
 
-const CODE_ENGINE_SERVER_PATTERN = /^(?:code[_-]?engine|mcplex|agy[_-]?ptc)$/i;
 const CODE_ENGINE_EXEC_TOOL_PATTERN = /^(?:exec|vm_exec)$/i;
 
 const PTC_HEADER_PATTERN =
@@ -99,7 +99,7 @@ export function isCodeEngineExecIdentity(
     return false;
   }
   return (
-    CODE_ENGINE_SERVER_PATTERN.test(identity.server.trim()) &&
+    isCodeEngineServer(identity.server.trim()) &&
     CODE_ENGINE_EXEC_TOOL_PATTERN.test(identity.tool.trim())
   );
 }
@@ -402,6 +402,16 @@ export function createCodeEnginePtcBackfillStore(
       const direct = extractDirectMcpMetadata(params.rawOutput);
       if (direct !== undefined) return direct;
       if (!isCodeEngineExecIdentity(params.mcpIdentity)) return undefined;
+      // A managed lease never belongs to a standalone CE's on-disk audit log.
+      if (
+        params.mcpIdentity?.server.toLowerCase().replaceAll("_", "-").endsWith(MANAGED_CODE_ENGINE)
+      ) {
+        const result = asRecord(params.rawOutput)?.result ?? params.rawOutput;
+        const meta =
+          extractCodeEnginePtcMetadata(result) ??
+          extractCodeEnginePtcMetadata(extractTextPreview(result));
+        return meta === undefined ? undefined : { ...meta };
+      }
       const header = parsePtcOutputTelemetryHeader(params.rawOutput);
       if (header?.hostOps === 0) return { ptc: { durationMs: header.durationMs, traces: [] } };
       const invocationId = invocationIdentity(params);

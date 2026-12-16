@@ -1933,6 +1933,7 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
               (statusReads += 1),
               ok({
                 "my.server_with_underscores": { status: "connected" },
+                "underscode-ce": { status: "connected" },
                 ambiguous: { status: "connected" },
                 ambiguous_server: { status: "connected" },
                 code: { status: "connected" },
@@ -1966,6 +1967,13 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
           ),
         ),
         ev.doneTool("ambig", "ambiguous_server_edit_document", {}, "", "Ambiguous tool"),
+        ev.tool("ce", "underscode-ce_exec", {
+          status: "completed",
+          input: { code: "// inspect workspace\nreturn 1;" },
+          output: "[ptc ok | 3 host ops | 5ms]\nResult: 1",
+          metadata: { _meta: { ptc: { durationMs: 42 } } },
+          time: { start: 1, end: 2 },
+        }),
         ev.doneTool("code", "code_search", { query: "needle" }, "done", "Native code_search"),
         ev.doneTool("patch", "apply_patch", { filePath: "local.ts" }, "done", "Native apply_patch"),
         ev.compacted(),
@@ -1993,6 +2001,8 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       ]);
       assert.equal(dyn[3]?.toolName, "ambiguous_server_edit_document");
       assert.isUndefined(dyn[3]?.toolSource);
+      assert.equal(dyn[4]?.title, "inspect workspace");
+      assert.deepInclude(dyn[4]?.metadata?.ptc, { durationMs: 42, opCount: 3 });
       assert.equal(statusReads, 1);
     }),
   );

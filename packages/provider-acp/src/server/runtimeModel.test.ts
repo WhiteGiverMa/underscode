@@ -1611,6 +1611,15 @@ describe("extractMcpToolCallIdentity", () => {
   });
 
   it("recognizes Antigravity eager single-underscore code-engine tool calls", () => {
+    const managed = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "managed",
+      kind: "execute",
+      title: "Run mcp_underscode-ce_exec",
+      status: "completed",
+      rawInput: { code: "return 1;" },
+    });
+    expect(extractMcpToolCallIdentity(managed)).toEqual({ server: "underscode-ce", tool: "exec" });
     const execCall = toolCallFromUpdate({
       sessionUpdate: "tool_call",
       toolCallId: "eager-ce-1",

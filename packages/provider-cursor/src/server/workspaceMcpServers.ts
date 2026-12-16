@@ -84,7 +84,7 @@ export const cursorWorkspaceMcpServers = Effect.fn("cursorWorkspaceMcpServers")(
   cwd: string,
   environment: NodeJS.ProcessEnv,
   // The project file is the checkout's own; a restricted turn must not start its commands.
-  options: { readonly includeProject: boolean },
+  options: { readonly includeProject: boolean; readonly nativeNames?: Set<string> | undefined },
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -162,6 +162,10 @@ export const cursorWorkspaceMcpServers = Effect.fn("cursorWorkspaceMcpServers")(
     for (const [name, server] of Object.entries(config.value.mcpServers)) {
       if (seen.has(name)) continue;
       seen.add(name);
+      if (options.nativeNames) {
+        disabled ??= yield* loadDisabled;
+        if (!disabled.has(name)) options.nativeNames.add(name);
+      }
       // Plugin definitions take precedence in the SDK, which can see enabled plugins.
       if (
         "command" in server &&

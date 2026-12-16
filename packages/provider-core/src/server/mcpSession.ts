@@ -36,6 +36,11 @@ export function parseMcpToolExposureMode(
  * the skills where their provider can.
  */
 export interface McpProviderSessionTools {
+  /** A runtime inventory supersedes the files scanned before provider startup. */
+  readonly reportNativeMcp?: (
+    names: readonly string[],
+    external?: boolean,
+  ) => Effect.Effect<readonly ResolvedMcpServer[]>;
   /** Enabled servers with secrets materialized, sorted by name. */
   readonly servers: ReadonlyArray<ResolvedMcpServer>;
   /** Skill names hidden from the agent, sorted. */

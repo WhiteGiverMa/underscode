@@ -29,6 +29,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
+import { ManagedPtcService } from "../underscode/ptc/ManagedPtcService.ts";
 import * as McpSignInNotices from "../mcp/McpSignInNotices.ts";
 import { agentTools } from "../mcp/resolveAgentTools.ts";
 import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
@@ -228,6 +229,7 @@ const withHarness = <A, E>(
     readonly noReconnect?: boolean;
     /** Another thread still works on the shared provider session. */
     readonly othersWorking?: boolean;
+    readonly folded?: boolean;
   },
   body: (input: {
     readonly service: McpSignIn.McpSignIn["Service"];
@@ -236,6 +238,7 @@ const withHarness = <A, E>(
       readonly native: Array<string>;
       readonly released: () => number;
       readonly reconnected: Array<string>;
+      readonly rebound: Array<string>;
     };
   }) => Effect.Effect<A, E>,
 ) => {
@@ -246,6 +249,7 @@ const withHarness = <A, E>(
     native: [] as Array<string>,
     released: () => releasedCount,
     reconnected: [] as Array<string>,
+    rebound: [] as Array<string>,
   };
   const mcpSignIn: ProviderAdapter.ProviderAdapterMcpSignIn = {
     start: () =>
@@ -329,6 +333,17 @@ const withHarness = <A, E>(
   const layerSignIn = Layer.fresh(McpSignIn.layer).pipe(
     Layer.provide(
       Layer.mergeAll(
+        Layer.succeed(
+          ManagedPtcService,
+          ManagedPtcService.of({
+            folded: (id, name) => options.folded === true && id === threadId && name === "logs",
+            signedIn: (name) => Effect.sync(() => void calls.rebound.push(name)),
+            route: () => Effect.die("unused"),
+            refresh: () => Effect.die("unused"),
+            get: () => Effect.die("unused"),
+            update: () => Effect.die("unused"),
+          }),
+        ),
         McpProviderSessions.layer,
         layerNotices,
         layerGateway,
@@ -392,6 +407,32 @@ const withHarness = <A, E>(
 };
 
 const callbackUrl = "http://127.0.0.1:4000/callback?code=c";
+
+it.effect(
+  "rebinds folded grants once from either login surface without asking the provider to reconnect",
+  () =>
+    withHarness({ enabled: true, folded: true }, ({ service, calls }) =>
+      Effect.gen(function* () {
+        yield* service.start(input);
+        yield* service.complete({ ...input, callbackUrl });
+        yield* service.gatewaySignInStart({ server: input.server });
+        yield* service.gatewaySignInComplete({ server: input.server, callbackUrl });
+        assert.deepStrictEqual(calls.rebound, ["logs", "logs"]);
+        assert.deepStrictEqual(calls.native, []);
+        assert.deepStrictEqual(calls.reconnected, []);
+        assert.strictEqual(calls.released(), 0);
+      }),
+    ),
+);
+
+it.effect("does not hand a folded server to the native agent when sign-in discovery fails", () =>
+  withHarness({ enabled: true, folded: true, t3CantSignIn: true }, ({ service, calls }) =>
+    Effect.gen(function* () {
+      yield* service.start(input).pipe(Effect.flip);
+      assert.deepStrictEqual(calls.native, []);
+    }),
+  ),
+);
 
 it.effect("signs a gateway server in through T3, then reopens the idle agent through it", () =>
   Effect.gen(function* () {

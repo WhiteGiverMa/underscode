@@ -58,6 +58,7 @@ import {
   createAtomCommandScheduler,
   createEnvironmentRpcCommand,
   createEnvironmentQueryAtomFamily,
+  guardedQuery,
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentSubscriptionAtomFamily,
@@ -1840,6 +1841,21 @@ export function createServerEnvironmentAtoms<R, E>(
   );
   const bumpMcpGateway = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
     Effect.sync(() => bumpMcpGatewayRevision(registry, environmentId));
+  const ptcRevision = Atom.family((_environmentId: EnvironmentId) =>
+    Atom.make(0).pipe(Atom.keepAlive),
+  );
+  const ptcRead = guardedQuery(runtime, WS_METHODS.underscodePtcGet);
+  const ptcInputs = Atom.family((environmentId: EnvironmentId) =>
+    Atom.make((get) => ({
+      gateway: get(mcpGatewayInputs(environmentId)),
+      tools: get(toolsListInputs(environmentId)),
+      disabled: get(settingsValueAtom(environmentId))?.disabledAgentMcpServers,
+      revision: get(ptcRevision(environmentId)),
+      allowed: get(ptcRead.permissionAtom(environmentId)),
+    })).pipe(Atom.withEquality(sameData)),
+  );
+  const invalidatePtc = (registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId) =>
+    registry.update(ptcRevision(environmentId), (revision) => revision + 1);
   const lifecycleStateFamily = Atom.family((environmentId: EnvironmentId) =>
     runtime
       .atom(serverLifecycleStateChanges(environmentId), {
@@ -2016,6 +2032,24 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.toolsList,
       refreshTrigger: ({ environmentId }) => toolsListInputs(environmentId),
     }),
+    underscodePtcPermissionAtom: ptcRead.permissionAtom,
+    underscodePtc: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:underscode-ptc",
+      execute: ptcRead.execute,
+      staleTimeMs: 0,
+      refreshIntervalMs: 15_000,
+      refreshTrigger: ({ environmentId }) => ptcInputs(environmentId),
+    }),
+    updateUnderscodePtc: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:update-underscode-ptc",
+      tag: WS_METHODS.underscodePtcUpdate,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+      // A conflicting revision is just as stale as a successful mutation.
+      onSettled: ({ environmentId }, registry) =>
+        Effect.sync(() => invalidatePtc(registry, environmentId)),
+    }),
+    invalidateUnderscodePtc: invalidatePtc,
     /** The environment's MCP servers as the Labs gateway sees them, sign-in state included. */
     mcpGatewayServers: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:mcp-gateway-servers",

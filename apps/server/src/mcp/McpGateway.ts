@@ -34,6 +34,7 @@ interface ThreadBinding {
   readonly candidates: ReadonlyMap<string, McpGatewayUpstream>;
   /** The subset the session was pointed at the gateway for. */
   readonly routed: ReadonlySet<string>;
+  readonly managed: ReadonlySet<string>;
   /** Upstream MCP session ids each routed server issued to this credential. */
   readonly sessions: Map<string, Set<string>>;
   /** Routed servers T3 holds no usable grant for, as the relay last found. */
@@ -51,9 +52,25 @@ export interface McpGatewayRouteInput {
   readonly endpoint: string;
   readonly authorizationHeader: string;
   readonly tools: McpProviderSessionTools;
+  readonly managed?: {
+    readonly folded: ReadonlySet<string>;
+    readonly challenged: ReadonlySet<string>;
+  };
 }
 
+export type GatewayDisposition =
+  | "gateway"
+  | "sign_in_required"
+  | "gateway_required"
+  | "invalid_destination";
+export type GatewayChange =
+  | { type: "policy" }
+  | { type: "server"; name: string }
+  | { type: "credential"; credentialId: string }
+  | { type: "thread"; threadId: ThreadId };
+
 export interface McpGatewayRoute {
+  readonly managed: boolean;
   readonly upstream: McpGatewayUpstream;
   /** Completes when the route stops being authorized: revoked, replaced, or settings changed. */
   readonly ended: Effect.Effect<void>;
@@ -73,7 +90,12 @@ export class McpGateway extends Context.Service<
      * Records the thread's upstreams and returns its tools with every server T3 holds a sign-in
      * for pointed at the gateway. Off, or for another provider, the tools come back unchanged.
      */
-    readonly route: (input: McpGatewayRouteInput) => Effect.Effect<McpProviderSessionTools>;
+    readonly route: (input: McpGatewayRouteInput) => Effect.Effect<
+      McpProviderSessionTools & {
+        readonly disposition?: ReadonlyMap<string, GatewayDisposition>;
+      }
+    >;
+    readonly observe?: (listener: (change: GatewayChange) => Effect.Effect<void>) => () => void;
     /** A server T3 itself signs in to for this thread's gateway sessions on this provider. */
     readonly signInTarget: (
       threadId: ThreadId,
@@ -119,6 +141,9 @@ const withoutConfiguredSecret = (server: ResolvedMcpServer): ResolvedMcpServer =
 
 const make = Effect.gen(function* () {
   const oauth = yield* McpClientOAuth.McpClientOAuth;
+  const listeners = new Set<(change: GatewayChange) => Effect.Effect<void>>();
+  const notify = (change: GatewayChange) =>
+    Effect.forEach(listeners, (listener) => listener(change), { discard: true });
   const bindings = yield* Ref.make(new Map<ThreadId, ThreadBinding>());
   const policyEpoch = yield* Ref.make(yield* Deferred.make<void>());
   const serverEpochs = yield* Ref.make(new Map<string, Deferred.Deferred<void>>());
@@ -152,25 +177,50 @@ const make = Effect.gen(function* () {
     );
 
   const route = Effect.fn("McpGateway.route")(function* (input: McpGatewayRouteInput) {
-    if (!input.enabled) {
+    if (!input.enabled && !input.managed) {
       yield* removeWhere((threadId) => threadId === input.threadId);
       return input.tools;
     }
     const candidates = new Map<string, McpGatewayUpstream>();
     const routed = new Set<string>();
+    const managed = new Set<string>();
+    const disposition = new Map<string, GatewayDisposition>();
     const servers: Array<ResolvedMcpServer> = [];
     for (const server of input.tools.servers) {
       const upstream = asUpstream(server);
+      const fold = input.managed?.folded.has(server.name) === true;
+      const needsOAuth =
+        fold &&
+        server.transport.type === "http" &&
+        (server.transport.oauth !== undefined ||
+          input.managed?.challenged.has(server.name) ||
+          (oauth.knownOAuth?.(server) &&
+            !server.transport.headers.some(
+              (header) => header.name.toLowerCase() === "authorization",
+            )));
+      if (!input.enabled) {
+        if (needsOAuth || (fold && upstream && (yield* oauth.holdsToken(server)))) {
+          disposition.set(server.name, "gateway_required");
+        } else servers.push(server);
+        continue;
+      }
       if (upstream === undefined) {
-        servers.push(withoutConfiguredSecret(server));
+        if (needsOAuth) disposition.set(server.name, "invalid_destination");
+        else servers.push(withoutConfiguredSecret(server));
         continue;
       }
       candidates.set(server.name, upstream);
-      if (!(yield* oauth.holdsToken(server))) {
+      const signedIn = yield* oauth.holdsToken(server);
+      if (!signedIn && !needsOAuth) {
         servers.push(withoutConfiguredSecret(server));
         continue;
       }
       routed.add(server.name);
+      if (fold) {
+        managed.add(server.name);
+        disposition.set(server.name, signedIn ? "gateway" : "sign_in_required");
+        continue;
+      }
       servers.push({
         name: server.name,
         transport: {
@@ -180,6 +230,15 @@ const make = Effect.gen(function* () {
         },
       });
     }
+    const tools = agentTools(
+      servers,
+      input.tools.disabledSkills,
+      input.tools.disabledAgentMcpServers,
+    );
+    if (!input.enabled) {
+      yield* removeWhere((threadId) => threadId === input.threadId);
+      return { ...tools, disposition };
+    }
     const freshRevoked = yield* Deferred.make<void>();
     const displaced = yield* Ref.modify(bindings, (map) => {
       const previous = map.get(input.threadId);
@@ -187,15 +246,26 @@ const make = Effect.gen(function* () {
         previous !== undefined &&
         previous.credentialId === input.credentialId &&
         previous.providerInstanceId === input.providerInstanceId &&
+        previous.managed.size === managed.size &&
+        [...managed].every((name) => previous.managed.has(name)) &&
         sameUpstreams(previous, candidates, routed);
-      if (same) return [undefined, map] as const;
+      if (same) {
+        for (const name of managed) {
+          if (disposition.get(name) === "sign_in_required") previous.signInRequired.add(name);
+          else previous.signInRequired.delete(name);
+        }
+        return [undefined, map] as const;
+      }
       const binding: ThreadBinding = {
         credentialId: input.credentialId,
         providerInstanceId: input.providerInstanceId,
         candidates,
         routed,
+        managed,
         sessions: new Map(),
-        signInRequired: new Set(),
+        signInRequired: new Set(
+          [...managed].filter((name) => disposition.get(name) === "sign_in_required"),
+        ),
         revoked: freshRevoked,
       };
       return [previous, new Map(map).set(input.threadId, binding)] as const;
@@ -204,7 +274,7 @@ const make = Effect.gen(function* () {
       // A changed or raced route ends the displaced binding's relays immediately.
       yield* Deferred.succeed(displaced.revoked, undefined);
     }
-    return agentTools(servers, input.tools.disabledSkills, input.tools.disabledAgentMcpServers);
+    return input.managed ? { ...tools, disposition } : tools;
   });
 
   const signInTarget = Effect.fn("McpGateway.signInTarget")(function* (
@@ -235,6 +305,7 @@ const make = Effect.gen(function* () {
     binding.sessions.set(name, sessions);
     return {
       upstream: target,
+      managed: binding.managed.has(name),
       ended: Effect.raceAll([
         Deferred.await(binding.revoked),
         Deferred.await(epoch),
@@ -257,10 +328,20 @@ const make = Effect.gen(function* () {
     const fresh = yield* Deferred.make<void>();
     const ended = yield* Ref.getAndSet(policyEpoch, fresh);
     yield* Deferred.succeed(ended, undefined);
+    for (const binding of (yield* Ref.get(bindings)).values()) {
+      for (const name of binding.managed) binding.sessions.delete(name);
+    }
+    yield* notify({ type: "policy" });
   });
 
   return McpGateway.of({
     route,
+    observe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
     signInTarget,
     upstream,
     signInRequired: Effect.fn("McpGateway.signInRequired")(function* (
@@ -275,9 +356,11 @@ const make = Effect.gen(function* () {
     }),
     forgetThread: Effect.fn("McpGateway.forgetThread")(function* (threadId: ThreadId) {
       yield* removeWhere((candidate) => candidate === threadId);
+      yield* notify({ type: "thread", threadId });
     }),
     revokeCredential: Effect.fn("McpGateway.revokeCredential")(function* (credentialId: string) {
       yield* removeWhere((_, binding) => binding.credentialId === credentialId);
+      yield* notify({ type: "credential", credentialId });
     }),
     policyChanged,
     serverChanged: Effect.fn("McpGateway.serverChanged")(function* (name: string) {
@@ -287,6 +370,12 @@ const make = Effect.gen(function* () {
         return [current.get(name), next] as const;
       });
       if (ended !== undefined) yield* Deferred.succeed(ended, undefined);
+      for (const binding of (yield* Ref.get(bindings)).values()) {
+        if (!binding.managed.has(name)) continue;
+        binding.sessions.delete(name);
+        binding.signInRequired.delete(name);
+      }
+      yield* notify({ type: "server", name });
     }),
     threadsOffering: Effect.fn("McpGateway.threadsOffering")(function* (name: string) {
       return [...(yield* Ref.get(bindings))]

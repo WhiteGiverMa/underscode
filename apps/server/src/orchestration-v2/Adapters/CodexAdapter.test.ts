@@ -1481,6 +1481,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   it.effect("adds session MCP servers, stdio thread ids, user MCP servers and skill switches", () =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";
+      const inventories: Array<readonly string[]> = [];
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-mcp"),
         threadId: ThreadId.make(`thread-${scenario}`),
@@ -1490,7 +1491,20 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
         tools: {
+          reportNativeMcp: (names) =>
+            Effect.sync(() => {
+              inventories.push(names);
+              return [];
+            }),
           servers: [
+            {
+              name: "underscode-ce",
+              transport: {
+                type: "http",
+                url: "http://127.0.0.1:43212/mcp",
+                headers: [{ name: "Authorization", value: "Bearer lease", sensitive: true }],
+              },
+            },
             {
               name: "shared",
               transport: {
@@ -1546,6 +1560,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                   config: {
                     mcp_servers: {
                       envprobe: { command: "python3", env: { FOO: "bar" } },
+                      "agy-ptc": { command: "code-engine" },
                       shared: { command: "node" },
                       switched: { command: "node" },
                       remote: { url: "https://example.com/mcp" },
@@ -1577,6 +1592,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         http_headers: {},
       });
       assert.equal(config["mcp_servers.remote.enabled"], false);
+      assert.isTrue(inventories.at(-1)?.includes("agy-ptc"));
+      assert.equal(config["mcp_servers.agy-ptc.enabled"], false);
+      assert.deepEqual(config["mcp_servers.underscode-ce"], {
+        url: "http://127.0.0.1:43212/mcp",
+        http_headers: { Authorization: "Bearer lease" },
+      });
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
         http_headers: { Authorization: "Bearer lin" },

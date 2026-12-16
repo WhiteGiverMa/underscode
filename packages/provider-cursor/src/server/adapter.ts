@@ -2839,12 +2839,14 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
 
         const resolveWorkspaceMcpServers = (
           runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
+          nativeNames?: Set<string>,
         ) => {
           const { cwd } = runtimePolicy;
           return cwd === null
             ? Effect.succeed({})
             : cursorWorkspaceMcpServers(cwd, adapterOptions.environment, {
                 includeProject: cursorLoadsProjectConfig(runtimePolicy, platform),
+                nativeNames,
               }).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
                 Effect.provideService(Path.Path, path),
@@ -3134,9 +3136,20 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             let starting = true;
             // The message depends on which servers run, so a retry without blocked servers rebuilds it.
             const sendWithout = Effect.fnUntraced(function* (blocked: ReadonlySet<string>) {
-              const mcpServers = blocked.has(T3_MCP_SERVER)
-                ? undefined
-                : cursorMcpServers(mcpSession);
+              const report = mcpSession?.tools?.reportNativeMcp;
+              const names = report ? new Set<string>() : undefined;
+              const workspaceServers = yield* resolveWorkspaceMcpServers(
+                turnInput.runtimePolicy,
+                names,
+              );
+              const session =
+                report && names && mcpSession?.tools
+                  ? {
+                      ...mcpSession,
+                      tools: { ...mcpSession.tools, servers: yield* report([...names]) },
+                    }
+                  : mcpSession;
+              const mcpServers = blocked.has(T3_MCP_SERVER) ? undefined : cursorMcpServers(session);
               const hasDeviceTools =
                 mcpServers !== undefined && mcpSession?.capabilities?.has("device") === true;
               const hasBrowserTools =
@@ -3170,7 +3183,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               // Every inline server goes only here, read again each turn: Cursor checks an agent's own
               // servers against team MCP policy on every run, even when a send replaces them.
               const turnMcpServers: Record<string, McpServerConfig> = {
-                ...(yield* resolveWorkspaceMcpServers(turnInput.runtimePolicy)),
+                ...workspaceServers,
                 ...mcpServers,
               };
               for (const name of blocked) delete turnMcpServers[name];

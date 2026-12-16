@@ -32,6 +32,7 @@ import * as Schema from "effect/Schema";
 
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
+import { ManagedPtcService } from "../underscode/ptc/ManagedPtcService.ts";
 import * as McpServerIcons from "../mcp/McpServerIcons.ts";
 import {
   environmentReferenceNames,
@@ -105,6 +106,9 @@ const make = Effect.gen(function* () {
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
 
   const gateway = yield* Effect.serviceOption(McpGateway.McpGateway);
+  const managed = yield* Effect.serviceOption(ManagedPtcService);
+  const folded = (input: ProviderMcpSignInStartInput) =>
+    Option.isSome(managed) && managed.value.folded(input.threadId, input.server);
   const oauth = yield* Effect.serviceOption(McpClientOAuth.McpClientOAuth);
   const icons = yield* Effect.serviceOption(McpServerIcons.McpServerIcons);
 
@@ -141,6 +145,8 @@ const make = Effect.gen(function* () {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const signedIn = Effect.fn("McpSignIn.signedIn")(
     function* (server: string, target?: ProviderMcpSignInStartInput) {
+      // Settings grants can land before an attached thread has a provider-thread record.
+      if (Option.isSome(managed)) yield* managed.value.signedIn(server);
       yield* mcpSessions.clearStartupFailures(
         (entry) =>
           entry.name === server &&
@@ -330,7 +336,7 @@ const make = Effect.gen(function* () {
           return { authorizationUrl: started.success.authorizationUrl, signedInAt: null };
         }
         // T3 refused where the server sends its sign-in: nothing else may sign it in either.
-        if (started.failure.untrusted === true) {
+        if (started.failure.untrusted === true || folded(input)) {
           return yield* fail(input.server, started.failure.detail);
         }
         // T3 can't sign this one in; the agent's own sign-in still can, and then the server
@@ -338,6 +344,8 @@ const make = Effect.gen(function* () {
         const native = yield* resolve(input).pipe(Effect.option);
         if (Option.isNone(native)) return yield* fail(input.server, started.failure.detail);
       }
+      if (folded(input))
+        return yield* fail(input.server, `Start the sign-in to ${input.server} again.`);
       const { providerThread, mcpSignIn } = yield* resolve(input);
       owners.set(key, { owner: "agent" });
       const { authorizationUrl } = yield* mcpSignIn.start({
@@ -390,6 +398,7 @@ const make = Effect.gen(function* () {
   const connectSignedIn = Effect.fn("McpSignIn.connectSignedIn")(function* (
     input: ProviderMcpSignInStartInput,
   ) {
+    if (folded(input)) return;
     const routed = Option.isSome(gateway)
       ? yield* gateway.value.routes(input.threadId, input.server)
       : false;
@@ -424,6 +433,8 @@ const make = Effect.gen(function* () {
         yield* connectSignedIn(input);
         return { signedInAt: DateTime.formatIso(yield* DateTime.now) };
       }
+      if (folded(input))
+        return yield* fail(input.server, `Start the sign-in to ${input.server} again.`);
       const { providerThread, mcpSignIn } = yield* resolve(input);
       yield* mcpSignIn.complete({
         providerThread,
@@ -617,7 +628,9 @@ const make = Effect.gen(function* () {
     if (Option.isSome(gateway)) {
       const threads = yield* gateway.value.threadsOffering(input.server);
       yield* Effect.forEach(
-        threads,
+        threads.filter(
+          (threadId) => Option.isNone(managed) || !managed.value.folded(threadId, input.server),
+        ),
         (threadId) =>
           threadManagement.getThreadRecords(threadId, ["providerThreads"]).pipe(
             Effect.flatMap((records) =>

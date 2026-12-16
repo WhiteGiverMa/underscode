@@ -211,10 +211,14 @@ const makeHandler = Effect.gen(function* () {
       );
     };
 
-    // Startup failures live in Settings. Only a failed call mid-turn needs a chat prompt.
+    // CE discovers lazily: its first handshake can be part of a user-triggered call.
     const handshake = body === undefined || isHandshake(body);
+    const demanded =
+      route.managed && method === "POST" && request.headers["x-t3-mcp-trigger"] === "call";
     const signInRequired = Effect.sync(() => route.setSignInRequired(true)).pipe(
-      Effect.andThen(handshake ? Effect.void : notices.announce(scope.thread.threadId, name)),
+      Effect.andThen(
+        handshake && !demanded ? Effect.void : notices.announce(scope.thread.threadId, name),
+      ),
       Effect.as(
         refuse(401, "mcp_sign_in_required", `Sign in to ${name} in T3 Code, then try again.`),
       ),
@@ -252,6 +256,15 @@ const makeHandler = Effect.gen(function* () {
       const next = yield* whileRouted(oauth.accessToken(upstream, token.value));
       if (next === undefined) return revokedResponse;
       if (next.value === undefined || next.value === token.value) return yield* signInRequired;
+      if (
+        route.managed &&
+        body !== undefined &&
+        !handshake &&
+        Option.getOrUndefined(decodeMethod(new TextDecoder().decode(body)))?.method !== "tools/list"
+      ) {
+        // Refresh is safe, replaying an operation whose outcome is unknown is not.
+        return refuse(401, "mcp_token_refreshed", "Sign-in refreshed. Retry the call.");
+      }
       // Anything may have changed while the refresh waited.
       if (!(yield* authorized)) return revokedResponse;
       const retried = yield* whileRouted(send(next.value));

@@ -134,6 +134,44 @@ it("requires operate permission for tool updates even alongside a read-only chec
 });
 
 describe("RPC scope middleware", () => {
+  it.effect.each([
+    { scopes: [AuthSettingsWriteScope], missing: AuthProvidersManageScope },
+    { scopes: [AuthProvidersManageScope], missing: AuthSettingsWriteScope },
+  ])("guards PTC inventory and rejects a write missing $missing", ({ scopes, missing }) =>
+    Effect.gen(function* () {
+      const tested = [WS_METHODS.underscodePtcGet, WS_METHODS.underscodePtcUpdate] as const;
+      const group = WsRpcGroup.omit(
+        ...[...WsRpcGroup.requests.keys()].filter(
+          (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+            !(tested as ReadonlyArray<string>).includes(tag),
+        ),
+      );
+      const client = yield* RpcTest.makeClient(group).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            group.toLayerHandler(WS_METHODS.underscodePtcGet, () =>
+              Effect.die("unprotected inventory"),
+            ),
+            group.toLayerHandler(WS_METHODS.underscodePtcUpdate, () =>
+              Effect.die("unprotected write"),
+            ),
+            RpcAuthorization.layer(scopes),
+          ),
+        ),
+      );
+      if (missing === AuthProvidersManageScope) {
+        expect(yield* client[WS_METHODS.underscodePtcGet]({}).pipe(Effect.flip)).toMatchObject({
+          requiredPermission: missing,
+        });
+      }
+      expect(
+        yield* client[WS_METHODS.underscodePtcUpdate]({
+          expectedRevision: "0",
+          change: { type: "setEnabled", enabled: true },
+        }).pipe(Effect.flip),
+      ).toMatchObject({ _tag: "EnvironmentAuthorizationError", requiredPermission: missing });
+    }),
+  );
   const tested = [WS_METHODS.serverProbe, WS_METHODS.serverRetryResourceTelemetry] as const;
   const group = WsRpcGroup.omit(
     ...[...WsRpcGroup.requests.keys()].filter(

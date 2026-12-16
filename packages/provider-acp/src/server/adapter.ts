@@ -289,6 +289,7 @@ const ACP_PROMPT_TOOL_ACTIVITY_UPDATES: ReadonlySet<string> = new Set([
 ]);
 
 export interface AcpAdapterRuntimeInput {
+  readonly reportNativeMcp?: McpProviderSession.McpProviderSessionTools["reportNativeMcp"];
   readonly cwd: string;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy;
   readonly extraRoots?: ReadonlyArray<string>;
@@ -1304,6 +1305,7 @@ function negotiatedCapabilities(
 }
 
 interface AcpMcpContext {
+  readonly reportNativeMcp?: McpProviderSession.McpProviderSessionTools["reportNativeMcp"];
   readonly servers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly acpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
   readonly httpServers: ReadonlyArray<EffectAcpSchema.McpServer>;
@@ -1466,6 +1468,7 @@ export function acpMcpContext(
         : [],
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
+    ...(session.tools?.reportNativeMcp ? { reportNativeMcp: session.tools.reportNativeMcp } : {}),
     ...(bridgeToolExposure === undefined ? {} : { bridgeToolExposure }),
     processEnvironment: {
       // The thread id every process the agent starts inherits, so a tool run
@@ -1484,6 +1487,7 @@ export function acpMcpContext(
 
 function acpMcpActivation(context: AcpMcpContext) {
   return {
+    ...(context.reportNativeMcp ? { reportNativeMcp: context.reportNativeMcp } : {}),
     mcpServers: context.servers,
     acpMcpServers: context.acpServers,
     httpMcpServers: context.httpServers,
@@ -4202,6 +4206,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? {}
               : { extraRoots: input.runtimePolicy.workspace.extraRoots }),
             mcpServers: mcpContext.servers,
+            ...(mcpContext.reportNativeMcp ? { reportNativeMcp: mcpContext.reportNativeMcp } : {}),
             acpMcpServers: mcpContext.acpServers,
             httpMcpServers: mcpContext.httpServers,
             ...(mcpContext.processEnvironment === undefined

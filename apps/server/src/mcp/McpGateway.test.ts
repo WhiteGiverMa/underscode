@@ -764,6 +764,72 @@ it.live("ends routes and dispatches already waiting when the thread's route goes
   }).pipe(Effect.scoped),
 );
 
+it.live(
+  "only a verified managed demand announces an unsigned initialize and never replays a managed call",
+  () =>
+    Effect.gen(function* () {
+      const { route, services, gateway, upstream, servers, logs } = yield* setup;
+      const notices = Context.get(services, ProjectionStore.ProjectionStoreV2)
+        .getThreadRecords(threadA, ["turnItems"])
+        .pipe(
+          Effect.map((result) => result.turnItems.filter((item) => item.type === "system_notice")),
+        );
+      const { handler } = yield* handlerFor(services, { enabled: true, servers });
+      const path = "/mcp/up/logs";
+      const demand = { bearer: "session-a", headers: { "x-t3-mcp-trigger": "call" } };
+      yield* route();
+      yield* Context.get(services, McpClientOAuth.McpClientOAuth).signOut(logs);
+      assert.strictEqual((yield* call(handler, path, demand)).status, 401);
+      assert.deepStrictEqual(yield* notices, []);
+      const managed = (enabled: boolean) =>
+        gateway.route({
+          enabled,
+          providerInstanceId: claude,
+          threadId: threadA,
+          credentialId: "credential-a",
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer session-a",
+          tools: agentTools([logs], []),
+          managed: { folded: new Set(["logs"]), challenged: new Set() },
+        });
+      const off = yield* managed(false);
+      assert.strictEqual(off.disposition?.get("logs"), "gateway_required");
+      assert.isEmpty(off.servers);
+      const pending = yield* managed(true);
+      assert.strictEqual(pending.disposition?.get("logs"), "sign_in_required");
+      assert.isEmpty(pending.servers);
+      const invalid = yield* call(handler, path, { ...demand, bearer: "expired" });
+      assert.deepInclude(yield* Effect.promise(() => invalid.json()), {
+        error: "invalid_mcp_credential",
+      });
+      yield* call(handler, path, { bearer: "session-a" });
+      assert.deepStrictEqual(yield* notices, []);
+      const login = yield* call(handler, path, demand);
+      assert.strictEqual(login.status, 401);
+      assert.deepInclude(yield* Effect.promise(() => login.json()), {
+        error: "mcp_sign_in_required",
+      });
+      assert.deepInclude((yield* notices)[0] ?? {}, { mcpSignIn: { server: "logs" } });
+      yield* signIn(logs).pipe(Effect.provide(services));
+      yield* gateway.serverChanged("logs");
+      assert.strictEqual((yield* managed(true)).disposition?.get("logs"), "gateway");
+      assert.strictEqual((yield* call(handler, path, demand)).status, 200);
+      upstream.refused.add("first");
+      const result = yield* call(handler, path, {
+        ...demand,
+        body: rpc("tools/call", 2, { name: "write" }),
+      });
+      assert.strictEqual(result.status, 401);
+      assert.lengthOf(
+        upstream.hits.filter(({ body }) => body.includes("tools/call")),
+        1,
+      );
+      assert.isTrue(
+        upstream.hits.every(({ headers }) => headers["x-t3-mcp-trigger"] === undefined),
+      );
+    }).pipe(Effect.scoped),
+);
+
 it.live("asks for a sign-in when a routed grant is lost, and recovers without a restart", () =>
   Effect.gen(function* () {
     const { route, services, upstream, servers, logs, gateway } = yield* setup;
