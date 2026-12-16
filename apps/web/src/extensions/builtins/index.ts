@@ -1,6 +1,7 @@
 import type { ExtensionDefinition } from "../types";
 import { timelineBottomCollapseExtension } from "./timelineBottomCollapse";
 import { timelineFloatingDockExtension } from "./timelineFloatingDock";
+import { underscodePtcExtension } from "./underscodePtc";
 
 /**
  * Single authoritative list of built-in extension definitions assembled by the host.
@@ -10,4 +11,5 @@ import { timelineFloatingDockExtension } from "./timelineFloatingDock";
 export const BUILT_IN_EXTENSION_DEFINITIONS: ReadonlyArray<ExtensionDefinition> = [
   timelineFloatingDockExtension,
   timelineBottomCollapseExtension,
+  underscodePtcExtension,
 ];

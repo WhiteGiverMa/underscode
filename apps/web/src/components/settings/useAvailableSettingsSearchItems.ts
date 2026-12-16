@@ -28,19 +28,38 @@ export function useHasSecretProvidersEnvironment() {
   );
 }
 
+/** Any environment whose server supports underscode Code Mode (PTC). */
+export function useHasUnderscodePtcEnvironment() {
+  const { environments } = useEnvironments();
+  return environments.some(({ serverConfig }) => serverConfig?.underscodePtc === 1);
+}
+
+export function serverConfigSupportsToolsPage(
+  serverConfig: {
+    readonly underscodePtc?: 1;
+    readonly settings: {
+      readonly mcpGatewayEnabled: boolean;
+      readonly disabledAgentMcpServers: ReadonlyArray<string>;
+      readonly mcpServers: Readonly<Record<string, unknown>>;
+    };
+  } | null,
+): boolean {
+  return (
+    serverConfig !== null &&
+    (serverConfig.underscodePtc === 1 ||
+      serverConfig.settings.mcpGatewayEnabled ||
+      serverConfig.settings.disabledAgentMcpServers.length > 0 ||
+      Object.keys(serverConfig.settings.mcpServers).length > 0)
+  );
+}
+
 /** Keep Tools reachable after removal so the user can turn an agent's server back on. */
 export function useHasMcpGatewayEnvironment() {
   const { environments } = useEnvironments();
   const hasFailures = useAtomValue(hasMcpFailuresAtom);
   return (
     hasFailures ||
-    environments.some(
-      ({ serverConfig }) =>
-        serverConfig !== null &&
-        (serverConfig.settings.mcpGatewayEnabled ||
-          serverConfig.settings.disabledAgentMcpServers.length > 0 ||
-          Object.keys(serverConfig.settings.mcpServers).length > 0),
-    )
+    environments.some(({ serverConfig }) => serverConfigSupportsToolsPage(serverConfig))
   );
 }
 
@@ -76,6 +95,7 @@ export function useAvailableSettingsSearchItems() {
         environment.serverConfig.managedPolicy?.limits?.providers?.allowedDrivers === undefined,
     ) === true;
   const hasSecretProvidersEnvironment = useHasSecretProvidersEnvironment();
+  const hasUnderscodePtcEnvironment = useHasUnderscodePtcEnvironment();
   const hasMcpGatewayEnvironment = useHasMcpGatewayEnvironment();
   const hasThreadAutoSettlement =
     getThreadAutoSettlementSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
@@ -112,6 +132,7 @@ export function useAvailableSettingsSearchItems() {
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasSecretProvidersEnvironment,
+    hasUnderscodePtcEnvironment,
     hasMcpGatewayEnvironment,
   });
 }

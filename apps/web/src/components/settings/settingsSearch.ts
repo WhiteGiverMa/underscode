@@ -66,6 +66,8 @@ export interface SettingsSearchItem {
   readonly secretProvidersOnly?: boolean;
   /** Shown when Tools is available on a connected environment. */
   readonly mcpGatewayOnly?: boolean;
+  /** Shown when a connected environment supports underscode Code Mode (PTC). */
+  readonly underscodePtcOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -98,6 +100,7 @@ export interface SettingsSearchAvailability {
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
+  readonly hasUnderscodePtcEnvironment?: boolean;
   readonly hasMcpGatewayEnvironment?: boolean;
 }
 
@@ -1299,6 +1302,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("extensions plugins bottom boundary collapse off overflow always dock")],
   },
   {
+    id: "extension-underscode-ptc",
+    title: msg("Code Mode (PTC)"),
+    to: "/settings/extensions",
+    searchTerms: [msg("extensions plugins code mode ptc code engine underscode mcp fold pin")],
+  },
+  {
     id: "providers",
     title: msg("Providers"),
     to: "/settings/providers",
@@ -1351,6 +1360,16 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "scheduled-tasks",
     title: msg("Scheduled tasks"),
     to: "/settings/scheduled-tasks",
+  },
+  {
+    id: "underscode-ptc",
+    title: msg("Code Mode (PTC)"),
+    to: "/settings/tools",
+    scope: "environment",
+    underscodePtcOnly: true,
+    searchTerms: [
+      msg("code mode ptc code engine underscode fold pin direct mcp sandbox execute harness"),
+    ],
   },
   {
     id: "mcp-servers",
@@ -1953,6 +1972,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
+      (!item.underscodePtcOnly || availability.hasUnderscodePtcEnvironment === true) &&
       (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),
   );
 }
