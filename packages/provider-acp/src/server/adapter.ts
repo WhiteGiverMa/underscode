@@ -826,6 +826,8 @@ export interface AcpAdapterFlavor {
    * tool ends. With `deferFinalizeForBackgroundWork`, the turn stays open until then.
    */
   readonly toolOutlivesPrompt?: (toolCall: AcpToolCallState) => boolean;
+  /** Whether an active, awaited tool implies a reply is still due when a steer is queued. */
+  readonly toolBlocksSteer?: (toolCall: AcpToolCallState) => boolean;
   /**
    * Finalize a settled turn held only by running commands once the session has been silent for
    * `timeout`, so a command that never reports back cannot leave the thread in Working forever.
@@ -2152,7 +2154,10 @@ export type AcpSteerReceipt =
       readonly id: string;
       readonly snapshot: Readonly<Record<string, boolean>>;
     }
-  | { readonly state: "unknown" };
+  /** No native receipt to consult; the first dispatch can fall back to the next hop. */
+  | { readonly state: "unknown" }
+  /** Native evidence could not be verified. Neither a new hop nor settlement proves delivery. */
+  | { readonly state: "blocked" };
 
 type AcpSteerReceiptReader = (
   snapshot?: Readonly<Record<string, boolean>>,
@@ -4745,12 +4750,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const lastAssistantReply = (context: ActiveAcpTurn): ActiveTextSegment | null =>
           context.assistant.current ?? context.closingAssistantSegments.at(-1) ?? null;
 
-        const hasActiveForegroundTool = (context: ActiveAcpTurn): boolean =>
+        const hasActiveForegroundTool = (
+          context: ActiveAcpTurn,
+          isForeground?: (tool: AcpToolCallState) => boolean,
+        ): boolean =>
           [...context.tools.values()].some((tool) => {
             const status = toolStatus(tool.status);
             if (status !== "pending" && status !== "running" && status !== "waiting") return false;
             if (context.unawaitedToolCallIds.has(tool.toolCallId)) return false;
-            return flavor.toolOutlivesPrompt?.(tool) !== true;
+            return isForeground?.(tool) ?? flavor.toolOutlivesPrompt?.(tool) !== true;
           });
 
         const closeTextStreams = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
@@ -4815,12 +4823,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             confirmed &&= inFlight;
             if (confirmed && steer.receipt !== undefined) {
               const receipt = yield* steer.receipt(snapshot);
-              if (receipt.state !== "unknown") snapshot = receipt.snapshot;
               confirmed =
                 receipt.state === "unknown" ||
                 (receipt.state === "read" && !context.consumedSteerReceiptIds.has(receipt.id));
-              if (confirmed && receipt.state === "read")
+              if (confirmed && receipt.state === "read") {
+                snapshot = receipt.snapshot;
                 context.consumedSteerReceiptIds.add(receipt.id);
+              }
             }
             if (confirmed) {
               if (steer.pendingEmitted) {
@@ -4853,15 +4862,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 : steer.receipt === undefined
                   ? undefined
                   : yield* steer.receipt(snapshot);
-            if (receipt?.state === "unread") break;
-            if (receipt?.state === "read") {
-              if (context.consumedSteerReceiptIds.has(receipt.id)) break;
-              snapshot = receipt.snapshot;
-              context.consumedSteerReceiptIds.add(receipt.id);
-            } else {
+            if (receipt === undefined || receipt.state === "unknown") {
               if (count === 0) count = 1;
               break;
             }
+            if (receipt.state !== "read" || context.consumedSteerReceiptIds.has(receipt.id)) break;
+            snapshot = receipt.snapshot;
+            context.consumedSteerReceiptIds.add(receipt.id);
             count++;
           }
           if (count === 0) return;
@@ -13784,7 +13791,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                         existingReply !== null &&
                         existingReply.finalAnswer !== true &&
                         existingReply.text.trim().length > 0,
-                      hasActiveResponse: hasActiveForegroundTool(context),
+                      hasActiveResponse: hasActiveForegroundTool(context, flavor.toolBlocksSteer),
                     });
                     yield* Effect.annotateCurrentSpan({ "steer.boundary_action": decision });
                     if (decision === "finalize_prior_reply" && existingReply !== null) {

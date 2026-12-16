@@ -80,11 +80,20 @@ export function antigravityToolOutlivesPrompt(toolCall: AcpToolCallState): boole
   return antigravityCommandOutlivesPrompt(toolCall);
 }
 
+function isAntigravityDaemon(toolCall: AcpToolCallState): boolean {
+  const input = toolCall.data.rawInput;
+  return toolCall.kind === "execute" && Predicate.isObject(input) && input.IsDaemon === true;
+}
+
 /** A non-daemon command the agent awaits; unlike a schedule, it reports progress while it runs. */
 export function antigravityCommandOutlivesPrompt(toolCall: AcpToolCallState): boolean {
   if (toolCall.title !== undefined && ANTIGRAVITY_SCHEDULE_TITLES.has(toolCall.title)) return false;
-  const input = toolCall.data.rawInput;
-  return toolCall.kind === "execute" && !(Predicate.isObject(input) && input.IsDaemon === true);
+  return toolCall.kind === "execute" && !isAntigravityDaemon(toolCall);
+}
+
+/** A daemon neither holds the prompt for a future wake nor owes a foreground reply. */
+export function antigravityToolBlocksSteer(toolCall: AcpToolCallState): boolean {
+  return !isAntigravityDaemon(toolCall) && !antigravityToolOutlivesPrompt(toolCall);
 }
 
 /** Native questions share the permission method, but their choices are not approvals. */
@@ -1663,6 +1672,9 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
       if (update.sessionUpdate === "usage_update") {
         const signature = `${update.used}:${update.size}`;
         if (hop?.usage?.signature === signature) return "none";
+        // A text-ending answer may have arrived after the tool hop's accounting. Capture it
+        // before clearing message continuity for the next distinct usage.
+        const endsInText = message && !message.anchored;
         if (hop?.usage) message = undefined;
         // A second distinct receipt can be the first evidence of a thoughtless hop.
         // Accounting alone never moves a row; wait for that hop's first visible effect.
@@ -1671,7 +1683,7 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
         if (hasPendingSteers) return closing === cut?.after ? "mark_reply_complete" : "none";
         // Once the deferred steer has been consumed, seal its first text-ending
         // answer before a later background wake can fold it into tool narration.
-        if (cut && closing.streamedText && message && !message.anchored) {
+        if (cut && endsInText) {
           closing.usage.finalizedSteer = true;
           cut = undefined;
           return "finalize_reply";
@@ -1716,7 +1728,8 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
         const anchored =
           hasPendingSteers &&
           (!hop || !!hop.usage) &&
-          (steerReceipt === "unread" || steerReceipt === "unknown");
+          steerReceipt !== undefined &&
+          steerReceipt !== "read";
         const changedMessage = id && message?.id && id !== message.id;
         message = { id: id ?? null, anchored };
         if (anchored) {

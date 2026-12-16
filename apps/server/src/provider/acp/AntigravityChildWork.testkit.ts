@@ -21,20 +21,22 @@ const varint = (value: number): number[] => {
 };
 const field = (number: number, value: string | Uint8Array) => {
   const bytes = typeof value === "string" ? new TextEncoder().encode(value) : value;
-  return [...varint(number * 8 + 2), ...varint(bytes.length), ...bytes];
+  return Buffer.concat([Buffer.from([...varint(number * 8 + 2), ...varint(bytes.length)]), bytes]);
 };
-const proto = (...parts: number[][]) => Uint8Array.from(parts.flat());
+const proto = (...parts: Uint8Array[]) => Buffer.concat(parts);
 const toolCall = (id: string) => proto(field(1, id), field(2, "invoke_subagent"));
 
-// agy 1.5 writes the user text inside Step.user_input (19), alongside rendered context.
-export const userStepPayload = (body: string) =>
-  Buffer.from(
-    proto(
-      [8, 14, 32, 3],
-      field(5, proto(field(1, "metadata"))),
-      field(19, proto(field(2, body), field(3, "rendered"), field(12, "context"))),
-    ),
+// Step.user_input (19) holds the exact response (2) alongside context and ImageData (5).
+export const userStepPayload = (body: string, imageBytes = 0) => {
+  const image = imageBytes
+    ? field(5, proto(field(1, Buffer.alloc(imageBytes).toString("base64")), field(2, "image/png")))
+    : Buffer.alloc(0);
+  return proto(
+    Buffer.from([8, 14, 32, 3]),
+    field(5, proto(field(1, "metadata"))),
+    field(19, proto(field(2, body), field(3, "rendered"), image, field(12, "context"))),
   ).toString("base64");
+};
 
 export const deliveredStep = {
   step_index: 87,
@@ -84,7 +86,7 @@ export const invokeStep = (input: {
   readonly children: ReadonlyArray<{ readonly id: string; readonly logUri: string }>;
 }) =>
   proto(
-    [...varint(1 * 8), ...varint(127)],
+    Buffer.from([...varint(1 * 8), ...varint(127)]),
     field(5, proto(field(4, toolCall(input.callId)))),
     field(
       143,
