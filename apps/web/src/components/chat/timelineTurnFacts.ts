@@ -1,7 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import { msg } from "gt-react";
 import {
-  createSubagentWakeMatcher,
   isLiveSubagentTurnItem,
   waitingOnSubagentsLabel,
 } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -666,7 +665,6 @@ type TurnAgents = {
   readonly ids: string[];
   readonly running: string[];
   readonly settled: string[];
-  readonly wakeEntries: Set<string>;
   live: number;
 };
 
@@ -680,7 +678,6 @@ function deriveTurnAgents(
   input: MessagesTimelineRowsInput,
   unsettledRunId: RunId | null,
   runlessWorkActive: boolean,
-  failedRunIds: ReadonlySet<RunId>,
   superseded: Set<string>,
 ) {
   const hidden = new Set<string>();
@@ -692,66 +689,19 @@ function deriveTurnAgents(
     return { hidden, disclosures, working };
   }
   const groups = new Map<string, TurnAgents>();
-  const wakes = createSubagentWakeMatcher();
-  const wakeTargets = new Map<RunId, RunId>();
-  const answers = new Map<RunId, string>();
-  let previous: RunId | null = null;
   let runlessKey = "runless";
-  const separate = new Set(failedRunIds);
-  if (unsettledRunId !== null) separate.add(unsettledRunId);
-  if (input.latestRun && input.latestRun.status !== "completed")
-    separate.add(input.latestRun.runId);
-  for (const entry of entries) {
-    if (entry.kind === "message" && entry.message.streaming && entry.message.runId) {
-      separate.add(entry.message.runId);
-    }
-    if (entry.kind === "event") {
-      const item = entry.projectedItem.item;
-      if (item.type === "run_interrupt_result" && item.runId) separate.add(item.runId);
-    }
-  }
   for (const entry of entries) {
     if (entry.kind === "message" && entry.message.role === "user") {
-      // A new instruction, including a steer, ends the adjacent wake chain.
-      previous = null;
       runlessKey = `runless:${entry.id}`;
       continue;
     }
-    const item = entry.kind === "event" ? entry.projectedItem.item : undefined;
-    const ownRun = item?.runId ?? timelineEntryRunId(entry);
-    if (entry.kind === "work" && entry.entry.itemType === "notification") {
-      const notice = entry.entry.projectedItem?.item;
-      if (
-        previous &&
-        ownRun &&
-        ownRun !== previous &&
-        groups.has(previous) &&
-        !separate.has(previous) &&
-        !separate.has(ownRun) &&
-        notice?.type === "notification" &&
-        notice.outcome === "completed" &&
-        wakes.matches(notice, previous)
-      ) {
-        wakeTargets.set(ownRun, previous);
-        if (notice.source.kind === "delegated_task")
-          groups.get(previous)!.wakeEntries.add(entry.id);
-      }
-    }
-    const run: RunId | null = ownRun === null ? null : (wakeTargets.get(ownRun) ?? ownRun);
-    if (run) previous = run;
-    if (entry.kind === "message" && run && entry.message.role === "assistant") {
-      const prior = answers.get(run);
-      if (run !== ownRun && prior && !entry.message.streaming) {
-        groups.get(run)?.wakeEntries.add(prior);
-      }
-      if (!isTimelineEntryRequiredVisible(entry)) answers.set(run, entry.id);
-    }
-    if (item?.type !== "subagent") continue;
-    const key = run ?? runlessKey;
-    if (run && item.status === "completed") wakes.record(item, run);
+    if (entry.kind !== "event") continue;
+    const item = entry.projectedItem.item;
+    if (item.type !== "subagent") continue;
+    const key = item.runId ?? runlessKey;
     let group = groups.get(key);
     if (!group) {
-      group = { ids: [], running: [], settled: [], wakeEntries: new Set(), live: 0 };
+      group = { ids: [], running: [], settled: [], live: 0 };
       groups.set(key, group);
     }
     const live = isLiveSubagentTurnItem(item);
@@ -802,10 +752,9 @@ function deriveTurnAgents(
       false,
     );
     const ordinary = [...group.running, ...group.settled];
-    const count = Math.max(0, ordinary.length - INLINE_AGENT_LIMIT) + group.wakeEntries.size;
+    const count = Math.max(0, ordinary.length - INLINE_AGENT_LIMIT);
     if (collapsed || !expanded) {
       for (const id of ordinary.slice(collapsed ? 0 : INLINE_AGENT_LIMIT)) hidden.add(id);
-      for (const id of group.wakeEntries) hidden.add(id);
     }
     if (!collapsed && count > 0) {
       const last = group.ids.findLast((id) => !hidden.has(id));
@@ -1429,7 +1378,6 @@ export function deriveTimelineTurnFacts(
     input,
     unsettledRunId,
     runlessWorkActive,
-    failedRunIds,
     collapsedSupersededEntryIds,
   );
   const revertTurnCountByUserMessageId = input.supportsConversationRollback

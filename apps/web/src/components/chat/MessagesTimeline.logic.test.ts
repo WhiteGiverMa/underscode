@@ -33,6 +33,7 @@ import {
   replaceStreamingMessageRows,
   workEntryDisplayLabel,
   workEntryIsVisibleInGroup,
+  type MessagesTimelineRow,
 } from "./MessagesTimeline.logic";
 import { createTimelineDisclosureState } from "./timelineDisclosureStore";
 import { resolveTimelineDetailPolicy } from "./transcriptPolicy";
@@ -1156,6 +1157,35 @@ describe.each([false, true])(
   "subagent and terminal projection with request cards = %s",
   (timelineRequestCards) => {
     const detailPolicy = resolveTimelineDetailPolicy({ timelineRequestCards });
+    const visibleEntryIds = (rows: ReadonlyArray<MessagesTimelineRow>): string[] => {
+      const ids: string[] = [];
+      const appendHop = (hop: Extract<MessagesTimelineRow, { kind: "request-hop" }>) => {
+        ids.push(...(hop.thought?.entries.map((entry) => entry.id) ?? []));
+        ids.push(...hop.tools.map((entry) => entry.id));
+        if (hop.reply) ids.push(hop.reply.id);
+      };
+      for (const row of rows) {
+        if (row.kind === "event") {
+          ids.push(...(row.subagents ?? [row.projectedItem]).map(({ item }) => item.id));
+        } else if (row.kind === "message") {
+          ids.push(row.id);
+        } else if (row.kind === "request-hop") {
+          appendHop(row);
+        } else if (row.kind === "request-turn-group") {
+          for (const item of row.items ?? row.hops.map((hop) => ({ kind: "hop" as const, hop }))) {
+            if (item.kind === "hop") appendHop(item.hop);
+            else ids.push(item.reply.id);
+          }
+        } else if ("flatBlockItems" in row && row.flatBlockItems) {
+          for (const item of row.flatBlockItems) {
+            ids.push(item.kind === "work" ? item.entry.id : item.id);
+          }
+        } else if ("groupedEntries" in row && row.groupedEntries) {
+          ids.push(...row.groupedEntries.map((entry) => entry.id));
+        }
+      }
+      return ids;
+    };
     it("counts delegate_task children while their delegation rows trail the run", () => {
       const runId = RunId.make("delegate-waiting-run");
       const child = (id: string): TimelineEntry => ({
@@ -1319,7 +1349,7 @@ describe.each([false, true])(
     });
 
     it.each([false, true])(
-      "folds settled subagent wakes into the response that launched them, working=%s",
+      "keeps two subagent cards and multi-wake process entries in chronological order, working=%s",
       (isWorking) => {
         const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
         const work = (
@@ -1352,21 +1382,15 @@ describe.each([false, true])(
               : {}),
           },
         });
-        const answer = (id: string, run: string, second: number) => ({
-          kind: "message" as const,
-          id,
-          createdAt: time(second),
-          message: {
-            id: MessageId.make(id),
-            role: "assistant" as const,
+        const answer = (id: string, run: string, second: number) =>
+          makeTimelineMessageEntry({
+            id,
+            role: "assistant",
             text: id,
             runId: RunId.make(run),
             createdAt: time(second),
-            updatedAt: time(second),
-            streaming: false,
-          },
-        });
-        const present = (intervening: TimelineEntry[] = [], failed = false, expanded = false) =>
+          });
+        const project = (expanded: boolean) =>
           deriveMessagesTimelineRows({
             timelineEntries: [
               work("launch-tools", "initial", 1),
@@ -1375,7 +1399,13 @@ describe.each([false, true])(
                 id: `child-${subagentId}`,
                 createdAt: time(2),
                 projectedItem: {
-                  item: { type: "subagent", runId: "initial", subagentId, status: "completed" },
+                  item: {
+                    id: `child-${subagentId}`,
+                    type: "subagent",
+                    runId: "initial",
+                    subagentId,
+                    status: "completed",
+                  },
                 } as never,
               })),
               answer("launched", "initial", 5),
@@ -1383,14 +1413,13 @@ describe.each([false, true])(
               work("monitor-notice", "wake-a", 21, "monitor"),
               work("read-a", "wake-a", 22),
               answer("ack-a", "wake-a", 25),
-              ...intervening,
               work("wake-b", "wake-b", 40, "delegated_task"),
               work("read-b", "wake-b", 41),
               ...(!isWorking ? [answer("summary", "wake-b", 45)] : []),
             ],
             latestRun: {
               runId: RunId.make("wake-b"),
-              status: isWorking ? "running" : failed ? "failed" : "completed",
+              status: isWorking ? "running" : "completed",
               startedAt: time(40),
               completedAt: isWorking ? null : time(45),
             },
@@ -1403,37 +1432,106 @@ describe.each([false, true])(
             turnDiffSummaries: [],
             supportsConversationRollback: false,
           });
-        const rows = present();
-        const visibleIds = (entries: typeof rows) =>
-          entries.flatMap((row) =>
-            "groupedEntries" in row && row.groupedEntries
-              ? row.groupedEntries.map((entry) => entry.id)
-              : [row.id],
-          );
-        const ids = visibleIds(rows);
-        expect(ids).toContain("monitor-notice");
-        expect(ids).not.toContain("launched");
-        expect(ids).not.toContain("wake-a");
-        if (isWorking) {
-          expect(ids).toContain("ack-a");
-          expect(ids).toContain("wake-b");
-        } else {
-          expect(ids).not.toContain("ack-a");
-          expect(ids).not.toContain("wake-b");
-          expect(ids).toContain("summary");
-          const intervening = answer("question", "other", 30);
-          const separated = visibleIds(
-            present([
-              { ...intervening, message: { ...intervening.message, role: "user" } },
-              answer("unrelated", "other", 31),
-            ]),
-          );
-          expect(separated).toContain("unrelated");
-          expect(separated).toContain("wake-b");
-          expect(visibleIds(present([], true))).toContain("wake-b");
-          expect(visibleIds(present([], false, true))).toContain("ack-a");
-        }
+        const expected = [
+          "child-wake-a",
+          "child-wake-b",
+          "launched",
+          "wake-a",
+          "monitor-notice",
+          "read-a",
+          "ack-a",
+          "wake-b",
+          "read-b",
+          ...(!isWorking ? ["summary"] : []),
+        ];
+        const expectedIds = new Set(expected);
+        const rows = project(false);
+        const ids = visibleEntryIds(rows);
+        expect(ids.filter((id) => expectedIds.has(id))).toEqual(expected);
+        expect(rows.some((row) => row.kind === "event" && row.agentDisclosure !== undefined)).toBe(
+          false,
+        );
+        expect(visibleEntryIds(project(true)).filter((id) => expectedIds.has(id))).toEqual(
+          expected,
+        );
       },
     );
+
+    it("folds only subagent cards beyond the inline limit without hiding downstream wake entries", () => {
+      const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
+      const child = (id: string): TimelineEntry => ({
+        kind: "event",
+        id: `child-${id}`,
+        createdAt: time(2),
+        projectedItem: {
+          item: {
+            id: `child-${id}`,
+            type: "subagent",
+            runId: "initial",
+            subagentId: id,
+            status: "completed",
+          },
+        } as never,
+      });
+      const answer = (id: string, run: string, second: number) =>
+        makeTimelineMessageEntry({
+          id,
+          role: "assistant",
+          text: id,
+          runId: RunId.make(run),
+          createdAt: time(second),
+        });
+      const notice = (id: string, run: string, second: number, taskId: string) =>
+        makeTimelineWorkEntry({
+          id,
+          createdAt: time(second),
+          label: id,
+          tone: "info",
+          entry: {
+            runId: RunId.make(run),
+            itemType: "notification",
+            projectedItem: {
+              item: {
+                type: "notification",
+                runId: RunId.make(run),
+                source: { kind: "delegated_task", taskIds: [taskId] },
+                outcome: "completed",
+              },
+            } as never,
+          },
+        });
+      const rows = deriveMessagesTimelineRows({
+        timelineEntries: [
+          ...["a", "b", "c", "d"].map(child),
+          answer("launched", "initial", 5),
+          notice("wake-a", "wake-a", 20, "a"),
+          answer("ack-a", "wake-a", 25),
+          notice("wake-b", "wake-b", 40, "b"),
+          answer("summary", "wake-b", 45),
+        ],
+        latestRun: {
+          runId: RunId.make("wake-b"),
+          status: "completed",
+          startedAt: time(40),
+          completedAt: time(45),
+        },
+        detailPolicy,
+        isWorking: false,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+      const ids = visibleEntryIds(rows);
+      expect(ids.filter((id) => id.startsWith("child-"))).toEqual([
+        "child-a",
+        "child-b",
+        "child-c",
+      ]);
+      expect(rows.find((row) => row.kind === "event")).toMatchObject({
+        agentDisclosure: { groupId: "agents:initial", count: 1, expanded: false },
+      });
+      const downstream = ["launched", "wake-a", "ack-a", "wake-b", "summary"];
+      const downstreamIds = new Set(downstream);
+      expect(ids.filter((id) => downstreamIds.has(id))).toEqual(downstream);
+    });
   },
 );
