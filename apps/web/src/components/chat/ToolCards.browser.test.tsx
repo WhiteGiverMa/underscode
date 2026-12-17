@@ -425,66 +425,84 @@ describe("ToolCards", () => {
     expect(screen.getByRole("button", { name: "Output 6 lines" })).toBeTruthy();
   });
 
-  it("renders managed safe trace DTOs with expandable fs/search/sh/mcp rows and elevated surface for code-engine and legacy underscode-ce", async () => {
+  it("renders managed safe trace DTOs with expandable fs/search/sh/mcp rows, startMs details, top-level ok status, and elevated surface", async () => {
     const managedTraces = [
       {
         seq: 1,
+        wave: 1,
         capability: "fs.read",
         target: "apps/web/src/components/chat/CodeEngineToolCard.tsx",
-        operation: "read",
         startLine: 1,
         endLine: 60,
         bytes: 2048,
         status: "ok",
+        startMs: 1,
         durationMs: 4,
       },
       {
         seq: 2,
+        wave: 1,
         capability: "fs.write",
         target: "apps/web/package.json",
         bytes: 48,
         contentBytes: 1520,
         status: "ok",
+        startMs: 5,
         durationMs: 1,
       },
       {
         seq: 3,
+        wave: 1,
         capability: "search.rg",
-        target: "isCodeEngineExecTool",
+        target: "@extra/src",
+        bytes: 0,
         status: "ok",
+        startMs: 6,
         durationMs: 8,
       },
       {
         seq: 4,
+        wave: 2,
         capability: "sh.run",
         program: "git",
-        shell: "pwsh",
+        bytes: 128,
+        exitCode: 0,
         status: "ok",
+        startMs: 14,
         durationMs: 15,
       },
       {
         seq: 5,
+        wave: 2,
         capability: "mcp.call",
         server: "github",
         tool: "list_issues",
+        bytes: 310,
         status: "ok",
+        startMs: 29,
         durationMs: 32,
       },
       {
         seq: 6,
+        wave: 3,
         capability: "tasks.status",
         taskName: "dev-server",
         taskStatus: "failed",
         exitCode: 1,
         bytes: 84,
         status: "ok",
+        startMs: 61,
         durationMs: 3,
       },
       {
         seq: 7,
+        wave: 3,
         capability: "fs.read",
+        target: ".env",
+        bytes: 0,
         kind: "PolicyDenied",
         status: "error",
+        startMs: 64,
         durationMs: 2,
       },
     ];
@@ -501,8 +519,6 @@ describe("ToolCards", () => {
             "[ptc ok | 7 host ops | 65ms | trace:0123456789abcdef | truncated; 128 bytes omitted]\n\nResult:\ndone",
           metadata: {
             ptc: {
-              found: true,
-              traceId: "0123456789abcdef",
               status: "ok",
               durationMs: 65,
               truncated: true,
@@ -528,9 +544,12 @@ describe("ToolCards", () => {
 
       const rowSurface = screen.container.querySelector<HTMLElement>("[data-card-surface]");
       expect(rowSurface?.getAttribute("data-card-surface"), toolName).toBe("elevated");
-      expect(screen.container.querySelector("[data-code-engine-summary]")?.textContent).toBe(
-        "19 ops · 65ms",
+      const summaryBadge = screen.container.querySelector<HTMLElement>(
+        "[data-code-engine-summary]",
       );
+      expect(summaryBadge?.textContent).toBe("19 ops · 65ms");
+      // Top-level status: "ok" must keep the overall card healthy even with a caught child error.
+      expect(summaryBadge?.getAttribute("data-failed")).toBeNull();
       expect(
         screen.container
           .querySelector("[data-code-engine-tool-card]")
@@ -543,38 +562,77 @@ describe("ToolCards", () => {
       );
       expect(toggles).toHaveLength(7);
 
+      const allParamsText = () =>
+        Array.from(screen.container.querySelectorAll("[data-code-engine-trace-params]"))
+          .map((el) => el.textContent ?? "")
+          .join("\n");
+
+      const fsReadToggle = toggles.find((btn) =>
+        btn.textContent?.includes("CodeEngineToolCard.tsx"),
+      )!;
+      await fsReadToggle.click();
+      await vi.waitFor(() => {
+        const text = allParamsText();
+        expect(text).toContain("startLine:");
+        expect(text).toContain("endLine:");
+        expect(text).toContain("startMs:");
+        expect(text).toContain("1ms");
+      });
+
       const fsWriteToggle = toggles.find((btn) =>
         btn.textContent?.includes("apps/web/package.json"),
       )!;
       await fsWriteToggle.click();
       await vi.waitFor(() => {
-        const paramsText = screen.container.querySelector(
-          "[data-code-engine-trace-params]",
-        )?.textContent;
-        expect(paramsText).toContain("contentBytes:");
-        expect(paramsText).toContain("1520");
+        const text = allParamsText();
+        expect(text).toContain("contentBytes:");
+        expect(text).toContain("1520");
+      });
+
+      const searchToggle = toggles.find((btn) => btn.textContent?.includes("search.rg"))!;
+      expect(searchToggle.textContent).toContain("path=@extra/src");
+      expect(searchToggle.textContent).not.toContain("pattern=");
+      await searchToggle.click();
+      await vi.waitFor(() => {
+        const text = allParamsText();
+        expect(text).toContain("path:");
+        expect(text).toContain("@extra/src");
+        expect(text).toContain("6ms");
+      });
+
+      const shRunToggle = toggles.find((btn) => btn.textContent?.includes("sh.run"))!;
+      expect(shRunToggle.textContent).toContain("program=git");
+      await shRunToggle.click();
+      await vi.waitFor(() => {
+        const text = allParamsText();
+        expect(text).toContain("program:");
+        expect(text).toContain("git");
+        expect(text).toContain("14ms");
+      });
+
+      const mcpToggle = toggles.find((btn) => btn.textContent?.includes("github.list_issues"))!;
+      expect(mcpToggle.textContent).not.toContain("server=github");
+      expect(mcpToggle.textContent).not.toContain("tool=list_issues");
+      expect(mcpToggle.textContent).toContain("bytes=310");
+      await mcpToggle.click();
+      await vi.waitFor(() => {
+        const text = allParamsText();
+        expect(text).toContain("server:");
+        expect(text).toContain("github");
+        expect(text).toContain("tool:");
+        expect(text).toContain("list_issues");
+        expect(text).toContain("29ms");
       });
 
       const taskToggle = toggles.find((btn) => btn.textContent?.includes("dev-server"))!;
       expect(taskToggle.textContent).toContain("tasks.status");
       await taskToggle.click();
       await vi.waitFor(() => {
-        const allParamsText = Array.from(
-          screen.container.querySelectorAll("[data-code-engine-trace-params]"),
-        )
-          .map((el) => el.textContent ?? "")
-          .join("\n");
-        expect(allParamsText).toContain("taskStatus:");
-        expect(allParamsText).toContain("failed");
-        expect(allParamsText).toContain("exitCode:");
+        const text = allParamsText();
+        expect(text).toContain("taskStatus:");
+        expect(text).toContain("failed");
+        expect(text).toContain("exitCode:");
       });
-
-      const shRunToggle = toggles.find((btn) => btn.textContent?.includes("sh.run"))!;
-      expect(shRunToggle.textContent).toContain("pwsh");
-      expect(shRunToggle.textContent).toContain("git");
-
-      const mcpToggle = toggles.find((btn) => btn.textContent?.includes("github.list_issues"))!;
-      expect(mcpToggle).toBeTruthy();
 
       const errorToggle = screen.container.querySelector<HTMLButtonElement>(
         '[data-code-engine-trace][data-status="error"] [data-code-engine-trace-toggle]',
@@ -593,5 +651,44 @@ describe("ToolCards", () => {
           ?.textContent,
       ).toBe("done");
     }
+  });
+
+  it("renders top-level managed failure summary when compile fails with zero traces and empty output", async () => {
+    const entry = workEntry(
+      codeEngineItem([], {
+        toolName: "code-engine.exec",
+        output: "",
+        metadata: {
+          ptc: {
+            status: "error",
+            durationMs: 0,
+            traces: [],
+            truncated: false,
+            omittedTraces: 0,
+            kind: "CompileError",
+            error: "unexpected token",
+          },
+        },
+      }),
+    );
+
+    await using screen = await render(
+      <TimelineRowCtx value={ROW_CONTEXT}>
+        <TimelineToolCard
+          entry={entry}
+          density="regular"
+          disclosureKey={`${entry.id}:compile-error`}
+          defaultExpanded={true}
+          readOnly={false}
+        />
+      </TimelineRowCtx>,
+      { router: false },
+    );
+
+    const summaryBadge = screen.container.querySelector<HTMLElement>("[data-code-engine-summary]");
+    expect(summaryBadge?.getAttribute("data-failed")).toBe("true");
+    expect(
+      screen.container.querySelector<HTMLElement>("[data-code-engine-inline-output]")?.textContent,
+    ).toBe("[CompileError] unexpected token");
   });
 });

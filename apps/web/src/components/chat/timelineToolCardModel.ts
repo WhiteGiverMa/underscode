@@ -27,6 +27,7 @@ import {
 } from "./TimelineWorkEntryRow.logic";
 import type { TimelineWorkEntry } from "./timelineRowContext";
 import { failedToolIconClassName } from "./TimelineToolActivityIcon";
+import { hasExpandableCodeEnginePtc } from "./CodeEngineToolCard.logic";
 import { inspectorHasDetail, inspectorRepeatsLabel } from "./V2ItemInspector.logic";
 
 export type TimelineToolCardDensity = "compact" | "regular";
@@ -126,24 +127,14 @@ export function canToolCardExpand(
   },
 ): boolean {
   const resolve = options.resolve ?? mSource;
-  const { item, viewedImagePath, payload, plainOutput, showsPlainToolOutput } = deriveEntryFacts(
+  const { item, viewedImagePath, plainOutput, showsPlainToolOutput } = deriveEntryFacts(
     entry,
     options.workspaceRoot,
   );
 
   if (isCodeEngineToolCardEntry(entry)) {
-    const metadata =
-      item?.type === "dynamic_tool"
-        ? (item.metadata ?? (payload?.type === "dynamic_tool" ? payload.metadata : undefined))
-        : payload?.type === "dynamic_tool"
-          ? payload.metadata
-          : undefined;
-    const ptc = metadata?.ptc;
-    const traces =
-      typeof ptc === "object" && ptc !== null
-        ? (ptc as Readonly<Record<string, unknown>>).traces
-        : metadata?.toolCalls;
-    if (Array.isArray(traces) && traces.length > 0) return true;
+    if (entry.projectedItem === undefined) return false;
+    if (hasExpandableCodeEnginePtc(entry.projectedItem.item)) return true;
   }
   if (item !== undefined && inspectorRepeatsLabel(item, options.target)) {
     return options.expanded === true || options.labelCutOff === true;

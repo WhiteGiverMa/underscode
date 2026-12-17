@@ -2,7 +2,6 @@ import type { SyntaxToken } from "@t3tools/client-runtime/work-log/embedded-scri
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { isCodeEngineExecTool } from "@t3tools/shared/toolActivity";
-import { extractCodeEnginePtcMetadata } from "@t3tools/shared/toolOutput";
 import { turnItemNeedsDetailFetch } from "@t3tools/client-runtime/work-log/item-detail";
 import { useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronRightIcon, CircleAlertIcon, LoaderCircleIcon } from "lucide-react";
@@ -38,492 +37,42 @@ import {
   ToolCardHeaderIcon,
 } from "./TimelineToolCardHeader";
 import { ToolOutputImages, useFetchedTurnItem } from "./V2ItemInspector";
+import {
+  cleanCodeEngineOutputText,
+  codeEngineCodeFromInput,
+  countCodeEngineLines,
+  deriveCodeEngineTraceInlineParams,
+  deriveCodeEngineTraceParams,
+  formatCodeEngineFailureSummary,
+  formatCodeEngineTraceInlineParams,
+  formatCodeEngineTraceName,
+  isCodeEngineExecutionFailed,
+  isShellTraceCapability,
+  parseCodeEnginePtcMetadata,
+  ptcForItem,
+  type CodeEnginePtcMetadata,
+  type CodeEngineTrace,
+  type TraceStatus,
+} from "./CodeEngineToolCard.logic";
+
+export {
+  cleanCodeEngineOutputText,
+  codeEngineCodeFromInput,
+  countCodeEngineLines,
+  deriveCodeEngineTraceInlineParams,
+  deriveCodeEngineTraceParams,
+  formatCodeEngineFailureSummary,
+  formatCodeEngineTraceInlineParams,
+  formatCodeEngineTraceName,
+  isCodeEngineExecutionFailed,
+  parseCodeEnginePtcMetadata,
+  type CodeEnginePtcMetadata,
+  type CodeEngineTrace,
+};
 
 export const CODE_ENGINE_TOOL_CARD_PRIORITY = 200;
 
 const DEFAULT_VISIBLE_TRACES = 10;
-const MAX_INLINE_PARAM_VALUE_CHARS = 96;
-
-const EXTERNAL_CALL_CAPABILITIES = new Set(["mcp.call", "tools.call", "host.call"]);
-const SAFE_DTO_INPUT_KEYS = [
-  "operation",
-  "op",
-  "server",
-  "tool",
-  "executable",
-  "program",
-  "taskName",
-  "taskStatus",
-  "startLine",
-  "endLine",
-  "line",
-  "lines",
-  "lineCount",
-  "offset",
-  "limit",
-  "bytes",
-  "contentBytes",
-  "byteCount",
-  "sizeBytes",
-  "exitCode",
-] as const;
-const PRIMARY_TARGET_PARAM_KEYS = new Set([
-  "path",
-  "file",
-  "target",
-  "pattern",
-  "command",
-  "commands",
-  "executable",
-  "program",
-  "taskName",
-  "query",
-  "ref",
-  "name",
-  "key",
-  "cwd",
-  "args",
-]);
-const PTC_ANY_HEADER_PATTERN = /^\s*\[ptc\s+[^|\]]+\|[^\]]*\]/i;
-const PTC_OK_HEADER_LINE_PATTERN = /^\s*\[ptc\s+ok\s*\|[^\]]*\](?:\s*(?:\r?\n)+|\s*$)/i;
-const PTC_HEADER_TRACE_SEGMENT_PATTERN =
-  /^(\s*\[ptc\s+[^\]\r\n]*?)\s*\|\s*trace:[0-9a-f]{16}(?=\s*(?:\]|\|))/i;
-const SOLE_RESULT_PREFIX_PATTERN = /^Result:\r?\n/;
-const LOGS_AND_RESULT_SPLIT_PATTERN = /^(Logs:\r?\n[\s\S]*?\r?\n\r?\nResult:\r?\n)([\s\S]+)$/;
-const MAX_OUTPUT_UNWRAP_DEPTH = 3;
-const MAX_PRETTY_JSON_CHARS = 256 * 1024;
-
-type TraceStatus = "success" | "error" | "running";
-
-export interface CodeEngineTrace {
-  readonly seq: number | null;
-  readonly capability: string;
-  readonly target: string;
-  readonly input: Readonly<Record<string, unknown>> | null;
-  readonly durationMs: number | null;
-  readonly status: TraceStatus;
-  readonly wave: number | null;
-  readonly shell: string | null;
-  readonly cwd: string | null;
-  readonly kind: string | null;
-  readonly error: string | null;
-}
-
-export interface CodeEnginePtcMetadata {
-  readonly durationMs: number | null;
-  readonly traces: ReadonlyArray<CodeEngineTrace>;
-  readonly omittedTraces: number;
-  readonly truncated?: boolean;
-  readonly opCount?: number;
-  readonly failed?: boolean;
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function stringValue(value: unknown): string | null {
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
-}
-
-function numberValue(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
-}
-
-function recordValue(value: unknown): Readonly<Record<string, unknown>> | null {
-  if (!isRecord(value)) return null;
-  return Object.keys(value).length > 0 ? value : null;
-}
-
-function traceStatus(value: unknown): TraceStatus {
-  if (value === "error" || value === "failed" || value === "failure") return "error";
-  if (
-    value === "running" ||
-    value === "pending" ||
-    value === "inProgress" ||
-    value === "in_progress"
-  ) {
-    return "running";
-  }
-  return "success";
-}
-
-function isShellTraceCapability(capability: string): boolean {
-  return capability === "sh.exec" || capability === "sh.run";
-}
-
-function safeDtoScalarValue(key: string, value: unknown): string | number | null {
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    return trimmed.length > 0 ? trimmed : null;
-  }
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return key === "exitCode" || value >= 0 ? value : null;
-  }
-  return null;
-}
-
-function mergeSafeTraceInput(
-  value: Readonly<Record<string, unknown>>,
-  baseInput: Readonly<Record<string, unknown>> | null,
-): Readonly<Record<string, unknown>> | null {
-  let merged: Record<string, unknown> | null = baseInput ? { ...baseInput } : null;
-  for (const key of SAFE_DTO_INPUT_KEYS) {
-    if (merged && Object.hasOwn(merged, key)) continue;
-    const scalar = safeDtoScalarValue(key, value[key]);
-    if (scalar === null) continue;
-    merged ??= {};
-    merged[key] = scalar;
-  }
-  return merged;
-}
-
-function parseTrace(value: unknown): CodeEngineTrace | null {
-  if (!isRecord(value)) return null;
-  const capability = stringValue(value.capability);
-  if (!capability) return null;
-  const server = stringValue(value.server);
-  const tool = stringValue(value.tool);
-  const derivedTarget =
-    stringValue(value.target) ??
-    (server && tool ? `${server}/${tool}` : null) ??
-    stringValue(value.taskName) ??
-    stringValue(value.executable) ??
-    stringValue(value.program) ??
-    "";
-  return {
-    seq: numberValue(value.seq),
-    capability,
-    target: derivedTarget,
-    input: mergeSafeTraceInput(value, recordValue(value.input)),
-    durationMs: numberValue(value.durationMs),
-    status: traceStatus(value.status),
-    wave: numberValue(value.wave),
-    shell: stringValue(value.shell),
-    cwd: stringValue(value.cwd),
-    kind: stringValue(value.kind) ?? stringValue(value.errorKind) ?? stringValue(value.errorCode),
-    error: stringValue(value.error) ?? stringValue(value.errorSummary),
-  };
-}
-
-function metadataIndicatesError(metadata: unknown): boolean {
-  return isRecord(metadata) && metadata.error === true;
-}
-
-function parseOpenCodeToolCallTrace(value: unknown, index: number): CodeEngineTrace | null {
-  if (!isRecord(value)) return null;
-  const tool = stringValue(value.tool);
-  if (!tool) return null;
-  return {
-    seq: index + 1,
-    capability: "tools.call",
-    target: tool,
-    input: recordValue(value.input),
-    durationMs: null,
-    status: traceStatus(value.status),
-    wave: null,
-    shell: null,
-    cwd: null,
-    kind: null,
-    error: null,
-  };
-}
-
-export function parseCodeEnginePtcMetadata(metadata: unknown): CodeEnginePtcMetadata | null {
-  if (!isRecord(metadata)) return null;
-  if (isRecord(metadata.ptc)) {
-    const ptc = metadata.ptc;
-    const traces = Array.isArray(ptc.traces)
-      ? ptc.traces.map(parseTrace).filter((trace): trace is CodeEngineTrace => trace !== null)
-      : [];
-    const opCount = numberValue(ptc.opCount);
-    const truncated = ptc.truncated === true;
-    const failed =
-      ptc.failed === true ||
-      ptc.status === "error" ||
-      ptc.status === "failed" ||
-      ptc.status === "failure";
-    return {
-      durationMs: numberValue(ptc.durationMs),
-      traces,
-      omittedTraces: numberValue(ptc.omittedTraces) ?? 0,
-      ...(truncated ? { truncated: true } : {}),
-      ...(opCount !== null ? { opCount } : {}),
-      ...(failed ? { failed: true } : {}),
-    };
-  }
-  if (Array.isArray(metadata.toolCalls)) {
-    const traces: CodeEngineTrace[] = [];
-    for (const raw of metadata.toolCalls) {
-      const trace = parseOpenCodeToolCallTrace(raw, traces.length);
-      if (trace) traces.push(trace);
-    }
-    return {
-      durationMs: null,
-      traces,
-      omittedTraces: 0,
-    };
-  }
-  return null;
-}
-
-export function codeEngineCodeFromInput(input: unknown): string {
-  if (typeof input === "string") return input;
-  if (isRecord(input)) {
-    const code = typeof input.code === "string" && input.code.trim().length > 0 ? input.code : null;
-    if (code) return code;
-  }
-  if (input === undefined || input === null) return "";
-  if (isRecord(input) && Object.keys(input).length === 0) return "";
-  return JSON.stringify(input, null, 2) ?? "";
-}
-
-export function formatCodeEngineTraceName(
-  trace: Pick<CodeEngineTrace, "capability" | "target">,
-): string {
-  if (EXTERNAL_CALL_CAPABILITIES.has(trace.capability) && trace.target.length > 0) {
-    const stripped = trace.target.replace(/^mcp\./i, "").trim();
-    if (stripped.length > 0) {
-      return stripped.replace(/[/:]+/g, ".");
-    }
-  }
-  return trace.capability;
-}
-
-function fallbackParamKeyForCapability(capability: string): string {
-  switch (capability) {
-    case "search.rg":
-    case "search.glob":
-      return "pattern";
-    case "sh.exec":
-    case "sh.run":
-      return "command";
-    case "sh.checks":
-    case "tx.verify":
-      return "commands";
-    case "tools.search":
-      return "query";
-    case "tools.describe":
-      return "ref";
-    case "host.describe":
-      return "name";
-    case "state.get":
-    case "state.set":
-    case "state.delete":
-    case "state.page":
-      return "key";
-    case "git.status":
-      return "cwd";
-    case "git.query":
-      return "args";
-    default:
-      if (
-        capability.startsWith("fs.") ||
-        capability.startsWith("ast.") ||
-        capability.startsWith("edit.") ||
-        capability.startsWith("tx.") ||
-        capability === "git.blame"
-      ) {
-        return "path";
-      }
-      return "target";
-  }
-}
-
-export function deriveCodeEngineTraceParams(
-  trace: CodeEngineTrace,
-): ReadonlyArray<readonly [string, unknown]> {
-  if (trace.input && Object.keys(trace.input).length > 0) {
-    const inputEntries = Object.entries(trace.input);
-    const entries: Array<readonly [string, unknown]> = [];
-    if (!EXTERNAL_CALL_CAPABILITIES.has(trace.capability) && trace.target.length > 0) {
-      const primaryKey = fallbackParamKeyForCapability(trace.capability);
-      const hasPrimaryTarget = inputEntries.some(
-        ([key]) => key === primaryKey || PRIMARY_TARGET_PARAM_KEYS.has(key),
-      );
-      if (!hasPrimaryTarget) {
-        entries.push([primaryKey, trace.target]);
-      }
-    }
-    entries.push(...inputEntries);
-    if (
-      trace.cwd &&
-      isShellTraceCapability(trace.capability) &&
-      !entries.some(([key]) => key === "cwd")
-    ) {
-      entries.push(["cwd", trace.cwd]);
-    }
-    return entries;
-  }
-
-  const fallback: Array<readonly [string, unknown]> = [];
-  if (!EXTERNAL_CALL_CAPABILITIES.has(trace.capability) && trace.target.length > 0) {
-    fallback.push([fallbackParamKeyForCapability(trace.capability), trace.target]);
-  }
-  if (trace.cwd) {
-    fallback.push(["cwd", trace.cwd]);
-  }
-  return fallback;
-}
-
-function compactInlineParamValue(value: unknown): string {
-  let raw: string;
-  if (typeof value === "string") {
-    raw = value.replace(/\s+/g, " ").trim();
-  } else {
-    try {
-      raw = JSON.stringify(value) ?? String(value);
-    } catch {
-      raw = String(value);
-    }
-  }
-  if (raw.length <= MAX_INLINE_PARAM_VALUE_CHARS) {
-    return raw;
-  }
-  return `${raw.slice(0, MAX_INLINE_PARAM_VALUE_CHARS - 3)}...`;
-}
-
-export function formatCodeEngineTraceInlineParams(
-  params: ReadonlyArray<readonly [string, unknown]>,
-): string {
-  if (params.length === 0) return "";
-  return `[${params.map(([key, value]) => `${key}=${compactInlineParamValue(value)}`).join(", ")}]`;
-}
-
-function extractTextFromMcpEnvelope(value: unknown, depth: number): string | null {
-  if (depth > MAX_OUTPUT_UNWRAP_DEPTH || value == null) return null;
-  if (typeof value === "string") return value;
-  if (Array.isArray(value)) {
-    if (value.length === 0) return null;
-    if (value.every((entry) => typeof entry === "string")) {
-      const strings = value as ReadonlyArray<string>;
-      if (strings.some((entry) => entry.includes("\n") || PTC_ANY_HEADER_PATTERN.test(entry))) {
-        return strings.join("\n");
-      }
-      return null;
-    }
-    const parts: string[] = [];
-    for (const block of value) {
-      if (!isRecord(block)) return null;
-      if (block.type === "text" && typeof block.text === "string") {
-        parts.push(block.text);
-      } else if (isRecord(block.text) && typeof block.text.text === "string") {
-        parts.push(block.text.text);
-      } else if (block.type === "content" && isRecord(block.content)) {
-        const nested = extractTextFromMcpEnvelope(block.content, depth + 1);
-        if (nested === null) return null;
-        parts.push(nested);
-      } else {
-        return null;
-      }
-    }
-    return parts.join("\n");
-  }
-  if (!isRecord(value)) return null;
-  if (value.type === "text" && typeof value.text === "string") {
-    return value.text;
-  }
-  if (Array.isArray(value.content)) {
-    const keys = Object.keys(value).filter(
-      (key) =>
-        key !== "isError" && key !== "is_error" && key !== "_meta" && key !== "structuredContent",
-    );
-    if (keys.length === 1 && keys[0] === "content") {
-      return extractTextFromMcpEnvelope(value.content, depth + 1);
-    }
-  }
-  if (typeof value.error === "string" && "result" in value) {
-    const resultText = extractTextFromMcpEnvelope(value.result, depth + 1);
-    if (resultText !== null && resultText.trim().length > 0) {
-      return resultText.includes(value.error) ? resultText : `${value.error}\n\n${resultText}`;
-    }
-    return value.error;
-  }
-  return null;
-}
-
-function unwrapCodeEngineOutputText(rawOutput: string): string {
-  let current = rawOutput;
-  for (let depth = 0; depth < MAX_OUTPUT_UNWRAP_DEPTH; depth += 1) {
-    const trimmed = current.trim();
-    if (
-      trimmed.length === 0 ||
-      trimmed.length > MAX_PRETTY_JSON_CHARS ||
-      PTC_ANY_HEADER_PATTERN.test(trimmed)
-    ) {
-      break;
-    }
-    const first = trimmed[0];
-    if (first !== "[" && first !== "{" && first !== '"') {
-      break;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      break;
-    }
-    if (typeof parsed === "string") {
-      if (parsed.includes("\n") || PTC_ANY_HEADER_PATTERN.test(parsed)) {
-        current = parsed;
-        continue;
-      }
-      break;
-    }
-    const unwrapped = extractTextFromMcpEnvelope(parsed, depth + 1);
-    if (unwrapped !== null && unwrapped !== current) {
-      current = unwrapped;
-      continue;
-    }
-    break;
-  }
-  return current;
-}
-
-function prettyPrintJsonBody(text: string): string {
-  const trimmed = text.trim();
-  if (
-    trimmed.length === 0 ||
-    trimmed.length > MAX_PRETTY_JSON_CHARS ||
-    (trimmed[0] !== "{" && trimmed[0] !== "[")
-  ) {
-    return text;
-  }
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (typeof parsed !== "object" || parsed === null) {
-      return text;
-    }
-    return JSON.stringify(parsed, null, 2);
-  } catch {
-    return text;
-  }
-}
-
-export function cleanCodeEngineOutputText(rawOutput: string): string {
-  if (rawOutput.length === 0) return "";
-  const unwrapped = unwrapCodeEngineOutputText(rawOutput);
-  const withoutOkHeader = unwrapped
-    .replace(PTC_OK_HEADER_LINE_PATTERN, "")
-    .replace(PTC_HEADER_TRACE_SEGMENT_PATTERN, "$1");
-  if (withoutOkHeader.length === 0) {
-    return "";
-  }
-  if (!withoutOkHeader.startsWith("Logs:\n") && SOLE_RESULT_PREFIX_PATTERN.test(withoutOkHeader)) {
-    return prettyPrintJsonBody(withoutOkHeader.replace(SOLE_RESULT_PREFIX_PATTERN, ""));
-  }
-  const logsAndResult = LOGS_AND_RESULT_SPLIT_PATTERN.exec(withoutOkHeader);
-  if (logsAndResult?.[1] && logsAndResult[2]) {
-    return `${logsAndResult[1]}${prettyPrintJsonBody(logsAndResult[2])}`;
-  }
-  return prettyPrintJsonBody(withoutOkHeader);
-}
-
-export function countCodeEngineLines(text: string): number {
-  if (text.length === 0) return 0;
-  const normalized = text.replace(/\r\n/g, "\n").replace(/\n$/, "");
-  return normalized.length === 0 ? 1 : normalized.split("\n").length;
-}
 
 function splitDisplayLines(text: string): ReadonlyArray<string> {
   if (text.length === 0) return [];
@@ -553,6 +102,7 @@ function canOpenCodeEngineModal(entry: TimelineWorkEntry): boolean {
   const code = item.type === "dynamic_tool" ? codeEngineCodeFromInput(item.input) : "";
   if (code.trim().length > 0) return true;
   if (inlineOutputPreviewFromItem(item)) return true;
+  if (formatCodeEngineFailureSummary(ptcForItem(item)) !== null) return true;
   return item.status === "failed" || item.status === "running" || item.status === "pending";
 }
 
@@ -646,14 +196,6 @@ function NumberedTypeScriptCode({ code }: { readonly code: string }) {
   );
 }
 
-function ptcForItem(item: OrchestrationV2TurnItem | undefined): CodeEnginePtcMetadata | null {
-  if (item?.type !== "dynamic_tool") return null;
-  const fromMetadata = parseCodeEnginePtcMetadata(item.metadata);
-  if (fromMetadata) return fromMetadata;
-  const fromOutput = extractCodeEnginePtcMetadata(item.output);
-  return fromOutput ? parseCodeEnginePtcMetadata(fromOutput) : null;
-}
-
 function ptcForEntry(entry: ToolCardHeaderProps["entry"]): CodeEnginePtcMetadata | null {
   return ptcForItem(entry.projectedItem?.item);
 }
@@ -669,11 +211,11 @@ function CodeEngineToolCardHeader({
   const ptc = ptcForEntry(entry);
   const item = entry.projectedItem?.item;
   const opsCount = ptc ? Math.max(ptc.opCount ?? 0, ptc.traces.length + ptc.omittedTraces) : 0;
-  const failed =
-    model.failed ||
-    metadataIndicatesError(item?.type === "dynamic_tool" ? item.metadata : undefined) ||
-    ptc?.failed === true ||
-    ptc?.traces.some((trace) => trace.status === "error") === true;
+  const failed = isCodeEngineExecutionFailed({
+    modelFailed: model.failed,
+    metadata: item?.type === "dynamic_tool" ? item.metadata : undefined,
+    ptc,
+  });
   const summary =
     ptc && (opsCount > 0 || ptc.durationMs !== null)
       ? [
@@ -735,16 +277,18 @@ function CodeEngineDetailsDialogBody({
   const ptc = ptcForItem(item);
   const code = item.type === "dynamic_tool" ? codeEngineCodeFromInput(item.input) : "";
   const rawOutputText = output.output ?? "";
-  const displayOutput = cleanCodeEngineOutputText(rawOutputText);
+  const cleanedOutput = cleanCodeEngineOutputText(rawOutputText);
+  const displayOutput =
+    cleanedOutput.length > 0 ? cleanedOutput : (formatCodeEngineFailureSummary(ptc) ?? "");
 
   const running = item.status === "running" || item.status === "pending";
-  const failed =
-    model.failed ||
-    item.status === "failed" ||
-    metadataIndicatesError(item.type === "dynamic_tool" ? item.metadata : undefined) ||
-    Boolean(output.error) ||
-    ptc?.failed === true ||
-    ptc?.traces.some((trace) => trace.status === "error") === true;
+  const failed = isCodeEngineExecutionFailed({
+    modelFailed: model.failed,
+    itemStatus: item.status,
+    metadata: item.type === "dynamic_tool" ? item.metadata : undefined,
+    outputError: output.error,
+    ptc,
+  });
 
   const statusTone = failed ? "failed" : running ? "running" : "completed";
   const statusLabel = failed ? gt`Failed` : running ? gt`Running` : gt`Completed`;
@@ -973,7 +517,11 @@ function CodeEngineTraceRow({ trace }: { readonly trace: CodeEngineTrace }) {
   const [expanded, setExpanded] = useState(false);
   const displayName = formatCodeEngineTraceName(trace);
   const params = deriveCodeEngineTraceParams(trace);
-  const inlineSummary = formatCodeEngineTraceInlineParams(params);
+  const inlineSummary = formatCodeEngineTraceInlineParams(deriveCodeEngineTraceInlineParams(trace));
+  const detailParams: Array<readonly [string, unknown]> =
+    trace.startMs !== null && !params.some(([key]) => key === "startMs")
+      ? [...params, ["startMs", formatDuration(trace.startMs, m)]]
+      : [...params];
   const errorText = trace.error
     ? trace.kind
       ? `[${trace.kind}] ${trace.error}`
@@ -981,7 +529,7 @@ function CodeEngineTraceRow({ trace }: { readonly trace: CodeEngineTrace }) {
     : trace.status === "error" && trace.kind
       ? `[${trace.kind}]`
       : null;
-  const canExpand = params.length > 0 || Boolean(errorText);
+  const canExpand = detailParams.length > 0 || Boolean(errorText);
 
   const handleRowToggle = (event: ReactMouseEvent<HTMLElement>) => {
     if (!canExpand) return;
@@ -1078,12 +626,12 @@ function CodeEngineTraceRow({ trace }: { readonly trace: CodeEngineTrace }) {
               {errorText}
             </div>
           ) : null}
-          {params.length > 0 ? (
+          {detailParams.length > 0 ? (
             <dl
               data-code-engine-trace-params
               className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-2xs leading-relaxed"
             >
-              {params.map(([key, value]) => (
+              {detailParams.map(([key, value]) => (
                 <div key={key} className="col-span-2 grid grid-cols-subgrid items-baseline">
                   <dt className="text-muted-foreground select-text">{`${key}:`}</dt>
                   <dd className="m-0 min-w-0 whitespace-pre-wrap wrap-anywhere text-foreground/90 select-text">
@@ -1195,15 +743,17 @@ function CodeEngineToolCardDetailsContent(props: ToolCardDetailProps) {
   );
   const ptc = ptcForItem(item);
   const rawOutputText = output.output ?? "";
-  const displayOutput = cleanCodeEngineOutputText(rawOutputText);
+  const cleanedOutput = cleanCodeEngineOutputText(rawOutputText);
+  const displayOutput =
+    cleanedOutput.length > 0 ? cleanedOutput : (formatCodeEngineFailureSummary(ptc) ?? "");
   const hasTraces = Boolean(ptc && ptc.traces.length > 0);
-  const failed =
-    props.model.failed ||
-    item.status === "failed" ||
-    metadataIndicatesError(item.type === "dynamic_tool" ? item.metadata : undefined) ||
-    Boolean(output.error) ||
-    ptc?.failed === true ||
-    ptc?.traces.some((trace) => trace.status === "error") === true;
+  const failed = isCodeEngineExecutionFailed({
+    modelFailed: props.model.failed,
+    itemStatus: item.status,
+    metadata: item.type === "dynamic_tool" ? item.metadata : undefined,
+    outputError: output.error,
+    ptc,
+  });
 
   const outputSection =
     displayOutput.length > 0 || output.images.length > 0 || output.pending || output.error ? (
