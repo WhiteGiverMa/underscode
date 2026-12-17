@@ -6,8 +6,10 @@ import type {
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {
+  formatRetainedTail,
   MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
   MAX_TOOL_OUTPUT_IMAGES,
+  retainTailPreservingPtcHeader,
 } from "@t3tools/shared/toolOutput";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -474,20 +476,19 @@ export function makeAntigravityUserInputResponse(
 }
 
 function boundText(text: string, limit = TOOL_TEXT_LIMIT): string {
-  return text.length <= limit
+  const retained = retainTailPreservingPtcHeader(text, limit, TOOL_TEXT_TRUNCATED, {
+    stripLeadingLowSurrogate: false,
+  });
+  return retained === undefined
     ? text
-    : copyBoundedText(`${TOOL_TEXT_TRUNCATED}${text.slice(-limit)}`);
+    : copyBoundedText(formatRetainedTail(retained, TOOL_TEXT_TRUNCATED));
 }
 
 function boundCommandText(text: string, limit = TOOL_TEXT_LIMIT): string {
-  if (
-    text.length <= limit ||
-    (text.length <= limit + TOOL_TEXT_TRUNCATED.length && text.startsWith(TOOL_TEXT_TRUNCATED))
-  ) {
-    return text;
-  }
-  const tail = text.slice(-limit).replace(/^[\uDC00-\uDFFF]/u, "");
-  return copyBoundedText(`${TOOL_TEXT_TRUNCATED}${tail}`);
+  const retained = retainTailPreservingPtcHeader(text, limit, TOOL_TEXT_TRUNCATED);
+  return retained === undefined
+    ? text
+    : copyBoundedText(formatRetainedTail(retained, TOOL_TEXT_TRUNCATED));
 }
 
 // A command line's program and target are at its start, so it keeps its head.

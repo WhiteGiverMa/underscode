@@ -776,6 +776,70 @@ function extractLeadingMcpText(
 }
 
 const PTC_TRACE_HEADER = /^\[ptc [^\]\r\n]*? \| trace:([0-9a-f]{16})(?:\]| \| truncated;)/;
+const LEADING_PTC_HEADER_LINE = /^(\[ptc [^\]\r\n]{1,500}\])(?:\r?\n|$)/;
+
+/**
+ * Extract a validated leading code-engine `[ptc ...]` correlation/telemetry header line so
+ * tail-retaining truncators can keep it intact ahead of `[Earlier output truncated]`.
+ */
+export function extractLeadingPtcHeaderLine(text: string): string | undefined {
+  if (!text.startsWith("[ptc ")) return undefined;
+  const match = LEADING_PTC_HEADER_LINE.exec(text.slice(0, MAX_PTC_TEXT_SCAN_CHARS));
+  const header = match?.[1];
+  if (header === undefined) return undefined;
+  return PTC_TRACE_HEADER.test(header) || parsePtcTelemetryHeader(header) !== undefined
+    ? header
+    : undefined;
+}
+
+export interface RetainedTailResult {
+  readonly header?: string | undefined;
+  readonly tail: string;
+}
+
+/**
+ * Compute the retained tail when `text` exceeds `limit` chars, preserving any leading
+ * `[ptc ...]` header line within `limit` so downstream `trace:<id>` and telemetry parsing
+ * survive truncation. Returns `undefined` when `text` already fits or was already bounded
+ * within `limit + marker.length` (idempotent across layered truncators).
+ */
+export function retainTailPreservingPtcHeader(
+  text: string,
+  limit: number,
+  marker: string,
+  options?: { readonly stripLeadingLowSurrogate?: boolean },
+): RetainedTailResult | undefined {
+  if (text.length <= limit) {
+    return undefined;
+  }
+  const stripSurrogate = options?.stripLeadingLowSurrogate ?? true;
+  const header = extractLeadingPtcHeaderLine(text);
+  const headerPrefix = header !== undefined ? `${header}\n` : "";
+  const fullPrefix = `${headerPrefix}${marker}`;
+  const alreadyBounded = text.startsWith(fullPrefix);
+  if (alreadyBounded && text.length <= limit + marker.length) {
+    return undefined;
+  }
+  if (header !== undefined && limit > headerPrefix.length) {
+    const body = alreadyBounded
+      ? text.slice(fullPrefix.length)
+      : text.slice(header.length).replace(/^\r?\n/, "");
+    const tailLimit = limit - headerPrefix.length;
+    const rawTail = body.slice(-tailLimit);
+    const tail = stripSurrogate ? rawTail.replace(/^[\uDC00-\uDFFF]/u, "") : rawTail;
+    return { header, tail };
+  }
+  const body = alreadyBounded ? text.slice(marker.length) : text;
+  const rawTail = body.slice(-limit);
+  const tail = stripSurrogate ? rawTail.replace(/^[\uDC00-\uDFFF]/u, "") : rawTail;
+  return { tail };
+}
+
+export function formatRetainedTail(result: RetainedTailResult, marker: string): string {
+  return result.header !== undefined
+    ? `${result.header}\n${marker}${result.tail}`
+    : `${marker}${result.tail}`;
+}
 
 /** Only the leading MCP text block carries the engine's correlation header. */
 export function extractCodeEngineTraceId(

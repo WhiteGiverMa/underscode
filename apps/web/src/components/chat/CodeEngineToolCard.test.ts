@@ -154,6 +154,16 @@ describe("CodeEngineToolCard metadata", () => {
         "[ptc runtime error | 2 ops | 7ms | trace:0123456789abcdef | truncated; 64 bytes omitted]\nENOENT",
       ),
     ).toBe("[ptc runtime error | 2 ops | 7ms | truncated; 64 bytes omitted]\nENOENT");
+    expect(
+      cleanCodeEngineOutputText(
+        "[ptc ok | 4 host ops | 262ms | trace:0123456789abcdef]\n[Earlier output truncated]\n\nline 1\nline 2",
+      ),
+    ).toBe("[Earlier output truncated]\n\nline 1\nline 2");
+    expect(
+      cleanCodeEngineOutputText(
+        "[ptc runtime error | 2 ops | 7ms | trace:0123456789abcdef]\n[Earlier output truncated]\n\nENOENT",
+      ),
+    ).toBe("[ptc runtime error | 2 ops | 7ms]\n[Earlier output truncated]\n\nENOENT");
     expect(codeEngineCodeFromInput({ code: "const answer = 42;", timeoutMs: 1000 })).toBe(
       "const answer = 42;",
     );

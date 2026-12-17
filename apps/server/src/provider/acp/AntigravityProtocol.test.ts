@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
+import { it as effectIt } from "@effect/vitest";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as AcpWireSchema from "effect-acp/schema-v1";
@@ -27,7 +29,12 @@ import {
 } from "@t3tools/provider-acp/server/runtimeModel";
 import { acpToolCallDiffPatch } from "@t3tools/provider-acp/server/adapter";
 import { acpChangedPathsOfToolCall } from "@t3tools/provider-acp/server/clientPolicy";
-import { MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH, toolOutputImages } from "@t3tools/shared/toolOutput";
+import { resolveCodeEngineMetadata } from "@t3tools/provider-core/server/managedCodeEngine";
+import {
+  extractCodeEngineTraceId,
+  MAX_TOOL_OUTPUT_IMAGE_BASE64_LENGTH,
+  toolOutputImages,
+} from "@t3tools/shared/toolOutput";
 
 const isSessionNotification = Schema.is(AcpWireSchema.SessionNotification);
 
@@ -1158,4 +1165,104 @@ describe("Antigravity served reads", () => {
     );
     expect(foreignCall.data.rawInput).toEqual({ message: "Hello", toolSummary: "Send greeting" });
   });
+
+  effectIt.effect(
+    "preserves code-engine PTC trace header across Antigravity and ACP runtimeModel truncation and backfills traces",
+    () =>
+      Effect.gen(function* () {
+        const traceId = "0123456789abcdef";
+        const header = `[ptc ok | 4 host ops | 262ms | trace:${traceId}]`;
+        const tailSentinel = "END_OF_9500_BYTE_EXEC_OUTPUT";
+        const oversizedOutput = `${header}\n\nResult:\n${"x".repeat(9_400)}${tailSentinel}`;
+        const marker = "[Earlier output truncated]\n\n";
+
+        const notification = {
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call_ce_oversized",
+            title: "Run mcp_code-engine_exec",
+            kind: "execute",
+            status: "completed",
+            rawInput: { code: "return await Promise.all([...])" },
+            rawOutput: { output: oversizedOutput },
+            content: [{ type: "content", content: { type: "text", text: oversizedOutput } }],
+          },
+        } satisfies EffectAcpSchema.SessionNotification;
+
+        // Layer 1: AntigravityProtocol.normalizeAntigravitySessionUpdate
+        const afterAntigravity = normalizeAntigravitySessionUpdate(notification);
+        const agyUpdate = afterAntigravity.update as Extract<
+          EffectAcpSchema.SessionUpdate,
+          { readonly sessionUpdate: "tool_call_update" }
+        >;
+        const agyRawOutputText = (agyUpdate.rawOutput as { readonly output: string }).output;
+        const agyContentText =
+          agyUpdate.content?.[0]?.type === "content" && agyUpdate.content[0].content.type === "text"
+            ? agyUpdate.content[0].content.text
+            : "";
+        expect(agyRawOutputText.startsWith(`${header}\n${marker}`)).toBe(true);
+        expect(agyRawOutputText.length).toBeLessThanOrEqual(8_000 + marker.length);
+        expect(agyRawOutputText.endsWith(tailSentinel)).toBe(true);
+        expect(agyContentText).toBe(agyRawOutputText);
+
+        // Layer 2: provider-acp runtimeModel.parseSessionUpdateEvent (must be idempotent)
+        const parsed = parseSessionUpdateEvent(afterAntigravity);
+        expect(parsed.events).toHaveLength(1);
+        const event = parsed.events[0];
+        if (event?._tag !== "ToolCallUpdated") {
+          throw new Error("expected ToolCallUpdated");
+        }
+        const finalRawOutputText = (event.toolCall.data.rawOutput as { readonly output: string })
+          .output;
+        const finalContent = event.toolCall.data.content as ReadonlyArray<{
+          readonly type: string;
+          readonly content?: { readonly type?: string; readonly text?: string };
+        }>;
+        expect(finalRawOutputText).toBe(agyRawOutputText);
+        expect(finalRawOutputText.split(marker)).toHaveLength(2);
+        expect(finalContent[0]?.content?.text).toBe(agyRawOutputText);
+        expect(extractCodeEngineTraceId(event.toolCall.data.rawOutput)).toBe(traceId);
+        expect(extractCodeEngineTraceId(event.toolCall.data.content)).toBe(traceId);
+
+        // End-to-end managedTraceReader backfill via resolveCodeEngineMetadata
+        const readCalls: Array<{ traceId: string; callKey: string }> = [];
+        const metadata = yield* resolveCodeEngineMetadata(
+          (id, callKey) => {
+            readCalls.push({ traceId: id, callKey });
+            return Effect.succeed({
+              found: true,
+              traceId: id,
+              status: "ok",
+              durationMs: 262,
+              omittedTraces: 0,
+              truncated: false,
+              traces: [
+                {
+                  seq: 1,
+                  wave: 1,
+                  capability: "fs.read",
+                  startMs: 0,
+                  durationMs: 1,
+                  status: "ok",
+                  bytes: 120,
+                  target: "ptcSettings.logic.ts",
+                },
+              ],
+            });
+          },
+          "session-1:call_ce_oversized",
+          { content: event.toolCall.data.rawOutput },
+          { fallback: event.toolCall.data.content },
+        );
+        expect(readCalls).toEqual([{ traceId, callKey: "session-1:call_ce_oversized" }]);
+        expect(metadata).toMatchObject({
+          ptc: {
+            status: "ok",
+            durationMs: 262,
+            traces: [{ capability: "fs.read", target: "ptcSettings.logic.ts" }],
+          },
+        });
+      }),
+  );
 });
