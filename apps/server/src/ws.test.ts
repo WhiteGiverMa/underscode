@@ -5247,7 +5247,9 @@ it.effect("reads usage only for the thread's current provider session", () =>
     const read = client[WS_METHODS.serverGetSessionUsage];
     assert.isNull(yield* read({ threadId, providerThreadId: ProviderThreadId.make("previous") }));
     assert.deepEqual(yield* read({ threadId, providerThreadId }), usage);
-    assert.deepEqual(calls, [{ provider: "pi", nativeId: "/pi/session.jsonl", createdAt }]);
+    assert.deepEqual(calls, [
+      { provider: "pi", nativeId: "/pi/session.jsonl", createdAt, instanceId: providerInstanceId },
+    ]);
     assert.deepEqual(
       yield* read({ threadId, providerThreadId, requests: true, details: true }),
       usage,

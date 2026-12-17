@@ -13,15 +13,21 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { mergeUsage } from "@t3tools/shared/usageMerge";
 import {
+  AuthDiagnosticsReadScope,
+  AuthOrchestrationReadScope,
   EnvironmentId,
   ProviderDriverKind,
   type ProviderInstanceConfig,
   ProviderInstanceId,
+  ProviderThreadId,
   SecretProviderId,
+  ThreadId,
   UsageDay,
   type UsageSource,
   type UsageSummary,
   type UsageSummaryInput,
+  WS_METHODS,
+  WsServerGetSessionUsageRpc,
 } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import * as Clock from "effect/Clock";
@@ -37,12 +43,24 @@ import * as Option from "effect/Option";
 import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as RpcAuthorization from "../auth/RpcAuthorization.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { makeMcpTestBaseLayer } from "../../testkit/McpToolkitSupport.ts";
+import {
+  makeProviderThread,
+  makeThread,
+  providerThreadUpdatedEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+import * as Ws from "../ws.ts";
 import * as Sqlite from "../persistence/Sqlite.ts";
 import * as CodexUsageHistory from "./CodexUsageHistory.ts";
 import * as CursorAccountReader from "@t3tools/provider-cursor/server/CursorAccountReader";
@@ -67,12 +85,14 @@ function claudeLine(
   outputTokens: number,
   model = "claude-fable-5",
   sessionId = "session-1",
+  isSidechain = false,
 ): string {
   return `${JSON.stringify({
     type: "assistant",
     timestamp: "2026-08-01T10:00:00Z",
     requestId: `req_${id}`,
     sessionId,
+    ...(isSidechain ? { isSidechain } : {}),
     message: {
       id: `msg_${id}`,
       model,
@@ -489,6 +509,160 @@ describe("Codex usage history", () => {
 });
 
 describe("UsageService", () => {
+  it.effect("returns only the active OpenCode or Claude session's requests over RPC", () =>
+    Effect.gen(function* () {
+      const { home, settings, transcript } = yield* setup;
+      const createdAt = DateTime.makeUnsafe("2026-08-01T09:00:00Z");
+      const start = Date.parse("2026-08-01T10:00:00Z");
+      yield* Effect.promise(async () => {
+        const root = NodePath.join(home, "opencode");
+        await NodeFSP.mkdir(root);
+        const db = new NodeSqlite.DatabaseSync(NodePath.join(root, "opencode.db"));
+        try {
+          db.exec(
+            "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, time_created INTEGER, data TEXT)",
+          );
+          const insert = db.prepare("INSERT INTO session_message VALUES (?, ?, 'assistant', ?, ?)");
+          for (const [id, session, output] of [
+            [1, "ses_parent", 4],
+            [2, "ses_child", 12],
+            [3, "ses_parent", 8],
+          ] as const) {
+            insert.run(
+              `msg_${id}`,
+              session,
+              start + id,
+              JSON.stringify({
+                model: { id: "test-model", providerID: "test" },
+                tokens: { input: 10, output, reasoning: 1, cache: { read: 0, write: 2 } },
+                cost: output / 100,
+              }),
+            );
+          }
+        } finally {
+          db.close();
+        }
+        await NodeFSP.writeFile(
+          transcript,
+          claudeLine(1, 20, "test-model", "ses_parent") +
+            claudeLine(2, 30, "test-model", "ses_child") +
+            claudeLine(3, 40, "test-model", "ses_parent", true),
+        );
+      });
+      const service = yield* UsageService.make.pipe(
+        Effect.provide(
+          layerService({
+            prefix: "session-usage-rpc",
+            home,
+            settings: {
+              providerInstances: {
+                ...settings.providerInstances,
+                [ProviderInstanceId.make("opencode")]: {
+                  driver: ProviderDriverKind.make("opencode"),
+                },
+                [ProviderInstanceId.make("denied")]: {
+                  driver: ProviderDriverKind.make("opencode"),
+                  usageAccess: "denied",
+                },
+                [ProviderInstanceId.make("disabled")]: {
+                  driver: ProviderDriverKind.make("claudeAgent"),
+                  enabled: false,
+                  config: { homePath: NodePath.join(home, "claude") },
+                },
+              },
+            },
+            ratesDocument: {
+              "test-model": { input_cost_per_token: 0.01, output_cost_per_token: 0.02 },
+            },
+          }),
+        ),
+      );
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const client = yield* RpcTest.makeClient(RpcGroup.make(WsServerGetSessionUsageRpc)).pipe(
+        Effect.provide(
+          Ws.layerSessionUsageWsRpc.pipe(
+            Layer.provide(Layer.succeed(UsageService.UsageService, service)),
+            Layer.merge(
+              RpcAuthorization.layer([AuthOrchestrationReadScope, AuthDiagnosticsReadScope]),
+            ),
+          ),
+        ),
+      );
+      const read = Effect.fnUntraced(function* (kind: string, nativeId: string, instance = kind) {
+        const driver = ProviderDriverKind.make(kind);
+        const providerInstanceId = ProviderInstanceId.make(instance);
+        const threadId = ThreadId.make(`thread:${instance}:${nativeId}`);
+        const providerThreadId = ProviderThreadId.make(`provider:${threadId}`);
+        const parentThreadId = ThreadId.make(`thread:${instance}:ses_parent`);
+        const thread = makeThread(threadId, createdAt, {
+          activeProviderThreadId: providerThreadId,
+          providerInstanceId,
+          ...(nativeId === "ses_child"
+            ? {
+                lineage: {
+                  parentThreadId,
+                  rootThreadId: parentThreadId,
+                  relationshipToParent: "subagent",
+                },
+              }
+            : {}),
+        });
+        const providerThread = makeProviderThread(threadId, providerThreadId, createdAt, {
+          driver,
+          providerInstanceId,
+          nativeThreadRef: { driver, nativeId, strength: "strong" },
+        });
+        yield* store.apply(threadCreatedEvent(`created:${threadId}`, thread));
+        yield* store.apply(providerThreadUpdatedEvent(`updated:${threadId}`, providerThread));
+        return yield* client[WS_METHODS.serverGetSessionUsage]({
+          threadId,
+          providerThreadId,
+          requests: true,
+        });
+      });
+      const parent = yield* read("opencode", "ses_parent");
+      const child = yield* read("opencode", "ses_child");
+      assert.deepStrictEqual(
+        parent?.requests?.map((r) => [r.timestampMs, r.totals.outputTokens, r.costUsd]),
+        [
+          [start + 1, 5, 0.04],
+          [start + 3, 9, 0.08],
+        ],
+      );
+      assert.strictEqual(parent?.outputTokens, 14);
+      assert.strictEqual(parent?.costUsd, 0.12);
+      assert.deepStrictEqual(
+        child?.requests?.map((r) => [r.timestampMs, r.totals.outputTokens, r.costUsd]),
+        [[start + 2, 13, 0.12]],
+      );
+      assert.strictEqual(child?.cacheHitRate, 0);
+      assert.isNull(yield* read("opencode", "ses_parent", "denied"));
+      assert.isNull(yield* read("opencode", "ses_parent", "unconfigured"));
+      const claude = yield* read("claudeAgent", "ses_parent");
+      assert.deepStrictEqual(
+        claude?.requests?.map((r) => [r.totals.outputTokens, r.costUsd]),
+        [[20, 0.5]],
+      );
+      assert.strictEqual(claude?.cacheHitRate, null);
+      assert.deepStrictEqual(
+        (yield* read("claudeAgent", "ses_child"))?.requests?.map((r) => r.totals.outputTokens),
+        [30],
+      );
+      assert.isNull(yield* read("claudeAgent", "ses_parent", "disabled"));
+      const summary = yield* service.readSummary(WINDOW);
+      assert.deepStrictEqual(
+        summary.buckets.map((b) => [b.provider, b.totals.outputTokens]),
+        [
+          ["claude", 90],
+          ["opencode", 27],
+        ],
+      );
+      yield* service.awaitPersisted;
+    }).pipe(Effect.provide(makeMcpTestBaseLayer({ prefix: "t3-session-usage-" })), (test) =>
+      TestClock.setTime(Date.parse("2026-08-01T10:01:00Z")).pipe(Effect.andThen(test)),
+    ),
+  );
+
   it.effect("summarizes the active Codex and Pi sessions through the same usage readers", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;

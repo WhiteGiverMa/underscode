@@ -209,21 +209,26 @@ describe("scan cache round trip", () => {
     expect(reparsed.malformedRecords).toEqual([]);
   });
 
-  it("rescans v19 Codex files but retains usage for deleted transcripts", () => {
-    const original = cacheWith([["/session.jsonl", 100, []]]);
-    const records = [record({ provider: "codex", dedupeKey: null })];
-    original.set("/session.jsonl", {
-      ...original.get("/session.jsonl")!,
-      provider: "codex",
-      records,
-      position: position({ state: initialCodexScanState() }),
-    });
-    const saved = parse(makeScanCacheWriter()(original, {}));
-    const old = decodeScanCache({ ...saved, version: 19 }, TEST_FORMAT_MAP).get("/session.jsonl");
-    expect(old?.size).toBe(-1);
-    expect(old?.records).toEqual(records);
-    expect(old?.position.resumeOffset).toBe(0);
-  });
+  it.each([
+    { provider: "codex", version: 19, state: initialCodexScanState() },
+    { provider: "claude", version: 20, state: null },
+  ] as const)(
+    "rescans v$version $provider files but retains usage for deleted transcripts",
+    ({ provider, version, state }) => {
+      const records = [record({ provider, dedupeKey: null })];
+      const original = cacheWith([["/session.jsonl", 100, records]]);
+      original.set("/session.jsonl", {
+        ...original.get("/session.jsonl")!,
+        provider,
+        position: position({ state }),
+      });
+      const saved = parse(makeScanCacheWriter()(original, {}));
+      const old = decodeScanCache({ ...saved, version }, TEST_FORMAT_MAP).get("/session.jsonl");
+      expect(old?.size).toBe(-1);
+      expect(old?.records).toEqual(records);
+      expect(old?.position.resumeOffset).toBe(0);
+    },
+  );
 
   it.each([5, 12, 13])(
     "retains v%s history and compatible positions but invalidates obsolete state",

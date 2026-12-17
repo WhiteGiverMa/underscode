@@ -161,6 +161,7 @@ describe("large usage records", () => {
         timestampMs: Date.parse(timestamp),
         sessionId: "s1",
         model: "claude-fable-5",
+        cacheReadReported: true,
         totals: {
           uncachedInputTokens: 100,
           outputTokens: 99,

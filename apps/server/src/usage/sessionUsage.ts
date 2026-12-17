@@ -4,12 +4,28 @@ import type * as DateTime from "effect/DateTime";
 import type { AggregateResult } from "./usageAggregation.ts";
 
 export interface UsageSessionTarget {
-  readonly provider: "codex" | "pi" | "antigravity";
+  readonly provider: "codex" | "pi" | "antigravity" | "opencode" | "claude";
   readonly nativeId: string;
   readonly createdAt: DateTime.Utc;
   readonly details?: boolean;
   readonly requests?: boolean;
   readonly instanceId?: ProviderInstanceId;
+}
+
+export function resolveSessionUsageProvider(
+  driver: string,
+): UsageSessionTarget["provider"] | undefined {
+  switch (driver) {
+    case "codex":
+    case "pi":
+    case "antigravity":
+    case "opencode":
+      return driver;
+    case "claudeAgent":
+      return "claude";
+    default:
+      return undefined;
+  }
 }
 
 export function summarizeSessionUsage(

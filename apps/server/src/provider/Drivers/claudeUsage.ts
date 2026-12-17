@@ -31,11 +31,19 @@ export function parseClaudeLine(line: string): readonly UsageRecord[] {
   return parseClaudeRecord(parsed);
 }
 
-function cacheCreation1h(usage: Record<string, unknown>): { cacheCreation1hTokens?: number } {
+function cacheMetadata(usage: Record<string, unknown>) {
+  const read = usage["cache_read_input_tokens"];
   const split = usage["cache_creation"];
-  if (typeof split !== "object" || split === null) return {};
-  const tokens = tokenCount((split as Record<string, unknown>)["ephemeral_1h_input_tokens"]);
-  return tokens > 0 ? { cacheCreation1hTokens: tokens } : {};
+  const tokens =
+    typeof split === "object" && split !== null
+      ? tokenCount((split as Record<string, unknown>)["ephemeral_1h_input_tokens"])
+      : 0;
+  return {
+    ...(typeof read === "number" && Number.isFinite(read)
+      ? { cacheReadReported: true as const }
+      : {}),
+    ...(tokens > 0 ? { cacheCreation1hTokens: tokens } : {}),
+  };
 }
 
 const isOutputTokenDetails = Schema.is(Schema.Struct({ thinking_tokens: Schema.Number }));
@@ -89,7 +97,8 @@ function parseClaudeRecord(parsed: unknown): readonly UsageRecord[] {
     model,
     sessionId: typeof record["sessionId"] === "string" ? record["sessionId"] : "",
     totals: tokenTotals(usageRecord),
-    ...cacheCreation1h(usageRecord),
+    ...cacheMetadata(usageRecord),
+    ...(record["isSidechain"] === true ? { inherited: true } : {}),
     reportedCostUsd: typeof cost === "number" && Number.isFinite(cost) ? cost : null,
     speed: usageRecord["speed"] === "fast" ? "fast" : "standard",
     dedupeKey,
@@ -115,7 +124,8 @@ function parseClaudeRecord(parsed: unknown): readonly UsageRecord[] {
       model: advisorModel,
       sessionId: executor.sessionId,
       totals: tokenTotals(advisor),
-      ...cacheCreation1h(advisor),
+      ...cacheMetadata(advisor),
+      ...(executor.inherited ? { inherited: true } : {}),
       reportedCostUsd: null,
       speed: executor.speed,
       dedupeKey: dedupeKey === null ? null : `${dedupeKey}:advisor:${index}`,
@@ -130,6 +140,7 @@ export const claudeUsageFormat: TranscriptUsageFormat<void> = {
     timestamp: true,
     requestId: true,
     sessionId: true,
+    isSidechain: true,
     costUSD: true,
     message: { id: true, model: true, usage: true },
   },

@@ -311,6 +311,7 @@ import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
+import { resolveSessionUsageProvider } from "./usage/sessionUsage.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
@@ -3333,20 +3334,15 @@ export const layerSessionUsageWsRpc = SessionUsageWsRpcGroup.toLayer(
         if (projection.thread.activeProviderThreadId !== input.providerThreadId) return null;
         const thread = projection.providerThreads.find(({ id }) => id === input.providerThreadId);
         const ref = thread?.nativeThreadRef;
-        const provider: string | undefined = thread?.driver;
-        if (
-          thread === undefined ||
-          ref?.strength !== "strong" ||
-          !ref.nativeId ||
-          (provider !== "codex" && provider !== "pi" && provider !== "antigravity")
-        ) {
-          return null;
-        }
+        if (thread === undefined || ref?.strength !== "strong" || !ref.nativeId) return null;
+        const provider = resolveSessionUsageProvider(thread.driver);
+        if (provider === undefined) return null;
         return yield* usage.readSession({
           provider,
+          instanceId: thread.providerInstanceId,
           nativeId: ref.nativeId,
           createdAt: thread.createdAt,
-          ...(input.details ? { instanceId: thread.providerInstanceId, details: true } : {}),
+          ...(input.details ? { details: true } : {}),
           ...(input.requests ? { requests: true } : {}),
         });
       }),
