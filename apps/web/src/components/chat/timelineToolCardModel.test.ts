@@ -3,6 +3,7 @@ import {
   canToolCardExpand,
   deriveTimelineToolCardModel,
   isCodeEngineToolCardEntry,
+  isElevatedToolCardSurface,
   isShellToolCardEntry,
 } from "./timelineToolCardModel";
 import type { TimelineWorkEntry } from "./timelineRowContext";
@@ -61,34 +62,47 @@ describe("timeline tool card model", () => {
     expect(warning.warning).toBe(true);
     expect(warning.iconClassName).toBe("text-warning");
 
-    expect(
-      isCodeEngineToolCardEntry(
-        entry({
-          structuredPayload: {
-            type: "dynamic_tool",
-            toolName: "code-engine.exec",
-          } as TimelineWorkEntry["structuredPayload"],
-        }),
-      ),
-    ).toBe(true);
     for (const toolName of [
+      "code-engine.exec",
+      "code_engine.exec",
+      "codeengine.exec",
+      "mcp__code-engine__exec",
+      "t3u-0123abcd-code-engine_exec",
       "underscode-ce.exec",
+      "underscode_ce.exec",
       "mcp__underscode-ce__exec",
       "Run mcp_underscode-ce_exec",
       "t3u-0123abcd-underscode-ce_exec",
     ]) {
-      expect(
-        isCodeEngineToolCardEntry(
-          entry({
-            structuredPayload: {
-              type: "dynamic_tool",
-              toolName,
-            } as TimelineWorkEntry["structuredPayload"],
-          }),
-        ),
-        toolName,
-      ).toBe(true);
+      const ceEntry = entry({
+        structuredPayload: {
+          type: "dynamic_tool",
+          toolName,
+        } as TimelineWorkEntry["structuredPayload"],
+      });
+      expect(isCodeEngineToolCardEntry(ceEntry), toolName).toBe(true);
+      expect(isElevatedToolCardSurface(ceEntry), toolName).toBe(true);
     }
+    for (const nonCeExecToolName of ["exec", "custom__exec", "mcp__other__exec"]) {
+      const nonCeExecEntry = entry({
+        structuredPayload: {
+          type: "dynamic_tool",
+          toolName: nonCeExecToolName,
+        } as TimelineWorkEntry["structuredPayload"],
+      });
+      expect(isCodeEngineToolCardEntry(nonCeExecEntry), nonCeExecToolName).toBe(false);
+      expect(isElevatedToolCardSurface(nonCeExecEntry), nonCeExecToolName).toBe(true);
+    }
+    expect(
+      isElevatedToolCardSurface(
+        entry({
+          structuredPayload: {
+            type: "dynamic_tool",
+            toolName: "read_file",
+          } as TimelineWorkEntry["structuredPayload"],
+        }),
+      ),
+    ).toBe(false);
     expect(isShellToolCardEntry(entry({ command: "echo hi" }))).toBe(true);
 
     const settledExitOne = deriveTimelineToolCardModel({
@@ -138,18 +152,81 @@ describe("timeline tool card model", () => {
     expect(settledZeroExit.nonZeroExitCode).toBeNull();
   });
 
-  it("expands code-engine trace metadata even when the projected item has no other detail", () => {
+  it("expands code-engine trace metadata only when projectedItem has valid traces or top-level failure summary", () => {
     const payload = {
       type: "dynamic_tool",
       toolName: "code-engine.exec",
       input: {},
-      metadata: { ptc: { traces: [{ seq: 1, capability: "fs.read", target: "a.ts" }] } },
+      metadata: {
+        ptc: {
+          traces: [
+            {
+              seq: 1,
+              wave: 1,
+              capability: "fs.read",
+              target: "apps/web/src/a.ts",
+              startMs: 1,
+              durationMs: 4,
+              status: "ok",
+              startLine: 1,
+              endLine: 40,
+              bytes: 512,
+            },
+          ],
+        },
+      },
     } as unknown as TimelineWorkEntry["structuredPayload"];
     const tool = entry({
       structuredPayload: payload,
       projectedItem: { item: payload } as unknown as TimelineWorkEntry["projectedItem"],
     });
     expect(canToolCardExpand(tool, { target: "Executed code" })).toBe(true);
+
+    // Without projectedItem, CodeEngineToolCardDetails cannot render, so canExpand stays false.
+    const payloadOnly = entry({ structuredPayload: payload });
+    expect(canToolCardExpand(payloadOnly, { target: "Executed code" })).toBe(false);
+
+    // Malformed-only trace entries do not count as expandable traces.
+    const malformedPayload = {
+      type: "dynamic_tool",
+      toolName: "code-engine.exec",
+      input: {},
+      metadata: {
+        ptc: {
+          traces: [null, { capability: "" }],
+        },
+      },
+    } as unknown as TimelineWorkEntry["structuredPayload"];
+    const malformedTool = entry({
+      structuredPayload: malformedPayload,
+      projectedItem: { item: malformedPayload } as unknown as TimelineWorkEntry["projectedItem"],
+    });
+    expect(canToolCardExpand(malformedTool, { target: "Executed code" })).toBe(false);
+
+    // Top-level compile error with 0 traces is expandable so the safe summary is reachable.
+    const topLevelErrorPayload = {
+      type: "dynamic_tool",
+      toolName: "code-engine.exec",
+      input: {},
+      metadata: {
+        ptc: {
+          status: "error",
+          durationMs: 0,
+          traces: [],
+          truncated: false,
+          omittedTraces: 0,
+          kind: "Compile",
+          error: "Compilation failed",
+        },
+      },
+    } as unknown as TimelineWorkEntry["structuredPayload"];
+    const topLevelErrorTool = entry({
+      structuredPayload: topLevelErrorPayload,
+      projectedItem: {
+        item: topLevelErrorPayload,
+      } as unknown as TimelineWorkEntry["projectedItem"],
+    });
+    expect(canToolCardExpand(topLevelErrorTool, { target: "Executed code" })).toBe(true);
   });
 
   it("routes OpenCode Code Mode execute entries to CodeEngineToolCard only for driver opencode", () => {
@@ -167,6 +244,7 @@ describe("timeline tool card model", () => {
       projectedItem: { item: opencodePayload } as unknown as TimelineWorkEntry["projectedItem"],
     });
     expect(isCodeEngineToolCardEntry(opencodeEntry)).toBe(true);
+    expect(isElevatedToolCardSurface(opencodeEntry)).toBe(true);
     expect(canToolCardExpand(opencodeEntry, { target: "Execute" })).toBe(true);
 
     const otherDriverEntry = entry({
@@ -178,5 +256,6 @@ describe("timeline tool card model", () => {
       } as unknown as TimelineWorkEntry["structuredPayload"],
     });
     expect(isCodeEngineToolCardEntry(otherDriverEntry)).toBe(false);
+    expect(isElevatedToolCardSurface(otherDriverEntry)).toBe(false);
   });
 });
