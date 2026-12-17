@@ -1,4 +1,5 @@
 import {
+  MessageId,
   NodeId,
   ProviderThreadId,
   ProviderTurnId,
@@ -131,6 +132,46 @@ describe("deriveMessagesTimelineRows with requestCards", () => {
   const item = projectedTurnItemFactory({ source: fixture.visibleTurnItems[0]!, runId });
   const detailPolicy = resolveTimelineDetailPolicy({ timelineRequestCards: true });
   const at = (ms: number) => new Date(Date.parse("2026-04-01T10:00:00Z") + ms).toISOString();
+
+  it("keeps adjacent steers in place through receipt updates, compaction and history reload", () => {
+    const steer = (n: number, status: "pending" | "completed") =>
+      item(n, {
+        type: "user_message",
+        id: TurnItemId.make(`steer-${n}`),
+        messageId: MessageId.make(`message-${n}`),
+        createdBy: "user",
+        inputIntent: "steer",
+        text: `Steer ${n}`,
+        status,
+      });
+    for (const status of ["pending", "completed"] as const) {
+      const projection = [
+        steer(1, "completed"),
+        steer(2, status),
+        item(3, { type: "compaction", id: TurnItemId.make("compact") }),
+        item(4, {
+          type: "assistant_message",
+          id: TurnItemId.make("answer"),
+          text: "Done",
+          phase: "final_answer",
+          streaming: false,
+        }),
+      ];
+      for (const timelineRequestCards of [false, true]) {
+        const rows = deriveMessagesTimelineRows(
+          makeMessagesTimelineRowsInput(entriesFromVisibleTurnItems(projection), {
+            isWorking: status === "pending",
+            detailPolicy: resolveTimelineDetailPolicy({ timelineRequestCards }),
+          }),
+        );
+        const messages = rows.filter((row) => row.kind === "message");
+        expect(messages.map((row) => row.message.text)).toEqual(["Steer 1", "Steer 2", "Done"]);
+        expect(messages[1]?.projectedItem?.item.status).toBe(status);
+        // A read group label must not hide the next message's waiting indicator.
+        expect(Boolean(messages[1]?.continuesSteer)).toBe(status === "completed");
+      }
+    }
+  });
 
   describe("deferred ranges", () => {
     const command = (n: number, lastOrdinal?: number, run = runId) =>

@@ -49,19 +49,20 @@ import {
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
 import { extractAntigravityRawEditTexts } from "../../provider/acp/AntigravityEditLocation.ts";
-import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
+import {
+  antigravityReplyReference,
+  watchAntigravityPromptOutcome,
+} from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
   antigravityApprovalPresentation,
   antigravitySwarmAddChildSessionId,
   antigravitySwarmAddModel,
   antigravityToolMayChangeOutlivingSubagents,
-  antigravityToolBlocksSteer,
   antigravityToolOutlivesPrompt,
   antigravityCommandOutlivesPrompt,
   antigravitySubagentOutput,
   classifyAntigravitySubagentToolCall,
-  createAntigravityPromptSteerBoundary,
   extractAntigravityElicitationForm,
   extractAntigravityUserInputQuestion,
   makeAntigravityReadRepair,
@@ -495,8 +496,10 @@ export function makeAntigravityAcpAdapterFlavor(
     restartRuntimeAfterInterrupt: true,
     // `agy acp` reads a prompt sent mid-turn as a steer; cancel-and-restart killed its subagents.
     steersWithPrompt: antigravitySteersWithPrompt,
-    toolBlocksSteer: antigravityToolBlocksSteer,
-    promptSteerBoundary: createAntigravityPromptSteerBoundary,
+    watchUserSteer: ({ sessionId, messageId, text }) =>
+      profileDirectory === undefined
+        ? Effect.undefined
+        : watchAntigravityUserSteer({ profileDirectory, sessionId, messageId, text }),
     ...(options.onSessionEvent === undefined ? {} : { onSessionEvent: options.onSessionEvent }),
     applyModelSelection: Effect.fn("AntigravityAdapter.applyModelSelection")(function* ({
       runtime,
@@ -550,6 +553,7 @@ export function makeAntigravityAcpAdapterFlavor(
       : {
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
+          replyReference: antigravityReplyReference,
           watchPromptOutcome: (sessionId, turnStart) =>
             watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
           subagentsOutlivingPrompt: ({
@@ -598,8 +602,6 @@ export function makeAntigravityAcpAdapterFlavor(
               rootSessionId: sessionId,
               agentStartedAt,
             }),
-          watchUserSteer: ({ sessionId, messageId, text }) =>
-            watchAntigravityUserSteer({ profileDirectory, sessionId, messageId, text }),
           readOutlivingCommandActivity: (sessionId: string) =>
             readAntigravityCommandTaskActivity({
               profileDirectory,

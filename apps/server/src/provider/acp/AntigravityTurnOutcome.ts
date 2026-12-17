@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
+import type { AcpPromptOutcomeOptions } from "@t3tools/provider-acp/server/adapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -89,6 +90,7 @@ const TRANSPORT_ERROR_LINE =
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 interface LastStep {
+  readonly index: number;
   readonly type: number;
   readonly status: number | null;
   readonly payload: Uint8Array | null;
@@ -150,12 +152,12 @@ const lastStepAfter =
          FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
       )
       .get(MAX_ERROR_PAYLOAD_BYTES, index);
-    if (typeof row?.type !== "number") return undefined;
+    if (typeof row?.type !== "number" || typeof row.idx !== "number") return undefined;
     const status = typeof row.status === "number" ? row.status : null;
     // A DONE planner step with tool calls still expects tool execution, not turn completion.
     let plannerFinal = row.type === PLANNER_RESPONSE_STEP_TYPE && status === DONE_STEP_STATUS;
     if (plannerFinal && hasFormat) {
-      if (row.format !== 0 || typeof row.idx !== "number") {
+      if (row.format !== 0) {
         plannerFinal = false;
       } else {
         const full = database
@@ -173,6 +175,7 @@ const lastStepAfter =
         .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
         .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
     return {
+      index: row.idx,
       type: row.type,
       status,
       payload: row.payload instanceof Uint8Array ? row.payload : null,
@@ -339,9 +342,68 @@ function turnFailure(
 
 const conversationSegments = ["antigravity-acp", "conversations"];
 
+const replyReference = Schema.Struct({
+  version: Schema.Literal(1),
+  scope: Schema.NonEmptyString,
+  toolCallId: Schema.NonEmptyString,
+});
+const decodeReplyReference = Schema.decodeUnknownOption(replyReference);
+const decodeReplyStop = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      ...replyReference.fields,
+      conversationId: Schema.String,
+      stepIdx: Schema.Int,
+      terminationReason: Schema.Literal("TERMINAL_CUSTOM_HOOK"),
+      fullyIdle: Schema.Boolean,
+    }),
+  ),
+);
+
+export function antigravityReplyReference(update: EffectAcpSchema.SessionUpdate) {
+  if (update.sessionUpdate !== "agent_message_chunk") return undefined;
+  return Option.getOrUndefined(decodeReplyReference(update._meta?.["t3-agy-kit/reply"]));
+}
+
+// The wrapper and Stop hook share a per-process scope. The step must still be this
+// prompt's last step: a later input, planner request or background wake supersedes it.
+const verifyReplyStop = Effect.fn("AntigravityTurnOutcome.verifyReplyStop")(function* (
+  root: string,
+  sessionId: string,
+  index: number,
+  reply: NonNullable<AcpPromptOutcomeOptions["reply"]>,
+  canDetach: boolean,
+) {
+  const stop = yield* Effect.tryPromise({
+    try: async () => {
+      const file = await antigravityManagedPath(
+        root,
+        ["antigravity-acp", "brain", sessionId, ".system_generated", "t3-reply.json"],
+        "file",
+      );
+      if (file === undefined || file.info.size > 4096) return undefined;
+      return Option.getOrUndefined(decodeReplyStop(await NodeFSP.readFile(file.path, "utf8")));
+    },
+    catch: sessionLogError,
+  }).pipe(Effect.orElseSucceed(() => undefined));
+  const verified =
+    stop !== undefined &&
+    stop.conversationId === sessionId &&
+    stop.scope === reply.scope &&
+    stop.toolCallId === reply.toolCallId &&
+    stop.stepIdx === index &&
+    (stop.fullyIdle || canDetach);
+  yield* Effect.annotateCurrentSpan({
+    "reply.step": index,
+    "reply.verified": verified,
+    "reply.fullyIdle": stop?.fullyIdle ?? "unknown",
+  });
+  return verified;
+});
+
 type PromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
-  options?: { readonly retired?: boolean },
+  options?: AcpPromptOutcomeOptions,
 ) => Effect.Effect<ReturnType<typeof turnFailure> | "completed">;
 
 interface PromptBaseline {
@@ -418,7 +480,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       : startIndex;
   const check: PromptOutcomeCheck = Effect.fn("AntigravityTurnOutcome.check")(function* (
     result: EffectAcpSchema.PromptResponse,
-    options?: { readonly retired?: boolean },
+    options?: AcpPromptOutcomeOptions,
   ) {
     // The same file as before the prompt, or one this prompt created, still unlinked.
     const after = yield* Effect.tryPromise({
@@ -442,8 +504,18 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     const now = retired ? undefined : yield* DateTime.now;
     const failure = turnFailure(result.stopReason, step, now);
     // The reply finished but session/prompt never answered.
-    const finished = retired && failure === undefined && step?.plannerFinal === true;
-    return finished ? ("completed" as const) : failure;
+    if (!retired || failure !== undefined || step?.status !== DONE_STEP_STATUS) return failure;
+    const finished =
+      options.reply === undefined
+        ? step.plannerFinal
+        : yield* verifyReplyStop(
+            before.root,
+            sessionId,
+            step.index,
+            options.reply,
+            options.canDetach === true,
+          );
+    return finished ? ("completed" as const) : undefined;
   });
   promptBaselines.set(check, {
     root: before.root,

@@ -7,7 +7,7 @@ import {
 import {
   IDLE_COMPACTING_LABELS,
   IDLE_COMPACTION_TITLES,
-  resolveUserMessagePresentation,
+  resolveUserMessageGrouping,
 } from "@t3tools/client-runtime/user-message";
 import {
   contextCompactionTokenCounts,
@@ -1432,18 +1432,9 @@ export function deriveTimelineTurnFacts(
   };
 }
 
-function messageIsSteer(message: ChatMessage): boolean {
-  return message.inputIntent === "steer" || message.inputIntent === "promoted_queued_to_steer";
-}
-
-export function timelineRowIsOwnUserMessage(
-  row: MessagesTimelineRow | undefined,
-): row is Extract<MessagesTimelineRow, { kind: "message" }> {
-  return (
-    row?.kind === "message" &&
-    row.message.role === "user" &&
-    resolveUserMessagePresentation(row.message).attribution === null
-  );
+function groupingMessage(row: MessagesTimelineRow | undefined) {
+  if (row?.kind !== "message" || row.message.role !== "user") return undefined;
+  return { ...row.message, projectedItem: row.projectedItem };
 }
 
 export function timelineRowIsWorkLog(row: MessagesTimelineRow | undefined): boolean {
@@ -1697,12 +1688,12 @@ export function normalizeTimelineRowAdjacency(input: MessagesTimelineRow[]): Mes
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(rows[index + 1])) {
       return row.continuesWorkLog === true ? row : { ...row, continuesWorkLog: true };
     }
-    if (!timelineRowIsOwnUserMessage(row)) return row;
-    const previous = rows[index - 1];
-    const groupedWithNext = timelineRowIsOwnUserMessage(rows[index + 1]);
-    const groupedWithPrevious = timelineRowIsOwnUserMessage(previous);
-    const continuesSteer =
-      groupedWithPrevious && messageIsSteer(row.message) && messageIsSteer(previous.message);
+    if (row.kind !== "message" || row.message.role !== "user") return row;
+    const { groupedWithNext, groupedWithPrevious, continuesSteer } = resolveUserMessageGrouping(
+      groupingMessage(row),
+      groupingMessage(rows[index - 1]),
+      groupingMessage(rows[index + 1]),
+    );
     if (
       Boolean(row.groupedWithNext) === groupedWithNext &&
       Boolean(row.groupedWithPrevious) === groupedWithPrevious &&
@@ -1711,93 +1702,6 @@ export function normalizeTimelineRowAdjacency(input: MessagesTimelineRow[]): Mes
       return row;
     }
     return { ...row, groupedWithNext, groupedWithPrevious, continuesSteer };
-  });
-}
-
-function isPendingSteerRow(
-  row: MessagesTimelineRow,
-): row is Extract<MessagesTimelineRow, { kind: "message" }> {
-  return (
-    row.kind === "message" &&
-    row.message.role === "user" &&
-    messageIsSteer(row.message) &&
-    row.projectedItem?.item.status === "pending"
-  );
-}
-
-function isBlockingInteractionTailRow(
-  row: MessagesTimelineRow,
-  pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>,
-): boolean {
-  if (row.kind !== "work") return false;
-  return row.groupedEntries.some((entry) => {
-    const item = entry.projectedItem?.item ?? entry.structuredPayload;
-    if (item?.type === "approval_request") {
-      return pendingApprovalRequestIds
-        ? pendingApprovalRequestIds.has(item.requestId)
-        : entry.toolLifecycleStatus !== "completed";
-    }
-    if (item?.type === "user_input_request") {
-      return entry.questionAnswer === undefined && entry.toolLifecycleStatus !== "completed";
-    }
-    return false;
-  });
-}
-
-export function pinPendingSteerRowsToBottom(
-  rows: MessagesTimelineRow[],
-  pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>,
-): MessagesTimelineRow[] {
-  const pinned: MessagesTimelineRow[] = [];
-  const rest: MessagesTimelineRow[] = [];
-  for (const row of rows) {
-    if (isPendingSteerRow(row)) {
-      pinned.push(row);
-    } else {
-      rest.push(row);
-    }
-  }
-  if (pinned.length === 0) return rows;
-
-  let blockingTailStart = rest.length;
-  while (
-    blockingTailStart > 0 &&
-    isBlockingInteractionTailRow(rest[blockingTailStart - 1]!, pendingApprovalRequestIds)
-  ) {
-    blockingTailStart -= 1;
-  }
-  const reordered = [
-    ...rest.slice(0, blockingTailStart),
-    ...pinned,
-    ...rest.slice(blockingTailStart),
-  ];
-
-  return reordered.map((row, index) => {
-    if (!timelineRowIsOwnUserMessage(row)) return row;
-    const previous = reordered[index - 1];
-    const groupedWithNext = timelineRowIsOwnUserMessage(reordered[index + 1]);
-    const groupedWithPrevious = timelineRowIsOwnUserMessage(previous);
-    const continuesSteer =
-      groupedWithPrevious && messageIsSteer(row.message) && messageIsSteer(previous.message);
-    if (
-      Boolean(row.groupedWithNext) === groupedWithNext &&
-      Boolean(row.groupedWithPrevious) === groupedWithPrevious &&
-      Boolean(row.continuesSteer) === continuesSteer
-    ) {
-      return row;
-    }
-    const {
-      groupedWithNext: _prevNext,
-      groupedWithPrevious: _prevPrev,
-      continuesSteer: _prevSteer,
-      ...restRow
-    } = row;
-    return {
-      ...restRow,
-      ...(groupedWithNext ? { groupedWithNext: true } : {}),
-      ...(groupedWithPrevious ? { groupedWithPrevious: true } : {}),
-      ...(continuesSteer ? { continuesSteer: true } : {}),
-    };
   });
 }
 
@@ -1812,12 +1716,11 @@ export function finalizeProjectedTimelineRows(
     sortedLlmRequests: facts.sortedLlmRequests,
     usageByReply,
   });
-  const withCompactions = injectInferredCompactionRows(
+  return injectInferredCompactionRows(
     withUsage,
     facts.input.timelineEntries,
     facts.input.sessionRequests,
     resolve,
     facts.compactionState.checkpoints.inferred,
   );
-  return pinPendingSteerRowsToBottom(withCompactions, facts.input.pendingApprovalRequestIds);
 }

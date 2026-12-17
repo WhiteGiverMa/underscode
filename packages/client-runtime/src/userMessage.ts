@@ -7,6 +7,7 @@ import {
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
   type OrchestrationV2IdleCompaction,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2UserMessageInputIntent,
   type ReviewCommentContextRecord,
   ScheduledTaskId,
@@ -195,7 +196,8 @@ export function resolveUserMessagePresentation(message: {
 }
 
 type GroupableUserMessage = Parameters<typeof resolveUserMessagePresentation>[0] & {
-  readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
+  readonly inputIntent?: OrchestrationV2UserMessageInputIntent | undefined;
+  readonly projectedItem?: OrchestrationV2ProjectedTurnItem | undefined;
 };
 
 export function resolveUserMessageGrouping(
@@ -211,6 +213,12 @@ export function resolveUserMessageGrouping(
   return {
     groupedWithPrevious,
     groupedWithNext: isOwnMessage(message) && isOwnMessage(next),
-    continuesSteer: groupedWithPrevious && isSteer(message) && isSteer(previous),
+    // Keep a waiting marker visible when adjacent steers have different receipts.
+    continuesSteer:
+      groupedWithPrevious &&
+      isSteer(message) &&
+      isSteer(previous) &&
+      (message?.projectedItem?.item.status === "pending") ===
+        (previous?.projectedItem?.item.status === "pending"),
   };
 }

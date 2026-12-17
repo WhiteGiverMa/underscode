@@ -2173,7 +2173,7 @@ export const watchAntigravityUserSteer = Effect.fn("watchAntigravityUserSteer")(
           nativeId = match;
           if (nativeId !== undefined) before.names.clear();
         }
-        // One reply boundary must see the same receipt file for the entire pending prefix.
+        // Check the entire pending prefix against one snapshot of read.json.
         if (receipts === undefined) {
           const raw = await readManagedChildFile(path, "read.json");
           if (raw === undefined) return unknownReceipt;
@@ -2210,7 +2210,7 @@ export const watchAntigravityUserSteer = Effect.fn("watchAntigravityUserSteer")(
       catch: (cause) => new AntigravityChildWorkReadError({ cause }),
     }).pipe(Effect.orElseSucceed(() => blockedReceipt));
     // An unreadable candidate can disappear before settlement. Only positive evidence can
-    // resolve it; losing the file must not re-enable the receiptless next-hop fallback.
+    // resolve it; losing the file must not re-enable receiptless settlement.
     requiresProof ||= nativeId !== undefined || observed.state === "blocked";
     const receipt = requiresProof && observed.state === "unknown" ? blockedReceipt : observed;
     yield* Effect.annotateCurrentSpan({
