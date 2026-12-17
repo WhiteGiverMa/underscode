@@ -48,6 +48,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import * as CE from "../../underscode/ptc/ManagedTrace.testkit.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -1498,7 +1499,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
             }),
           servers: [
             {
-              name: "underscode-ce",
+              ...CE.server,
               transport: {
                 type: "http",
                 url: "http://127.0.0.1:43212/mcp",
@@ -1561,6 +1562,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                     mcp_servers: {
                       envprobe: { command: "python3", env: { FOO: "bar" } },
                       "agy-ptc": { command: "code-engine" },
+                      "code-engine": { command: "code-engine" },
                       shared: { command: "node" },
                       switched: { command: "node" },
                       remote: { url: "https://example.com/mcp" },
@@ -1594,7 +1596,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       assert.equal(config["mcp_servers.remote.enabled"], false);
       assert.isTrue(inventories.at(-1)?.includes("agy-ptc"));
       assert.equal(config["mcp_servers.agy-ptc.enabled"], false);
-      assert.deepEqual(config["mcp_servers.underscode-ce"], {
+      assert.isUndefined(config["mcp_servers.code-engine.enabled"]);
+      assert.isUndefined(config["mcp_servers.code-engine.env.T3CODE_THREAD_ID"]);
+      assert.deepEqual(config["mcp_servers.code-engine"], {
         url: "http://127.0.0.1:43212/mcp",
         http_headers: { Authorization: "Bearer lease" },
       });
@@ -4782,6 +4786,63 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
       assert.include(stored, "connect-src https://api.weather.test");
       assert.isBelow(stored.indexOf("Content-Security-Policy"), stored.indexOf("<script>"));
       assert.isFalse(yield* hasPendingBackgroundWork);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("restores Codex traces with and without the public metadata-only rows", () =>
+    Effect.gen(function* () {
+      const scenario = "codex-managed-traces";
+      yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        environmentId: EnvironmentId.make("env"),
+        threadId: ThreadId.make(`thread-${scenario}`),
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+        tools: CE.tools,
+      });
+      const { harness, thread } = yield* openCodexHarness({
+        scenario,
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              for (const id of ["text", "structured"]) {
+                const result =
+                  id === "text"
+                    ? { content: [{ type: "text", text: CE.header }] }
+                    : {
+                        content: [],
+                        _meta: {
+                          ptc: { traceId: "0123456789abcdef", traces: [{ capability: "fs.read" }] },
+                        },
+                      };
+                yield* controller.emitItem({
+                  phase: "completed",
+                  threadId,
+                  turnId,
+                  item: {
+                    type: "mcpToolCall",
+                    id,
+                    server: "code-engine",
+                    tool: "exec",
+                    arguments: CE.input,
+                    status: "completed",
+                    result,
+                  },
+                });
+              }
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      yield* thread.turn("read");
+      const items = harness.turnItems().filter((i) => i.type === "dynamic_tool");
+      assert.lengthOf(items, 2);
+      for (const item of items) {
+        assert.equal(item.toolSource?.name, "code engine");
+        assert.deepEqual(item.metadata, { ptc: CE.ptc });
+      }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

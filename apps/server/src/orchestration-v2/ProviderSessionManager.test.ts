@@ -1181,6 +1181,7 @@ it.live(
               status: () => ({ status: "ready" }),
               generation: () => 1,
               endpoint: () => "http://127.0.0.1:45999/mcp",
+              getTrace: () => Effect.succeed({ found: false }),
               send: (command) =>
                 Effect.sync(() => {
                   if (command.op === "bind") leases.set(command.binding.leaseId, command.binding);
@@ -1258,7 +1259,7 @@ it.live(
         assert.notStrictEqual(yield* open(first), shared);
         assert.deepEqual(
           (yield* sessions.read(first))?.tools?.servers.map(({ name }) => name),
-          ["files", "underscode-ce"],
+          ["files", "code-engine"],
         );
         assert.equal(leases.size, 1);
         yield* manager.close(providerSessionId);

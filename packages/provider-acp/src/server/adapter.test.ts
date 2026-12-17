@@ -4,9 +4,10 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 
 import { EnvironmentId, McpServerName, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 
 import {
   acpCommandExecutionScope,
@@ -15,6 +16,7 @@ import {
   acpUnnamedTextEndsInsideCode,
 } from "./adapter.ts";
 import {
+  acpToolDetails,
   createCodeEnginePtcBackfillStore,
   discoverCodeEngineExecutionLogPaths,
   isCodeEngineExecIdentity,
@@ -104,6 +106,97 @@ describe("acpUnnamedTextEndsInsideCode", () => {
 });
 
 describe("codeEnginePtcBackfill", () => {
+  it.effect(
+    "keeps managed misses out of standalone CE logs even when a matching manual invocation exists",
+    () =>
+      Effect.gen(function* () {
+        const store = { resolveMetadata: async () => ({ ptc: { durationMs: 999 } }) };
+        const managed = () => Effect.succeed({ found: false } as const);
+        const call = {
+          mcpIdentity: { server: "code-engine", tool: "exec" },
+          status: "completed",
+          callKey: "a",
+          rawOutput: "[ptc runtime error | 2 ops | 7ms | trace:0123456789abcdef]",
+        };
+        expect(yield* acpToolDetails(store, managed, call)).toMatchObject({
+          toolSource: { name: "code engine" },
+          metadata: { ptc: { opCount: 2, durationMs: 7, status: "error" } },
+        });
+        expect(yield* acpToolDetails(store, undefined, call)).toEqual({
+          metadata: { ptc: { durationMs: 999 } },
+        });
+        expect(
+          yield* acpToolDetails(store, managed, {
+            ...call,
+            rawOutput: {
+              result: {
+                _meta: {
+                  ptc: {
+                    traceId: "0123456789abcdef",
+                    durationMs: 7,
+                    omittedTraces: 1,
+                    traces: [
+                      { capability: "fs.read", input: { path: "private" }, target: "private" },
+                    ],
+                  },
+                },
+              },
+            },
+          }),
+        ).toEqual({
+          toolSource: { key: "mcp:code-engine", name: "code engine", kind: "integration" },
+          metadata: { ptc: { opCount: 2, durationMs: 7 } },
+        });
+      }),
+  );
+
+  it.effect(
+    "correlates concurrent identical scripts by trace ID even when every metric matches",
+    () =>
+      Effect.gen(function* () {
+        const store = { resolveMetadata: async () => undefined };
+        const read = (traceId: string) =>
+          Effect.succeed({
+            found: true,
+            traceId,
+            durationMs: 7,
+            status: "ok",
+            omittedTraces: 0,
+            truncated: false,
+            traces: [
+              {
+                seq: 1,
+                wave: 1,
+                startMs: 1,
+                durationMs: 4,
+                bytes: 42,
+                status: "ok",
+                capability: "fs.read",
+                target: `${traceId}.ts`,
+              },
+            ],
+          } as const);
+        const ids = ["0123456789abcdef", "fedcba9876543210"];
+        const results = yield* Effect.forEach(
+          ids,
+          (id, index) =>
+            acpToolDetails(store, read, {
+              mcpIdentity: { server: "code-engine", tool: "exec" },
+              status: "completed",
+              callKey: `session:${index}`,
+              input: { code: "return await fs.read(chooseFile())" },
+              rawOutput: `[ptc ok | 1 host ops | 7ms | trace:${id}]`,
+            }),
+          { concurrency: 2 },
+        );
+        expect(results).toMatchObject(
+          ids.map((id) => ({
+            metadata: { ptc: { traces: [{ target: `${id}.ts` }] } },
+          })),
+        );
+      }),
+  );
+
   it("recognizes code-engine identities and backfills stripped _meta.ptc from executions.jsonl without cross-call collisions", async () => {
     expect(
       discoverCodeEngineExecutionLogPaths({ env: { APPDATA: "/other", HOME: "/other" } }),

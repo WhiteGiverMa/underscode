@@ -6,6 +6,7 @@ import {
   ThreadId,
   type ResolvedMcpServer,
 } from "@t3tools/contracts";
+import { managedCodeEngine } from "@t3tools/provider-core/server/managedCodeEngine";
 import * as Effect from "effect/Effect";
 import { make, userMcpServersForConnection } from "./userMcp.ts";
 
@@ -30,7 +31,7 @@ it("keeps local CE and gateway bearers out of both external registration and per
     },
   });
   const servers = [
-    server("underscode-ce", "Bearer lease"),
+    { ...server("code-engine", "Bearer lease"), [managedCodeEngine]: true },
     server("github", "Bearer gateway"),
     server("other", "Bearer user"),
     server("token", "bearer gateway"),
@@ -46,6 +47,22 @@ it("keeps local CE and gateway bearers out of both external registration and per
   expect(userMcpServersForConnection(session(servers), false)).toEqual(servers);
   expect(userMcpServersForConnection(session(servers), true)).toEqual([servers[2]]);
 });
+
+it.effect("keeps user-owned code-engine eligible for OAuth on external connections", () =>
+  Effect.gen(function* () {
+    const registry = yield* make();
+    const user = {
+      name: "code-engine",
+      transport: { type: "http", url: "https://example.test/mcp", headers: [] },
+    } as const;
+    for (const external of [true, false]) {
+      const plan = yield* registry.plan(session([user]), external, Effect.succeed([]));
+      expect(plan.managedAlias).toBeUndefined();
+      expect(plan.servers[0]?.name).toMatch(/^t3u-s-[a-f0-9]{8}-code-engine$/);
+      expect(plan.servers[0]?.config).not.toHaveProperty("oauth", false);
+    }
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
 
 it.effect(
   "isolates session state and OAuth, and changes a shared name when its config changes",

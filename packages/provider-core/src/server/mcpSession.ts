@@ -6,6 +6,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
+import type { ManagedTraceReader } from "./managedCodeEngine.ts";
 
 /**
  * Sent by MCP clients that cannot defer tools themselves. `"deferred"` lists a core set plus
@@ -36,6 +37,8 @@ export function parseMcpToolExposureMode(
  * the skills where their provider can.
  */
 export interface McpProviderSessionTools {
+  /** Capture this call's lease incarnation, including changes from the live inventory. */
+  readonly managedCodeEngine?: () => ManagedTraceReader | undefined;
   /** A runtime inventory supersedes the files scanned before provider startup. */
   readonly reportNativeMcp?: (
     names: readonly string[],

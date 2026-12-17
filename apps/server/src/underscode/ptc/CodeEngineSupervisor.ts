@@ -1,6 +1,7 @@
 /* oxlint-disable effecttsgo/node-builtin-import -- The private control pipe and kill job must belong to the same child handle. */
 import * as NodeChildProcess from "node:child_process";
 import type { PtcEngine } from "@t3tools/contracts";
+import { ManagedTraceResult, traceMiss } from "@t3tools/provider-core/server/managedCodeEngine";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -46,6 +47,15 @@ type Command =
   | { op: "invalidate"; leaseId: string; serverNames: readonly string[] }
   | { op: "shutdown" };
 
+type TraceQuery = Pick<Binding, "leaseId" | "revision"> & { readonly traceId: string };
+const decodeTrace = Schema.decodeUnknownOption(ManagedTraceResult);
+const ack = Schema.Struct({
+  type: Schema.Literal("ack"),
+  id: Schema.String,
+  ok: Schema.Boolean,
+  result: Schema.optionalKey(Schema.Unknown),
+});
+
 const ready = Schema.Struct({
   type: Schema.Literal("ready"),
   protocolVersion: Schema.Literal(1),
@@ -65,13 +75,7 @@ const challenge = Schema.Struct({
 export type Challenge = typeof challenge.Type;
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decode = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Union([
-      ready,
-      challenge,
-      Schema.Struct({ type: Schema.Literal("ack"), id: Schema.String, ok: Schema.Boolean }),
-    ]),
-  ),
+  Schema.fromJsonString(Schema.Union([ready, challenge, ack])),
 );
 
 export function compatible(message: typeof ready.Type) {
@@ -91,6 +95,7 @@ export interface Engine {
   readonly status: () => PtcEngine;
   readonly endpoint: () => string | undefined;
   readonly send: (command: Command) => Effect.Effect<boolean>;
+  readonly getTrace: (query: TraceQuery) => Effect.Effect<ManagedTraceResult>;
   readonly stop: Effect.Effect<void>;
 }
 
@@ -106,7 +111,8 @@ export function controlChannel(
   let sequence = 0;
   let greeting: typeof ready.Type | undefined;
   let remainder = "";
-  const pending = new Map<string, (success: boolean) => void>();
+  const pending = new Map<string, (success: boolean, result?: unknown) => void>();
+  const supportsTraces = () => greeting?.capabilities.includes("managed-traces") === true;
   const stop = (status: PtcEngine["status"] = "failed") => {
     if (!alive) return;
     alive = false;
@@ -155,25 +161,32 @@ export function controlChannel(
         pending.get("ready")?.(true);
       } else if (greeting === undefined) return failed();
       else if (message.type === "event") onChallenge(message);
-      else pending.get(message.id)?.(message.ok);
+      else pending.get(message.id)?.(message.ok, message.result);
     }
   });
   if (windows && !job) stop();
 
-  const send = (command?: Command) =>
-    Effect.callback<boolean>((resume) => {
+  const request = (command?: Command | (TraceQuery & { op: "trace/get" })) =>
+    Effect.callback<{ ok: boolean; result?: unknown }>((resume) => {
       const id = command === undefined ? "ready" : String(++sequence);
-      if (!alive) return resume(Effect.succeed(false));
-      if (command === undefined && greeting !== undefined) return resume(Effect.succeed(true));
-      pending.set(id, (success) => {
+      if (!alive) return resume(Effect.succeed({ ok: false }));
+      if (command === undefined && greeting !== undefined)
+        return resume(Effect.succeed({ ok: true }));
+      pending.set(id, (ok, result) => {
         pending.delete(id);
-        resume(Effect.succeed(success));
+        resume(Effect.succeed({ ok, result }));
       });
-      if (command !== undefined) child.stdin.write(`${encode({ id, ...command })}\n`);
+      if (command?.op === "bind" && !supportsTraces()) {
+        const { revision: _revision, ...binding } = command.binding;
+        child.stdin.write(`${encode({ id, op: "bind", binding })}\n`);
+      } else if (command !== undefined) child.stdin.write(`${encode({ id, ...command })}\n`);
       return Effect.sync(() => {
         pending.delete(id);
       });
-    }).pipe(
+    });
+  const send = (command?: Command) =>
+    request(command).pipe(
+      Effect.map(({ ok }) => ok),
       Effect.interruptible,
       Effect.timeoutOption(command?.op === "shutdown" ? 1500 : 5000),
       // A rejected bind is local to that lease; an uncertain ACK or a failed revoke isn't.
@@ -185,6 +198,23 @@ export function controlChannel(
       Effect.map((value) => Option.getOrElse(value, () => false)),
       Effect.onInterrupt(() => Effect.sync(failed)),
     );
+  // Unlike a mutation, a cancelled or late lookup cannot leave lease state uncertain.
+  const getTrace = Effect.fn("CodeEngineSupervisor.getTrace")(function* ({
+    leaseId,
+    revision,
+    traceId,
+  }: TraceQuery): Effect.fn.Return<ManagedTraceResult> {
+    if (!supportsTraces() || !revision || !/^[0-9a-f]{16}$/.test(traceId)) return traceMiss;
+    const reply = yield* request({ op: "trace/get", leaseId, revision, traceId }).pipe(
+      Effect.interruptible,
+      Effect.timeoutOption("250 millis"),
+    );
+    if (Option.isNone(reply) || !reply.value.ok) return traceMiss;
+    const decoded = decodeTrace(reply.value.result);
+    return Option.isSome(decoded) && decoded.value.found && decoded.value.traceId === traceId
+      ? decoded.value
+      : traceMiss;
+  });
   const shutdown = Effect.gen(function* () {
     if (!alive) return;
     stopping = true;
@@ -201,7 +231,7 @@ export function controlChannel(
     }
     stop("idle");
   });
-  return { send, shutdown, greeting: () => greeting };
+  return { send, getTrace, shutdown, greeting: () => greeting };
 }
 
 export const makeEngine = Effect.fn("CodeEngineSupervisor.make")(function* (
@@ -323,6 +353,7 @@ export const makeEngine = Effect.fn("CodeEngineSupervisor.make")(function* (
       if (!current && command.op === "bind") yield* start;
       return current ? yield* current.send(command) : false;
     }),
+    getTrace: (query: TraceQuery) => current?.getTrace(query) ?? Effect.succeed(traceMiss),
     stop: Effect.suspend(() => current?.shutdown ?? Effect.void),
   } satisfies Engine;
 });

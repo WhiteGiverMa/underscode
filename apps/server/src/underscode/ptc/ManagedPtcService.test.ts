@@ -13,6 +13,7 @@ import {
   type ResolvedMcpServer,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { isManagedCodeEngine, traceMiss } from "@t3tools/provider-core/server/managedCodeEngine";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -35,6 +36,7 @@ import {
 import { make } from "./ManagedPtcService.ts";
 import { defaults } from "./PtcSettings.ts";
 import { grants, plan } from "./PtcPlanner.ts";
+import * as CE from "./ManagedTrace.testkit.ts";
 
 const local: ResolvedMcpServer = {
   name: "files",
@@ -60,6 +62,20 @@ const threadId = ThreadId.make("t1");
 const driver = ProviderDriverKind.make("claudeAgent");
 const decodeChange = Schema.decodeEffect(PtcChange);
 const settings = { ...defaults, enabled: true, pins: [{ name: "files", projectId: null }] };
+
+it("overrides a native code-engine only where the harness can replace its config", () => {
+  for (const harness of ["antigravity", "opencode", "claudeAgent", "codex"] as const) {
+    const decision = plan({
+      harness,
+      inventory: { names: new Set(["code-engine"]), verified: true },
+      servers: [remote],
+      settings: { ...settings, harnesses: { ...settings.harnesses, opencode: true } },
+    });
+    expect(decision.blocked).toBe(harness === "codex" ? undefined : "native_engine");
+    expect(decision.folded.has("github")).toBe(harness === "codex");
+    expect(decision.disabled.has("code-engine")).toBe(false);
+  }
+});
 
 it("separates an inherited pin from a transport override and never denies a Claude pin by name", () => {
   const inventory = { names: new Set(["files", "github", "mcplex"]), verified: true };
@@ -197,14 +213,29 @@ const fixture = Effect.gen(function* () {
   const config = yield* ServerSettingsService.pipe(Effect.provide(services));
   const commands: Parameters<Engine["send"]>[0][] = [];
   const grants = new Map<string, Binding>();
+  const lookups: Parameters<Engine["getTrace"]>[0][] = [];
+  let generation = 1;
   let running = true;
   let emit: ((event: Challenge) => void) | undefined;
   const service = yield* make((publish) => {
     emit = publish;
     return Effect.succeed({
-      generation: () => 1,
+      generation: () => generation,
       status: () => ({ status: running ? "ready" : "failed" }),
       endpoint: () => (running ? "http://127.0.0.1:44991/mcp" : undefined),
+      getTrace: (query) =>
+        Effect.sync(() => {
+          lookups.push(query);
+          return {
+            found: true,
+            traceId: query.traceId,
+            status: "ok",
+            durationMs: 1,
+            truncated: false,
+            omittedTraces: 0,
+            traces: [],
+          } as const;
+        }),
       send: (command) =>
         Effect.sync(() => {
           commands.push(command);
@@ -257,6 +288,10 @@ const fixture = Effect.gen(function* () {
   return {
     grants,
     commands,
+    lookups,
+    restart: () => {
+      generation++;
+    },
     open,
     update,
     service,
@@ -279,67 +314,133 @@ const environment = Config.layerTest(policy.cwd, { prefix: "managed-ptc-" }).pip
   Layer.provideMerge(NodeCrypto.layer),
 );
 
-it.live("matches control ACKs on a private pipe and waits for the child to shut down", () =>
-  Effect.gen(function* () {
-    const windows = yield* HostProcess.isWindows;
-    const child = NodeChildProcess.spawn(
-      process.execPath,
-      [
-        "-e",
-        String.raw`
+it.live.each([false, true])(
+  "negotiates trace support (%s) without disrupting lease ACKs",
+  (supportsTraces) =>
+    Effect.gen(function* () {
+      const windows = yield* HostProcess.isWindows;
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        [
+          "-e",
+          String.raw`
+      const managed = process.argv[1] === "true";
+      let late, held;
       const write = (value) => process.stdout.write(JSON.stringify(value) + "\n");
       write({ type: "ready", protocolVersion: 1, listenAddr: "127.0.0.1:35444",
         endpointUrl: "http://127.0.0.1:35444/mcp", version: "1.0.0",
-        capabilities: ["managed-v1","gateway-loopback","workspace-policy"] });
+        capabilities: ["managed-v1","gateway-loopback","workspace-policy",...(managed ? ["managed-traces"] : [])] });
       const commands = require("node:readline").createInterface({input: process.stdin});
       commands.on("line", (line) => {
-        const {id,op,binding,leaseId,serverNames} = JSON.parse(line);
+        const {id,op,binding,leaseId,serverNames,revision,traceId} = JSON.parse(line);
         if (op === "bind") {
-          if (binding.leaseSecret !== "secret" || binding.servers.github.kind !== "http") process.exit(2);
+          if ((managed ? binding.revision !== "1" : "revision" in binding) ||
+              binding.leaseSecret !== "secret" || binding.servers.github.kind !== "http") process.exit(2);
           write({type:"event", event:"auth_challenge", leaseId:binding.leaseId,
             serverName:"github", status:401, wwwAuthenticate:"Bearer"});
+        }
+        if (op === "trace/get") {
+          if (!managed || leaseId !== "a" || revision !== "1") process.exit(3);
+          const reply = {type:"ack", id, ok:true, result:{
+            found:true, traceId, status:"ok", durationMs:7, truncated:false, omittedTraces:0,
+            traces:[{seq:1, wave:1, capability:"fs.read", startMs:1, durationMs:2, status:"ok",
+              bytes:48, target:traceId+".ts", startLine:2, endLine:3, input:{secret:"private"}, cwd:"private"}]
+          }};
+          if (traceId === "0000000000000000") return void (late = reply);
+          if (!held) return void (held = reply);
+          write(late);
+          write(reply);
+          write(held);
+          return;
         }
         write({type:"ack", id, ok:op !== "invalidate" || (serverNames[0] === "github" && leaseId === "a")});
         if (op === "shutdown") process.exitCode = 0;
       });
     `,
-      ],
-      { stdio: "pipe", detached: !windows, windowsHide: true },
-    );
-    const events: Challenge[] = [];
-    const states: string[] = [];
-    const pipe = controlChannel(
-      child,
-      (event) => events.push(event),
-      (state) => states.push(state),
-      windows,
-    );
-    yield* Effect.addFinalizer(() => pipe.shutdown);
-    expect(yield* pipe.send()).toBe(true);
-    expect(
-      yield* pipe.send({
-        op: "bind",
-        binding: {
-          ...grants(policy, () => true)!,
-          leaseId: "a",
-          leaseSecret: "secret",
-          revision: "1",
-          servers: { github: { kind: "http", url: "https://api.example/mcp", headers: {} } },
-        },
-      }),
-    ).toBe(true);
-    expect(events).toMatchObject([{ leaseId: "a", serverName: "github" }]);
-    expect(yield* pipe.send({ op: "invalidate", leaseId: "a", serverNames: ["missing"] })).toBe(
-      false,
-    );
-    expect(yield* pipe.send({ op: "invalidate", leaseId: "a", serverNames: ["github"] })).toBe(
-      true,
-    );
-    expect(yield* pipe.send({ op: "revoke", leaseId: "a" })).toBe(true);
-    yield* pipe.shutdown;
-    expect(child.exitCode).toBe(0);
-    expect(states).toEqual(["idle"]);
-  }).pipe(Effect.scoped),
+          String(supportsTraces),
+        ],
+        { stdio: "pipe", detached: !windows, windowsHide: true },
+      );
+      const events: Challenge[] = [];
+      const states: string[] = [];
+      const pipe = controlChannel(
+        child,
+        (event) => events.push(event),
+        (state) => states.push(state),
+        windows,
+      );
+      yield* Effect.addFinalizer(() => pipe.shutdown);
+      expect(yield* pipe.send()).toBe(true);
+      expect(
+        yield* pipe.send({
+          op: "bind",
+          binding: {
+            ...grants(policy, () => true)!,
+            leaseId: "a",
+            leaseSecret: "secret",
+            revision: "1",
+            servers: { github: { kind: "http", url: "https://api.example/mcp", headers: {} } },
+          },
+        }),
+      ).toBe(true);
+      expect(events).toMatchObject([{ leaseId: "a", serverName: "github" }]);
+      const query = (traceId: string) => pipe.getTrace({ leaseId: "a", revision: "1", traceId });
+      expect(yield* query("0000000000000000")).toEqual(traceMiss);
+      if (supportsTraces) {
+        const ids = ["0123456789abcdef", "fedcba9876543210"];
+        const results = yield* Effect.forEach(ids, query, { concurrency: 2 });
+        expect(results).toEqual(
+          ids.map((traceId) => ({
+            ...CE.ptc,
+            found: true,
+            traceId,
+            traces: [{ ...CE.ptc.traces[0], target: `${traceId}.ts` }],
+          })),
+        );
+      }
+      expect(yield* pipe.send({ op: "invalidate", leaseId: "a", serverNames: ["missing"] })).toBe(
+        false,
+      );
+      expect(yield* pipe.send({ op: "invalidate", leaseId: "a", serverNames: ["github"] })).toBe(
+        true,
+      );
+      expect(yield* pipe.send({ op: "revoke", leaseId: "a" })).toBe(true);
+      yield* pipe.shutdown;
+      expect(child.exitCode).toBe(0);
+      expect(states).toEqual(["idle"]);
+    }).pipe(Effect.scoped),
+);
+
+it.live("isolates trace lookups by thread, credential, lease revision and engine generation", () =>
+  Effect.gen(function* () {
+    const { grants, open, update, service, lookups, restart } = yield* fixture;
+    const manual = { ...remote, name: "code-engine" };
+    const direct = yield* open("direct", [manual]);
+    expect(direct.managedCodeEngine).toBeUndefined();
+    expect(direct.servers.some(isManagedCodeEngine)).toBe(false);
+    yield* update({ type: "setEnabled", enabled: true });
+    const tools = yield* open("active", [remote]);
+    const first = tools.managedCodeEngine!()!;
+    const binding = [...grants.values()].find(({ servers }) => "github" in servers)!;
+    const traceId = "0123456789abcdef";
+    expect((yield* first(traceId, "call-a")).found).toBe(true);
+    expect(lookups).toEqual([{ leaseId: binding.leaseId, revision: binding.revision, traceId }]);
+    expect(yield* first(traceId, "call-b")).toEqual(traceMiss);
+    expect((yield* first(traceId, "call-a")).found).toBe(true);
+    yield* service.refresh(threadId, { ...policy, interactionMode: "plan" });
+    const next = grants.get(binding.leaseId)!;
+    expect(next.revision).not.toBe(binding.revision);
+    expect(yield* first(traceId, "call-a")).toEqual(traceMiss);
+    const second = tools.managedCodeEngine!()!;
+    expect((yield* second(traceId, "call-b")).found).toBe(true);
+    expect(lookups.at(-1)?.revision).toBe(next.revision);
+    const replaced = yield* open("other", [remote]);
+    expect(yield* second(traceId, "call-b")).toEqual(traceMiss);
+    const current = replaced.managedCodeEngine!()!;
+    restart();
+    expect(yield* current(traceId, "call-c")).toEqual(traceMiss);
+    expect(lookups).toHaveLength(3);
+  }).pipe(Effect.scoped, Effect.provide(environment)),
 );
 
 it.live(
@@ -354,11 +455,11 @@ it.live(
         .pipe(Effect.flip);
       expect(stale.code).toBe("revision_conflict");
       const sandbox = yield* open("empty", [], ThreadId.make("other"));
-      expect(sandbox.servers.map((server) => server.name)).toEqual(["underscode-ce"]);
+      expect(sandbox.servers.map((server) => server.name)).toEqual(["code-engine"]);
       expect([...grants.values()][0]?.servers).toEqual({});
       const tools = yield* open("credential-a", [local, remote]);
       expect(tools.disabledSkills).toEqual(["off"]);
-      expect(tools.servers.map((server) => server.name)).toEqual(["underscode-ce"]);
+      expect(tools.servers.map((server) => server.name)).toEqual(["code-engine"]);
       expect(tools.servers).not.toEqual(sandbox.servers);
       expect(JSON.stringify(tools)).not.toContain("credential-a");
       const lease = [...grants.values()][1]!;
@@ -389,7 +490,7 @@ it.live(
       );
       expect(yield* saved).not.toMatch(/credential-a|files-mcp|api\.example|s\$ecret|Bearer/);
       const replaced = yield* open("credential-b", [local, remote]);
-      expect(replaced.servers.map(({ name }) => name)).toEqual(["files", "underscode-ce"]);
+      expect(replaced.servers.map(({ name }) => name)).toEqual(["files", "code-engine"]);
       expect(grants.has(lease.leaseId)).toBe(false);
       const unpinned = yield* update({
         type: "setPin",
@@ -534,7 +635,7 @@ it.live("reads v1 toggles as direct or folded and reconciles native OpenCode nam
     expect((yield* update(legacy)).harnesses.opencode.mode).toBe("fold");
     const managed = yield* open("managed", [local, remote], threadId, opencode);
     const localServers = yield* managed.reportNativeMcp!(["files"], false);
-    expect(localServers.map(({ name }) => name)).toEqual(["underscode-ce"]);
+    expect(localServers.map(({ name }) => name)).toEqual(["code-engine"]);
     expect(Object.keys([...grants.values()][0]!.servers)).toEqual(["github"]);
     expect(yield* managed.reportNativeMcp!(["github"], true)).toEqual([local]);
     expect(grants.size).toBe(0);
@@ -605,7 +706,7 @@ it.live("revokes only the opted-out harness, including pins and direct gateway r
     yield* change("fold");
     expect((yield* open("first", [local, remote])).servers.map(({ name }) => name)).toEqual([
       "files",
-      "underscode-ce",
+      "code-engine",
     ]);
   }).pipe(Effect.scoped, Effect.provide(environment)),
 );

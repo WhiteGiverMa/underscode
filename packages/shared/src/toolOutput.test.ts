@@ -5,6 +5,7 @@ import {
   compactDynamicToolOutput,
   compactT3McpToolOutput,
   extractCodeEnginePtcMetadata,
+  extractCodeEngineTraceId,
   extractMcpToolResultMeta,
   mcpToolResultOutput,
   parsePtcTelemetryHeader,
@@ -148,6 +149,77 @@ describe("extractMcpToolResultMeta", () => {
 });
 
 describe("extractCodeEnginePtcMetadata", () => {
+  it("uses the private correlation id or the first text block's exact Go header", () => {
+    const id = "0123456789abcdef";
+    const header = `[ptc ok | 2 host ops | 7ms | trace:${id}]`;
+    const content = [{ type: "text", text: header }];
+    expect(
+      extractCodeEngineTraceId({ _meta: { ptc: { traceId: "ffffffffffffffff" } }, content }),
+    ).toBe("ffffffffffffffff");
+    expect(
+      extractCodeEngineTraceId({
+        result: { _meta: { ptc: { traceId: "ffffffffffffffff" } }, content },
+      }),
+    ).toBe("ffffffffffffffff");
+    expect(extractCodeEngineTraceId({ content })).toBe(id);
+    expect(
+      extractCodeEngineTraceId({ _meta: { ptc: { traceId: "bad" } }, content }),
+    ).toBeUndefined();
+    expect(
+      extractCodeEngineTraceId({ _meta: { ptc: { traceId: "bad" } } }, content),
+    ).toBeUndefined();
+    expect(
+      extractCodeEngineTraceId([
+        {
+          type: "content",
+          content: { type: "text", text: `[ptc runtime error | 2 ops | 7ms | trace:${id}]` },
+        },
+      ]),
+    ).toBe(id);
+    expect(
+      extractCodeEngineTraceId(`[ptc ok | 1 host op | 9ms | trace:${id} | truncated; more]`),
+    ).toBe(id);
+    expect(extractCodeEngineTraceId([{ type: "text", text: "other" }, ...content])).toBeUndefined();
+    expect(extractCodeEngineTraceId([{ type: "text", text: "" }, ...content])).toBeUndefined();
+    for (const text of [
+      ` ${header}`,
+      `\n${header}`,
+      `Result: ${header}`,
+      JSON.stringify(header),
+      header.toUpperCase(),
+      header.replace(id, id + "0"),
+      header.replace("7ms", "7\nms"),
+    ])
+      expect(extractCodeEngineTraceId(text)).toBeUndefined();
+  });
+
+  it("keeps safe operation fields and omission counts when compacting a private trace", () => {
+    const ptc = {
+      durationMs: 7,
+      status: "error",
+      kind: "Runtime",
+      error: "Execution failed",
+      truncated: true,
+      omittedTraces: 3,
+      traces: [
+        { capability: "fs.read", target: "a.ts", startLine: 1, endLine: 3, bytes: 50 },
+        { capability: "fs.write", target: "b.ts", contentBytes: 10 },
+        { capability: "mcp.call", server: "github", tool: "list" },
+        { capability: "sh.exec", program: "node", exitCode: -1 },
+        {
+          capability: "tasks.start",
+          taskName: "build",
+          taskStatus: "failed",
+          kind: "NotFound",
+          error: "Target not found",
+        },
+      ],
+    };
+    expect(
+      extractCodeEnginePtcMetadata({ _meta: { ptc: { ...ptc, traceId: "0123456789abcdef" } } }),
+    ).toEqual({ ptc });
+  });
+
   it("parses PTC telemetry headers across ok/error statuses, ops variants, and ms/s units", () => {
     expect(parsePtcTelemetryHeader("[ptc ok | 4 host ops | 545ms]\n\nResult:\nok")).toEqual({
       status: "ok",

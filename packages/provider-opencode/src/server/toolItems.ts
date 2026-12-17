@@ -3,10 +3,18 @@ import { DateTime } from "effect";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
 import { parseGrepOutput } from "@t3tools/shared/grepOutput";
+import {
+  codeEngineSource,
+  managedTraceReader,
+  resolveCodeEngineMetadata,
+  type ManagedTraceCalls,
+} from "@t3tools/provider-core/server/managedCodeEngine";
+import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import {
   boundedSkillName,
+  codeEngineToolIdentity,
   dynamicToolTitle,
   extractSkillNameFromOutput,
   formatReadToolLabel,
@@ -23,6 +31,7 @@ import {
   sentMessageFromToolItem,
   type ToolOutputImage,
 } from "@t3tools/shared/toolOutput";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 export function openCodeToolOutput(
@@ -400,6 +409,28 @@ function openCodeExecutePtcMetadata(
       : { traces, omittedTraces };
   return compactToolResultPtcMetadata({ ...ptc, durationMs }, hasError);
 }
+
+export const withManagedEngineDetails = Effect.fn("OpenCode.withManagedEngineDetails")(function* (
+  item: OrchestrationV2TurnItem,
+  alias: string,
+  turn: ManagedTraceCalls,
+  session: Effect.Effect<McpProviderSessionConfig | undefined>,
+  metadata: unknown,
+  content: unknown,
+): Effect.fn.Return<OrchestrationV2TurnItem> {
+  if (item.type !== "dynamic_tool" || !item.toolName) return item;
+  const identity = codeEngineToolIdentity(item.toolName);
+  if (identity?.server.replaceAll("_", "-") !== alias) return item;
+  const managed = { ...item, toolSource: codeEngineSource };
+  if (identity.tool !== "exec" && identity.tool !== "vm_exec") return managed;
+  const read = yield* managedTraceReader(session, identity.server, { turn, key: item.id, alias });
+  if (!read || (item.status !== "completed" && item.status !== "failed")) return managed;
+  const meta = typeof metadata === "object" && metadata !== null ? metadata : {};
+  const result = "result" in meta ? meta.result : "_meta" in meta ? meta : { _meta: meta };
+  const details = yield* resolveCodeEngineMetadata(read, item.id, result, { fallback: content });
+  const { metadata: previous, ...base } = managed;
+  return details ? { ...base, metadata: { ...previous, ...details } } : base;
+});
 
 export function openCodeToolTurnItem(
   base: ToolItemBase,

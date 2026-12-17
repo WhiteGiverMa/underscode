@@ -20,6 +20,7 @@ import {
   type ProviderOptionSelection,
 } from "@t3tools/contracts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { managedCodeEngine } from "@t3tools/provider-core/server/managedCodeEngine";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -1017,6 +1018,76 @@ it.layer(testLayer)("OpenCodeAdapter", (it) => {
       checkPerms(perms.get(child)!, { bash: "ask", task: "deny" });
       assert.equal(skillAction(perms.get(child)!, "grill-me"), "deny");
     }),
+  );
+
+  it.effect.each([true, false])(
+    "ties code-engine OAuth and trace access to the lease marker (%s)",
+    (managed) =>
+      Effect.gen(function* () {
+        const suffix = `ownership-${managed}`;
+        const lookedUp: string[] = [];
+        yield* setUserTools(ThreadId.make(`thread-opencode-${suffix}`), {
+          servers: [
+            {
+              name: "code-engine",
+              ...(managed ? { [managedCodeEngine]: true } : {}),
+              transport: { type: "http", url: "http://127.0.0.1:4444/mcp", headers: [] },
+            },
+          ],
+          managedCodeEngine: () => (traceId) =>
+            Effect.sync(() => {
+              lookedUp.push(traceId);
+              return {
+                found: true,
+                traceId,
+                status: "ok",
+                durationMs: 3,
+                traces: [],
+                truncated: false,
+                omittedTraces: 0,
+              } as const;
+            }),
+        });
+        let config: unknown;
+        const h = yield* openHarness({
+          suffix,
+          exitCode: Effect.never,
+          sdk: {
+            mcp: {
+              status: async () => ok({}),
+              add: async (entry: { name: string; config: unknown }) => {
+                if (entry.name === "code-engine") config = entry.config;
+                return ok({ [entry.name]: { status: "connected" } });
+              },
+            },
+          },
+        });
+        assert.deepEqual(config, {
+          type: "remote",
+          url: "http://127.0.0.1:4444/mcp",
+          headers: {},
+          ...(managed ? { oauth: false } : {}),
+        });
+        yield* h.thread.startTurn("read");
+        yield* h.push(
+          ev.doneTool(
+            "ce",
+            "code-engine_exec",
+            { code: "return 1;" },
+            "[ptc ok | 0 host ops | 3ms | trace:0123456789abcdef]",
+            "exec",
+          ),
+          ev.compacted(),
+        );
+        yield* h.harness.awaitEventOf("turn_item.updated", (e) => e.turnItem.type === "compaction");
+        const item = h.harness.turnItems().find((item) => item.type === "dynamic_tool");
+        assert.ok(item?.type === "dynamic_tool");
+        assert.deepEqual(lookedUp, managed ? ["0123456789abcdef"] : []);
+        if (managed) {
+          assert.equal(item.toolSource?.name, "code engine");
+          assert.deepInclude(item.metadata?.ptc, { durationMs: 3, traces: [] });
+        }
+      }),
   );
 
   it.effect(

@@ -1,4 +1,9 @@
 import type { ResolvedMcpServer } from "@t3tools/contracts";
+import {
+  managedCodeEngine,
+  traceMiss,
+  type ManagedTraceReader,
+} from "@t3tools/provider-core/server/managedCodeEngine";
 import { MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -6,10 +11,13 @@ import * as Equal from "effect/Equal";
 import type { Binding, Engine } from "./CodeEngineSupervisor.ts";
 
 type Grant = Omit<Binding, "leaseId" | "leaseSecret" | "revision">;
+// Claims can arrive out of execution order: cover both the preceding and following cache window.
+const MAX_TRACE_CLAIMS = 2 * 64;
 interface Lease {
   readonly generation: number;
   readonly binding: Binding;
   readonly server: ResolvedMcpServer;
+  readonly claims: Map<string, string>;
 }
 
 /** Called under the service's routing lock. A stale release can only target its own credential. */
@@ -21,6 +29,31 @@ export const makeBindings = Effect.fn("PtcBindings.make")(function* (engine: Eng
     return lease?.generation === engine.generation() && engine.endpoint() !== undefined
       ? lease
       : undefined;
+  };
+  const reader = (credential: string): ManagedTraceReader => {
+    // A rebind may reuse the endpoint, lease ID and secret, but never the lease object.
+    const lease = current(credential);
+    return Effect.fn("PtcBindings.readTrace")(function* (traceId, callKey) {
+      if (!lease || current(credential) !== lease || !callKey) return traceMiss;
+      const claimedByAnother = () => {
+        const owner = lease.claims.get(traceId);
+        return owner !== undefined && owner !== callKey;
+      };
+      if (claimedByAnother()) return traceMiss;
+      const { leaseId, revision } = lease.binding;
+      const result = yield* engine.getTrace({ leaseId, revision, traceId });
+      if (
+        !result.found ||
+        result.traceId !== traceId ||
+        current(credential) !== lease ||
+        claimedByAnother()
+      )
+        return traceMiss;
+      lease.claims.set(traceId, callKey);
+      if (lease.claims.size > MAX_TRACE_CLAIMS)
+        lease.claims.delete(lease.claims.keys().next().value!);
+      return result;
+    });
   };
   const revoke = Effect.fn("PtcBindings.revoke")(function* (credential: string) {
     const lease = current(credential);
@@ -72,15 +105,16 @@ export const makeBindings = Effect.fn("PtcBindings.make")(function* (engine: Eng
     }
     const endpoint = engine.endpoint();
     if (!endpoint) return undefined;
-    const server: ResolvedMcpServer = {
+    const server = {
+      [managedCodeEngine]: true,
       name: MANAGED_CODE_ENGINE,
       transport: {
         type: "http",
         url: endpoint,
         headers: [{ name: "Authorization", value: `Bearer ${leaseSecret}`, sensitive: true }],
       },
-    };
-    leases.set(credential, { binding, server, generation: engine.generation() });
+    } as const;
+    leases.set(credential, { binding, server, generation: engine.generation(), claims: new Map() });
     if (old) {
       const names = new Set(invalidate);
       for (const [name, previousServer] of Object.entries(old.servers)) {
@@ -105,5 +139,5 @@ export const makeBindings = Effect.fn("PtcBindings.make")(function* (engine: Eng
     yield* Effect.forEach([...leases.keys()], revoke, { discard: true });
     yield* engine.stop;
   });
-  return { bind, revoke, current, close };
+  return { bind, revoke, current, reader, close };
 });

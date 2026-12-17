@@ -63,7 +63,11 @@ import * as Stream from "effect/Stream";
 import { brokenVersionDetail } from "@t3tools/provider-core/server/compatibility";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
-import { isCodeEngineExecTool, MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
+import { isCodeEngineExecTool } from "@t3tools/shared/toolActivity";
+import {
+  isManagedCodeEngine,
+  type ManagedTraceCalls,
+} from "@t3tools/provider-core/server/managedCodeEngine";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import {
@@ -91,7 +95,12 @@ import {
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
 import { resolveOpenCodeMcpServers } from "./nativeMcp.ts";
-import { openCodeCommandFailed, openCodeToolOutput, openCodeToolTurnItem } from "./toolItems.ts";
+import {
+  openCodeCommandFailed,
+  openCodeToolOutput,
+  openCodeToolTurnItem,
+  withManagedEngineDetails,
+} from "./toolItems.ts";
 
 export const OPENCODE_PROVIDER = ProviderDriverKind.make("opencode");
 export const OPENCODE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(OPENCODE_PROVIDER);
@@ -458,7 +467,7 @@ const openCodeTokenEstimate = (text: string) => Math.round(text.length / 4);
 // Summarizing a large session takes minutes; one still running after this is stuck.
 const OPENCODE_BACKGROUND_COMPACTION_TIMEOUT = "20 minutes";
 
-interface ActiveOpenCodeTurn {
+interface ActiveOpenCodeTurn extends ManagedTraceCalls {
   readonly usage: OpenCodeTurnTokenUsageAccumulator;
   readonly isRoot: boolean;
   readonly threadId: ThreadId;
@@ -1359,6 +1368,9 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                 ),
               ),
         );
+        const managedAlias = connection.external
+          ? undefined
+          : servers.find(isManagedCodeEngine)?.name;
         for (const server of connection.external ? [] : servers) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
@@ -1374,7 +1386,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                       type: "remote",
                       url: server.transport.url,
                       headers: mcpServerVariableRecord(server.transport.headers),
-                      ...(server.name === MANAGED_CODE_ENGINE ? { oauth: false as const } : {}),
+                      ...(isManagedCodeEngine(server) ? { oauth: false as const } : {}),
                     },
             }),
           ).pipe(
@@ -2181,7 +2193,7 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             part.state.status === "completed"
               ? part.state.attachments?.map((file) => ({ uri: file.url, mime: file.mime }))
               : undefined;
-          const turnItem: OrchestrationV2TurnItem =
+          const projected: OrchestrationV2TurnItem =
             matchingServers?.length && !isCodeEngineExecTool(part.tool)
               ? {
                   ...base,
@@ -2201,6 +2213,19 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
                   completedMetadata:
                     part.state.status === "completed" ? part.state.metadata : undefined,
                 });
+          const turnItem =
+            managedAlias && mcpSession
+              ? yield* withManagedEngineDetails(
+                  projected,
+                  managedAlias,
+                  turn,
+                  mcpSessions.read(mcpSession.threadId),
+                  part.state.status === "completed" || part.state.status === "error"
+                    ? part.state.metadata
+                    : undefined,
+                  output,
+                )
+              : projected;
           yield* emitProviderEvent({
             type: "node.updated",
             driver: OPENCODE_PROVIDER,

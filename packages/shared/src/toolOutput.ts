@@ -456,6 +456,9 @@ export interface McpToolResultPtcMetadata {
   readonly durationMs?: number;
   readonly traces?: ReadonlyArray<McpToolResultPtcTrace>;
   readonly omittedTraces?: number;
+  readonly truncated?: boolean;
+  readonly kind?: string;
+  readonly error?: string;
   readonly opCount?: number;
   readonly status?: "ok" | "error";
 }
@@ -552,11 +555,35 @@ function compactPtcTraceInputRecord(
 function compactPtcTrace(value: unknown): McpToolResultPtcTrace | undefined {
   if (!Predicate.isObject(value)) return undefined;
   const trace: Record<string, unknown> = {};
-  for (const key of ["seq", "wave", "startMs", "durationMs", "bytes"] as const) {
+  for (const key of [
+    "seq",
+    "wave",
+    "startMs",
+    "durationMs",
+    "bytes",
+    "startLine",
+    "endLine",
+    "contentBytes",
+  ] as const) {
     const number = finiteNonNegativeNumber(value[key]);
     if (number !== undefined) trace[key] = number;
   }
-  for (const key of ["capability", "target", "status", "shell", "cwd", "kind", "error"] as const) {
+  if (typeof value.exitCode === "number" && Number.isSafeInteger(value.exitCode))
+    trace.exitCode = value.exitCode;
+  for (const key of [
+    "capability",
+    "target",
+    "status",
+    "shell",
+    "cwd",
+    "kind",
+    "error",
+    "server",
+    "tool",
+    "program",
+    "taskName",
+    "taskStatus",
+  ] as const) {
     const text = boundedPtcTraceText(value[key]);
     if (text !== undefined) trace[key] = text;
   }
@@ -583,6 +610,9 @@ export function compactToolResultPtcMetadata(rawPtc: unknown, hasError = false) 
     durationMs?: number;
     traces?: Array<McpToolResultPtcTrace>;
     omittedTraces?: number;
+    truncated?: boolean;
+    kind?: string;
+    error?: string;
     opCount?: number;
     status?: "ok" | "error";
   } = {};
@@ -592,6 +622,11 @@ export function compactToolResultPtcMetadata(rawPtc: unknown, hasError = false) 
   if (opCount !== undefined) ptc.opCount = opCount;
   if (rawPtc.status === "ok" || rawPtc.status === "error") {
     ptc.status = rawPtc.status;
+  }
+  if (typeof rawPtc.truncated === "boolean") ptc.truncated = rawPtc.truncated;
+  for (const key of ["kind", "error"] as const) {
+    const text = boundedPtcTraceText(rawPtc[key]);
+    if (text !== undefined) ptc[key] = text;
   }
 
   const reportedOmittedTraces = safeNonNegativeInteger(rawPtc.omittedTraces);
@@ -688,9 +723,15 @@ export function parsePtcTelemetryHeader(text: string): ParsedPtcTelemetryHeader 
   };
 }
 
-function extractLeadingMcpText(value: unknown, depth = 0): string | undefined {
+function extractLeadingMcpText(
+  value: unknown,
+  mode: "summary" | "trace" = "summary",
+  depth = 0,
+): string | undefined {
   if (depth > MAX_PTC_TEXT_DEPTH || value == null) return undefined;
   if (typeof value === "string") {
+    // A summary can unwrap JSON. A correlation header must start the actual first text block.
+    if (mode === "trace") return value;
     const trimmed = value.trimStart();
     if (trimmed.length === 0) return undefined;
     if (
@@ -700,7 +741,7 @@ function extractLeadingMcpText(value: unknown, depth = 0): string | undefined {
     ) {
       try {
         const parsed: unknown = JSON.parse(trimmed);
-        const unwrapped = extractLeadingMcpText(parsed, depth + 1);
+        const unwrapped = extractLeadingMcpText(parsed, mode, depth + 1);
         if (unwrapped !== undefined) return unwrapped;
       } catch {
         // Not a JSON envelope; fall through to raw text.
@@ -710,27 +751,49 @@ function extractLeadingMcpText(value: unknown, depth = 0): string | undefined {
   }
   if (Array.isArray(value)) {
     for (const block of value.slice(0, MAX_CONTENT_BLOCKS)) {
-      const text = extractLeadingMcpText(block, depth + 1);
+      const text = extractLeadingMcpText(block, mode, depth + 1);
       if (text !== undefined) return text;
     }
     return undefined;
   }
   if (!Predicate.isObject(value)) return undefined;
-  if (value.type === "text" && typeof value.text === "string") {
-    return extractLeadingMcpText(value.text, depth + 1);
+  if ((value.type === "text" || value.type === undefined) && typeof value.text === "string") {
+    return extractLeadingMcpText(value.text, mode, depth + 1);
   }
   if (Predicate.isObject(value.text) && typeof value.text.text === "string") {
-    return extractLeadingMcpText(value.text.text, depth + 1);
+    return extractLeadingMcpText(value.text.text, mode, depth + 1);
   }
   if (value.content !== undefined) {
-    const fromContent = extractLeadingMcpText(value.content, depth + 1);
+    const fromContent = extractLeadingMcpText(value.content, mode, depth + 1);
     if (fromContent !== undefined) return fromContent;
   }
   if (value.result !== undefined) {
-    const fromResult = extractLeadingMcpText(value.result, depth + 1);
+    const fromResult = extractLeadingMcpText(value.result, mode, depth + 1);
     if (fromResult !== undefined) return fromResult;
   }
+  if (value.output !== undefined) return extractLeadingMcpText(value.output, mode, depth + 1);
   return undefined;
+}
+
+const PTC_TRACE_HEADER = /^\[ptc [^\]\r\n]*? \| trace:([0-9a-f]{16})(?:\]| \| truncated;)/;
+
+/** Only the leading MCP text block carries the engine's correlation header. */
+export function extractCodeEngineTraceId(
+  result: unknown,
+  fallbackContent?: unknown,
+): string | undefined {
+  const nested = Predicate.isObject(result) ? result.result : undefined;
+  const meta =
+    (Predicate.isObject(result) ? result._meta : undefined) ??
+    (Predicate.isObject(nested) ? nested._meta : undefined);
+  const id =
+    Predicate.isObject(meta) && Predicate.isObject(meta.ptc) ? meta.ptc.traceId : undefined;
+  if (id !== undefined) return typeof id === "string" && /^[0-9a-f]{16}$/.test(id) ? id : undefined;
+  const text =
+    extractLeadingMcpText(result, "trace") ?? extractLeadingMcpText(fallbackContent, "trace");
+  return text === undefined
+    ? undefined
+    : PTC_TRACE_HEADER.exec(text.slice(0, MAX_PTC_TEXT_SCAN_CHARS))?.[1];
 }
 
 /**
@@ -760,16 +823,9 @@ export function extractCodeEnginePtcMetadata(
   const opCount = base?.opCount ?? (hasTraces ? undefined : header?.opCount);
   const status = base?.status ?? (header?.status === "error" ? "error" : undefined);
 
-  const ptc: {
-    durationMs?: number;
-    traces?: ReadonlyArray<McpToolResultPtcTrace>;
-    omittedTraces?: number;
-    opCount?: number;
-    status?: "ok" | "error";
-  } = {
+  const ptc: McpToolResultPtcMetadata = {
+    ...base,
     ...(durationMs !== undefined ? { durationMs } : {}),
-    ...(base?.traces !== undefined ? { traces: base.traces } : {}),
-    ...(base?.omittedTraces !== undefined ? { omittedTraces: base.omittedTraces } : {}),
     ...(opCount !== undefined ? { opCount } : {}),
     ...(status !== undefined ? { status } : {}),
   };
