@@ -1298,4 +1298,167 @@ describe("TimelineRequestHopRow", () => {
       expect(resetFold?.getAttribute("aria-expanded")).toBe("false");
     });
   });
+
+  it("aligns multi-tool and single-tool rows flush with thought rows inside expanded request cards", async () => {
+    const fixture = makeStreamingTimelineFixture();
+    const source = fixture.visibleTurnItems[0]!;
+    const runId = RunId.make("run-hop-indent");
+    const mkProjected = (ordinal: number, item: ProjectedTurnItemSeed) =>
+      makeProjectedTurnItem({ source, runId, ordinal, item });
+
+    const timelineEntries: TimelineEntry[] = [
+      makeTimelineMessageEntry({
+        id: "user-indent",
+        role: "user",
+        text: "检查多工具与单工具缩进对齐。",
+        createdAt: "2026-04-01T11:00:00.000Z",
+      }),
+      ...entriesFromVisibleTurnItems([
+        mkProjected(1, {
+          id: TurnItemId.make("indent-multi-thought"),
+          type: "reasoning",
+          title: null,
+          text: "Inspecting two files in a single hop.",
+          startedAt: utc("2026-04-01T11:00:01.000Z"),
+          completedAt: utc("2026-04-01T11:00:02.000Z"),
+          updatedAt: utc("2026-04-01T11:00:02.000Z"),
+        }),
+        mkProjected(2, {
+          id: TurnItemId.make("indent-multi-tool-1"),
+          type: "dynamic_tool",
+          toolName: "read_file",
+          input: { path: "E:/dev/T3Code/source/apps/web/src/components/chat/WorkLog.tsx" },
+          output: "export function WorkLogList() {}",
+          startedAt: utc("2026-04-01T11:00:02.100Z"),
+          completedAt: utc("2026-04-01T11:00:02.200Z"),
+          updatedAt: utc("2026-04-01T11:00:02.200Z"),
+        }),
+        mkProjected(3, {
+          id: TurnItemId.make("indent-multi-tool-2"),
+          type: "dynamic_tool",
+          toolName: "read_file",
+          input: { path: "E:/dev/T3Code/source/apps/web/src/components/chat/TimelineToolCard.tsx" },
+          output: "export function ToolCardGroup() {}",
+          startedAt: utc("2026-04-01T11:00:02.250Z"),
+          completedAt: utc("2026-04-01T11:00:02.350Z"),
+          updatedAt: utc("2026-04-01T11:00:02.350Z"),
+        }),
+        mkProjected(4, {
+          id: TurnItemId.make("indent-single-thought"),
+          type: "reasoning",
+          title: null,
+          text: "Inspecting a single file in the next hop.",
+          startedAt: utc("2026-04-01T11:00:04.000Z"),
+          completedAt: utc("2026-04-01T11:00:05.000Z"),
+          updatedAt: utc("2026-04-01T11:00:05.000Z"),
+        }),
+        mkProjected(5, {
+          id: TurnItemId.make("indent-single-tool-1"),
+          type: "dynamic_tool",
+          toolName: "read_file",
+          input: {
+            path: "E:/dev/T3Code/source/apps/web/src/components/chat/TimelineRequestHopRow.tsx",
+          },
+          output: "export function TimelineRequestHopRow() {}",
+          startedAt: utc("2026-04-01T11:00:05.100Z"),
+          completedAt: utc("2026-04-01T11:00:05.200Z"),
+          updatedAt: utc("2026-04-01T11:00:05.200Z"),
+        }),
+        mkProjected(6, {
+          id: TurnItemId.make("indent-reply"),
+          type: "assistant_message",
+          text: "完成对齐验证。",
+          startedAt: utc("2026-04-01T11:00:06.000Z"),
+          completedAt: utc("2026-04-01T11:00:06.500Z"),
+          updatedAt: utc("2026-04-01T11:00:06.500Z"),
+        }),
+      ]),
+    ];
+
+    const sessionRequests: UsageSessionRequest[] = [
+      makeUsageSessionRequest({
+        timestampMs: Date.parse("2026-04-01T11:00:02.350Z"),
+        totals: { uncachedInputTokens: 1_000, outputTokens: 120, reasoningTokens: 40 },
+        costUsd: 0.01,
+      }),
+      makeUsageSessionRequest({
+        timestampMs: Date.parse("2026-04-01T11:00:05.200Z"),
+        totals: { uncachedInputTokens: 1_200, outputTokens: 90, reasoningTokens: 30 },
+        costUsd: 0.01,
+      }),
+    ];
+
+    const host = document.createElement("div");
+    host.style.cssText = "width: 760px; height: 980px; display: flex; flex-direction: column;";
+
+    setTimelineTestSettings({ processMode: "grouped", requestCards: true });
+
+    await using _screen = await render(
+      <MessagesTimeline
+        {...baseProps()}
+        sessionRequests={sessionRequests}
+        timelineEntries={timelineEntries}
+      />,
+      { container: host, locale: "en" },
+    );
+
+    const foldBar = host.querySelector<HTMLButtonElement>(".request-turn-fold-bar")!;
+    expect(foldBar).not.toBeNull();
+    await userEvent.click(foldBar);
+
+    const hopButtons = await vi.waitFor(() => {
+      const buttons = Array.from(
+        host.querySelectorAll<HTMLButtonElement>(".request-hop-summary-bar"),
+      );
+      expect(buttons).toHaveLength(2);
+      return buttons;
+    });
+    await userEvent.click(hopButtons[0]!);
+    await userEvent.click(hopButtons[1]!);
+
+    const multiThought = await vi.waitFor(() => {
+      const el = host.querySelector<HTMLElement>(
+        '[data-bottom-collapse-header="hop-thought:indent-multi-thought"]',
+      );
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const singleThought = await vi.waitFor(() => {
+      const el = host.querySelector<HTMLElement>(
+        '[data-bottom-collapse-header="hop-thought:indent-single-thought"]',
+      );
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const multiTool1 = host.querySelector<HTMLElement>(
+      '[data-work-entry-id="indent-multi-tool-1"] button',
+    )!;
+    const multiTool2 = host.querySelector<HTMLElement>(
+      '[data-work-entry-id="indent-multi-tool-2"] button',
+    )!;
+    const singleTool1 = host.querySelector<HTMLElement>(
+      '[data-work-entry-id="indent-single-tool-1"] button',
+    )!;
+
+    expect(multiTool1).not.toBeNull();
+    expect(multiTool2).not.toBeNull();
+    expect(singleThought).not.toBeNull();
+    expect(singleTool1).not.toBeNull();
+
+    const multiGroup = host.querySelector<HTMLElement>("[data-tool-card-group]")!;
+    expect(multiGroup).not.toBeNull();
+    expect(
+      window.getComputedStyle(multiGroup.firstElementChild as HTMLElement).paddingInlineStart,
+    ).toBe("0px");
+
+    expect(Math.round(multiTool1.getBoundingClientRect().left)).toBe(
+      Math.round(multiThought.getBoundingClientRect().left),
+    );
+    expect(Math.round(multiTool2.getBoundingClientRect().left)).toBe(
+      Math.round(multiThought.getBoundingClientRect().left),
+    );
+    expect(Math.round(singleTool1.getBoundingClientRect().left)).toBe(
+      Math.round(singleThought.getBoundingClientRect().left),
+    );
+  });
 });

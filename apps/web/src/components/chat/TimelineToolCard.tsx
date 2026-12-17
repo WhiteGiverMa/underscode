@@ -867,7 +867,7 @@ export function ToolCardGroup({
             : undefined
         }
       >
-        <WorkLogList>
+        <WorkLogList indent={density === "regular" && !flatActivityBlock}>
           {visibleItems.map((item) => {
             if (item.kind === "commentary") {
               return renderCommentaryItem ? renderCommentaryItem(item) : null;
