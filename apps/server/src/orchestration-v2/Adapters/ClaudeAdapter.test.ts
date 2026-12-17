@@ -57,6 +57,7 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import * as CE from "../../underscode/ptc/ManagedTrace.testkit.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { formatClaudeResumeCompactionQuestion } from "@t3tools/shared/claudeCompaction";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -4277,6 +4278,45 @@ describe("ClaudeAdapter MCP apps, startup status & elicitations", () => {
       );
     }
   });
+
+  it.effect.each([false, true])(
+    "restores Claude's text-only trace only for a leased code-engine (managed: %s)",
+    (managed) =>
+      Effect.gen(function* () {
+        const h = yield* makeClaudeHarness();
+        const manual = { name: CE.server.name, transport: CE.server.transport };
+        const tools = managed
+          ? CE.tools
+          : { servers: [manual], disabledSkills: [], fingerprint: "manual" };
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(h.threadId, { tools }),
+        );
+        yield* h.startTurn("Read");
+        const id = "ce-call";
+        yield* h.claude.emitAndWait(
+          F.assistantToolUse(
+            { id, name: "mcp__code-engine__exec", input: CE.input },
+            {
+              toolUseMeta: [{ id, server_display_name: "Local CE" }],
+            },
+          ),
+        );
+        yield* h.claude.emitAndWait(
+          F.toolResult({
+            toolUseId: id,
+            isError: false,
+            content: [{ type: "text", text: CE.header }],
+          }),
+        );
+        yield* h.finishTurn("Read");
+        const item = h.harness
+          .turnItems()
+          .find((i) => i.type === "dynamic_tool" && i.status === "completed");
+        assert.ok(item?.type === "dynamic_tool");
+        assert.equal(item.toolSource?.name, managed ? "code engine" : "Local CE");
+        assert.deepEqual(item.metadata, { ptc: managed ? CE.ptc : { opCount: 1, durationMs: 7 } });
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
 
   // regression: #15475 late MCP display metadata survives to completion alongside output images
   it.effect("keeps late MCP display metadata and tool output images through completion", () =>

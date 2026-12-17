@@ -80,11 +80,7 @@ import { appendGeneratedImageEmbeds } from "@t3tools/shared/generatedImageMarkdo
 import { parseSemver } from "@t3tools/shared/semver";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import {
-  extractCodeEnginePtcMetadata,
-  extractMcpToolResultMeta,
-  mcpToolResultOutput,
-} from "@t3tools/shared/toolOutput";
+import { extractMcpToolResultMeta, mcpToolResultOutput } from "@t3tools/shared/toolOutput";
 import { terminalOutputPlainText } from "@t3tools/shared/terminalOutput";
 import { oauthCallbackUrl } from "@t3tools/shared/oauthCallback";
 import type {
@@ -173,6 +169,13 @@ import {
 } from "@t3tools/provider-core/server/instanceEnvironment";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import { isCodeEngineServer } from "@t3tools/shared/toolActivity";
+import {
+  codeEngineSource,
+  managedTraceReader,
+  resolveCodeEngineMetadata,
+  type ManagedTraceCalls,
+  type ManagedTraceReader,
+} from "@t3tools/provider-core/server/managedCodeEngine";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   MCP_APP_EXTENSION_ID,
@@ -726,6 +729,7 @@ function codexDynamicToolOutput(
 
 const projectCodexDynamicToolItem = Effect.fn("CodexAdapter.projectDynamicToolItem")(function* (
   item: CodexDynamicToolItem,
+  reader: ManagedTraceReader | undefined,
 ): Effect.fn.Return<CodexDynamicToolProjection, never, Digest.Digest> {
   const output =
     item.type === "mcpToolCall" ? codexMcpToolOutput(item) : codexDynamicToolOutput(item);
@@ -746,15 +750,22 @@ const projectCodexDynamicToolItem = Effect.fn("CodexAdapter.projectDynamicToolIt
   const metadata =
     item.type === "mcpToolCall"
       ? isCodeEngineExecTool(toolName, CODEX_PROVIDER)
-        ? extractCodeEnginePtcMetadata(item.result, {
-            durationMs: status.completed ? item.durationMs : undefined,
-          })
+        ? yield* resolveCodeEngineMetadata(
+            status.completed ? reader : undefined,
+            item.id,
+            item.result,
+            {
+              durationMs: status.completed ? item.durationMs : undefined,
+              fallback: item.error?.message,
+            },
+          )
         : extractMcpToolResultMeta(item.result)
       : undefined;
   const projection: CodexDynamicToolProjection = {
     ...presentation,
     ...(toolSurface ? { toolSurface } : {}),
     ...(toolSource ? { toolSource } : {}),
+    ...(reader ? { toolSource: codeEngineSource } : {}),
     toolName,
     ...(title ? { title } : {}),
     input: item.arguments,
@@ -1581,7 +1592,7 @@ function failureResetAt(
   );
 }
 
-interface ActiveCodexTurnContext extends CodexSteerState {
+interface ActiveCodexTurnContext extends CodexSteerState, ManagedTraceCalls {
   promptPending?: boolean;
   hookStopReason?: string;
   appliedServiceTier?: string;
@@ -5245,7 +5256,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               nativeItemId: item.id,
             });
             const { ordinal, startedAt } = yield* resolveItemPosition(context, item.id);
-            const projection = yield* projectCodexDynamicToolItem(item).pipe(
+            const reader =
+              item.type === "mcpToolCall" && isCodeEngineServer(item.server)
+                ? yield* managedTraceReader(mcpSessions.read(context.input.threadId), item.server, {
+                    turn: context,
+                    key: item.id,
+                  })
+                : undefined;
+            const projection = yield* projectCodexDynamicToolItem(item, reader).pipe(
               Effect.provideService(Digest.Digest, digest),
             );
             const node: OrchestrationV2ExecutionNode = {

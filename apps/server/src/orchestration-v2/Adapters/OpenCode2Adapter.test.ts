@@ -31,6 +31,7 @@ import {
   t3McpServerName,
 } from "@t3tools/provider-opencode/testing";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import * as CE from "../../underscode/ptc/ManagedTrace.testkit.ts";
 import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import {
@@ -2981,6 +2982,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
             threadId: id,
             authorizationHeader: `Bearer ${id}`,
             tools: {
+              ...CE.tools,
               servers: [
                 {
                   name: "oracle",
@@ -2995,10 +2997,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                   name: "auth",
                   transport: { type: "stdio", command: "agent", args: [`--token=${id}`], env: [] },
                 },
-                {
-                  name: "underscode-ce",
-                  transport: { type: "http", url: "http://127.0.0.1:4444/mcp", headers: [] },
-                },
+                CE.server,
               ],
               fingerprint: id,
               disabledSkills: [],
@@ -3008,7 +3007,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         const open = (sessionID: string, hash: string, first: boolean) => {
           const control = `t3-code-${hash}`;
           const auth = `t3u-${hash.slice(0, 8)}-auth`;
-          const ce = `t3u-${hash.slice(0, 8)}-underscode-ce`;
+          const ce = `t3u-${hash.slice(0, 8)}-code-engine`;
           return {
             start: [
               ...reqData("session.get", { sessionID }, sessionInfo({ id: sessionID })),
@@ -3040,6 +3039,9 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
               ...req("mcp.add", { server: ce, ...location, config: { oauth: false } }),
               ...req("session.instructions.entry.put", { sessionID, key: "t3-code" }),
               ...promptSeq("<any>", "<any>", sessionID),
+              ...(first
+                ? toolOk("ce-call", `${ce}_exec`, CE.input, [{ type: "text", text: CE.header }])
+                : []),
               execOk(sessionID),
             ],
             stop: [
@@ -3078,6 +3080,13 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
           assert.equal((yield* (yield* Fiber.join(started)).awaitTerminal()).status, "completed");
           threads.push(thread);
         }
+        const item = harness
+          .turnItems()
+          .find((i) => i.type === "dynamic_tool" && i.status === "completed");
+        assert.ok(item?.type === "dynamic_tool");
+        assert.equal(item.toolName, "t3u-c26f2f1f-code-engine_exec");
+        assert.equal(item.toolSource?.name, "code engine");
+        assert.deepEqual(item.metadata, { ptc: CE.ptc });
         for (const thread of threads)
           yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
       }),

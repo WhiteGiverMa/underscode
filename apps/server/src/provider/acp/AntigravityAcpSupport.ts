@@ -35,6 +35,7 @@ import {
 import type { AcpSessionModeState } from "@t3tools/provider-acp/server/runtimeModel";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
+import { isManagedCodeEngine } from "@t3tools/provider-core/server/managedCodeEngine";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import packageJson from "../../../package.json" with { type: "json" };
 import { TOOL_CALL, TOOL_SEARCH } from "../../mcp/McpToolExposure.ts";
@@ -146,14 +147,14 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
     const managed = options.reportNativeMcp
       ? yield* options.reportNativeMcp([...profileMcpNames])
       : undefined;
-    const injected = managed?.some((server) => server.name === MANAGED_CODE_ENGINE);
+    const injected = managed?.some(isManagedCodeEngine);
     const filter = (servers: ReadonlyArray<EffectAcpSchema.McpServer> | undefined) =>
       servers?.filter(
         (server) =>
           !(
             "name" in server &&
             (profileMcpNames.has(String(server.name)) ||
-              (injected === false && server.name === MANAGED_CODE_ENGINE))
+              (injected === false && isManagedCodeEngine(server)))
           ),
       );
     return {
@@ -181,8 +182,7 @@ export const makeAntigravityAcpRuntime = Effect.fn("makeAntigravityAcpRuntime")(
         antigravitySessionMeta(
           initializeResult,
           input.sessionSystemPromptAppend,
-          input.reportNativeMcp &&
-            servers.some((server) => "name" in server && server.name === MANAGED_CODE_ENGINE)
+          servers.some(isManagedCodeEngine)
             ? [...(input.eagerMcpServers ?? []), MANAGED_CODE_ENGINE]
             : input.eagerMcpServers,
         ),

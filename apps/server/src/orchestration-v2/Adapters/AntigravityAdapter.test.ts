@@ -37,6 +37,7 @@ import type * as ProviderContinuationRequests from "@t3tools/provider-core/serve
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import * as CE from "../../underscode/ptc/ManagedTrace.testkit.ts";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
   compactDynamicToolOutput,
@@ -1271,6 +1272,69 @@ describe("AntigravityAdapter silent prompts", () => {
     }).pipe(Effect.provide(layerSession)),
   );
 });
+
+it.effect.each([false, true])(
+  "binds Antigravity's text-only code-engine result to the original lease (rebound: %s)",
+  (rebind) =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const instanceId = ProviderInstanceId.make("antigravity-engine");
+      const threadId = ThreadId.make("thread-antigravity-engine");
+      const complete = yield* Deferred.make<void>();
+      let revision = 1;
+      yield* sessions.set({
+        environmentId: EnvironmentId.make("env"),
+        threadId,
+        providerSessionId: "provider-session-antigravity-engine",
+        providerInstanceId: instanceId,
+        endpoint: "http://127.0.0.1:3773/mcp",
+        authorizationHeader: "Bearer test",
+        browserToolsAvailable: false,
+        tools: {
+          ...CE.tools,
+          managedCodeEngine: () => {
+            const started = revision;
+            const read = CE.tools.managedCodeEngine!()!;
+            return (id, key) =>
+              started === revision ? read(id, key) : Effect.succeed({ found: false } as const);
+          },
+        },
+      });
+      const agy = yield* openAgyHarness({
+        threadId,
+        instanceId,
+        runtime: {
+          onPrompt: Effect.fn("test.engine.onPrompt")(function* (_p, _o, ctrl) {
+            yield* ctrl.emitSessionUpdate(
+              u.tc("ce", "Run mcp_code-engine_exec", "other", "in_progress", CE.input),
+            );
+            yield* Deferred.await(complete);
+            yield* ctrl.emitSessionUpdate(
+              u.tcu("ce", "completed", {
+                content: [{ type: "content", content: { type: "text", text: CE.header } }],
+              }),
+            );
+            return END_TURN;
+          }),
+        },
+      });
+      const turn = yield* agy.thread.startTurn("read");
+      yield* agy.harness.awaitEventOf(
+        "turn_item.updated",
+        (e) => e.turnItem.type === "dynamic_tool" && e.turnItem.status === "running",
+      );
+      if (rebind) revision++;
+      yield* Deferred.succeed(complete, undefined);
+      yield* turn.awaitTerminal();
+      const item = agy.harness
+        .turnItems()
+        .find((i) => i.type === "dynamic_tool" && i.status === "completed");
+      assert.ok(item?.type === "dynamic_tool");
+      assert.equal(item.toolName, "code-engine.exec");
+      assert.equal(item.toolSource?.name, "code engine");
+      assert.deepEqual(item.metadata, { ptc: rebind ? { opCount: 1, durationMs: 7 } : CE.ptc });
+    }).pipe(Effect.provide(layerSession)),
+);
 
 describe("AntigravityAdapter html_render pages", () => {
   it.effect("shows the page html_render published when the agent reports only a summary", () =>

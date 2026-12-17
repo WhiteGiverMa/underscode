@@ -83,6 +83,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import type * as EffectAcpProtocol from "effect-acp/protocol";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import {
+  acpToolDetails,
   createCodeEnginePtcBackfillStore,
   type ResolveCodeEnginePtcMetadataInput,
 } from "./codeEnginePtcBackfill.ts";
@@ -90,6 +91,7 @@ import {
 import {
   formatReadToolLabel,
   formatSearchToolLabel,
+  isCodeEngineServer,
   searchToolLabelParts,
 } from "@t3tools/shared/toolActivity";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
@@ -97,6 +99,12 @@ import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { offerablePromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
 import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
+import {
+  isManagedCodeEngine,
+  managedCodeEngine,
+  managedTraceReader,
+  type ManagedTraceCalls,
+} from "@t3tools/provider-core/server/managedCodeEngine";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import {
@@ -1386,6 +1394,7 @@ function acpUserMcpServers(
           ),
         }
       : {
+          ...(isManagedCodeEngine(server) ? { [managedCodeEngine]: true } : {}),
           type: "http" as const,
           name: server.name,
           url: server.transport.url,
@@ -2182,7 +2191,7 @@ interface PendingPromptSteer {
   released: boolean;
 }
 
-interface ActiveAcpTurn {
+interface ActiveAcpTurn extends ManagedTraceCalls {
   readonly input: ProviderAdapter.ProviderAdapterTurnInput;
   readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
   readonly nativeThreadId: string;
@@ -2484,7 +2493,10 @@ interface ActiveAcpSubagent {
   readonly childItemOrdinals: Map<string, number>;
   nextChildOrdinal: number;
   terminalStatusProjected: boolean;
-  readonly toolState: Pick<ActiveAcpTurn, "tools" | "toolUpdatesSkipped" | "toolStartedAt">;
+  readonly toolState: Pick<
+    ActiveAcpTurn,
+    "tools" | "toolUpdatesSkipped" | "toolStartedAt" | "traceReaders"
+  >;
   // ACP has no interrupted tool status; keep forced interruption across late updates.
   readonly interruptedToolIds: Set<string>;
   readonly toolSessionIds: Map<string, string>;
@@ -3146,14 +3158,23 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         ) => Effect.Effect<void> = () => Effect.void;
         const unreadToolCalls = makeAcpUnreadToolCalls();
         const codeEnginePtcBackfill = createCodeEnginePtcBackfillStore({ env: hostEnvironment });
-        const resolveAcpMcpToolCallMetadata = (params: ResolveCodeEnginePtcMetadataInput) =>
-          Effect.promise((signal) =>
-            codeEnginePtcBackfill.resolveMetadata({
-              cwd: input.runtimePolicy.cwd,
-              ...params,
-              signal,
-            }),
-          ).pipe(Effect.timeoutOption("250 millis"), Effect.map(Option.getOrUndefined));
+        const resolveAcpMcpToolCall = Effect.fnUntraced(function* (
+          owner: ThreadId,
+          turn: ManagedTraceCalls,
+          params: ResolveCodeEnginePtcMetadataInput & { callKey: string },
+        ) {
+          const reader =
+            params.mcpIdentity && isCodeEngineServer(params.mcpIdentity.server)
+              ? yield* managedTraceReader(mcpSessions.read(owner), params.mcpIdentity.server, {
+                  turn,
+                  key: params.callKey,
+                })
+              : undefined;
+          return yield* acpToolDetails(codeEnginePtcBackfill, reader, {
+            cwd: input.runtimePolicy.cwd,
+            ...params,
+          });
+        });
         // session/load replays history before activeSessionId names the loaded session.
         const loadingSessionId = yield* Ref.make<string | null>(null);
         const contextUsageBySessionId = yield* Ref.make(
@@ -5079,9 +5100,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             subagentRawInputRecord ??
             merged.data.rawInput ??
             null;
-          const metadata = yield* resolveAcpMcpToolCallMetadata({
+          const details = yield* resolveAcpMcpToolCall(subagent.task.threadId, context, {
             callKey: `subagent:${subagent.childThreadId}:${key}`,
             toolMeta: merged.data.meta,
+            content: merged.data.content,
             startedAtMs: DateTime.toEpochMillis(startedAt),
             completedAtMs: DateTime.toEpochMillis(now),
             mcpIdentity,
@@ -5126,7 +5148,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   : `${mcpIdentity.server}.${mcpIdentity.tool}`,
               input: merged.data.rawInput ?? null,
               output: merged.data.rawOutput ?? merged.data.content ?? null,
-              ...(metadata === undefined ? {} : { metadata }),
+              ...details,
             },
           });
         });
@@ -5348,12 +5370,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     unknownRecord(rawInputRecord?.arguments) ??
                     rawInputRecord ??
                     {});
-              const metadata =
+              const details =
                 mcpIdentity === undefined
-                  ? acpMcpToolCallMetadata(rawOutput)
-                  : yield* resolveAcpMcpToolCallMetadata({
+                  ? {}
+                  : yield* resolveAcpMcpToolCall(subagent.task.threadId, subagent.toolState, {
                       callKey: `transcript:${subagent.childThreadId}:${nativeItemId}`,
                       toolMeta: toolCall.data.meta,
+                      content: toolCall.data.content,
                       startedAtMs: DateTime.toEpochMillis(startedAt),
                       completedAtMs: DateTime.toEpochMillis(entry.createdAt ?? startedAt),
                       mcpIdentity,
@@ -5378,7 +5401,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                       ...(rawOutput === undefined
                         ? {}
                         : { output: acpMcpToolCallOutput(rawOutput) }),
-                      ...(metadata === undefined ? {} : { metadata }),
+                      ...details,
                     }
                   : buildAcpStandardToolTurnItem({
                       base,
@@ -7298,10 +7321,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             const toolName = `${mcpIdentity.server}.${mcpIdentity.tool}`;
             const input =
               mcpIdentity.input ?? unknownRecord(rawInputRecord?.arguments) ?? rawInputRecord ?? {};
-            const metadata = yield* resolveAcpMcpToolCallMetadata({
+            const details = yield* resolveAcpMcpToolCall(context.input.threadId, context, {
               callKey: `${context.nativeThreadId}:${toolCall.toolCallId}`,
               cwd: context.input.runtimePolicy.cwd,
               toolMeta: toolCall.data.meta,
+              content: toolCall.data.content,
               startedAtMs: DateTime.toEpochMillis(startedAt),
               completedAtMs: DateTime.toEpochMillis(now),
               mcpIdentity,
@@ -7460,7 +7484,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               toolName,
               input,
               ...(output === undefined ? {} : { output }),
-              ...(metadata === undefined ? {} : { metadata }),
+              ...details,
             };
             yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
             yield* rearmDeferredFinalize(context);

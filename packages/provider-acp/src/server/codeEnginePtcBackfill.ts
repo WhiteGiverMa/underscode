@@ -5,8 +5,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { hashToolInput } from "@t3tools/provider-core/server/McpProviderSessions";
-import { isCodeEngineServer, MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
+import {
+  codeEngineSource,
+  type ManagedTraceReader,
+  resolveCodeEngineMetadata,
+} from "@t3tools/provider-core/server/managedCodeEngine";
+import { isCodeEngineServer } from "@t3tools/shared/toolActivity";
 import { extractCodeEnginePtcMetadata, extractMcpToolResultMeta } from "@t3tools/shared/toolOutput";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 const CODE_ENGINE_EXEC_TOOL_PATTERN = /^(?:exec|vm_exec)$/i;
 
@@ -39,6 +46,7 @@ export interface ResolveCodeEnginePtcMetadataInput {
   readonly status?: string | undefined;
   readonly input?: unknown;
   readonly rawOutput?: unknown;
+  readonly content?: unknown;
 }
 
 export interface CodeEnginePtcBackfillStoreOptions {
@@ -53,6 +61,38 @@ export interface CodeEnginePtcBackfillStore {
     params: ResolveCodeEnginePtcMetadataInput,
   ) => Promise<Record<string, unknown> | undefined>;
 }
+
+export const acpToolDetails = Effect.fn("CodeEngine.acpToolDetails")(function* (
+  store: CodeEnginePtcBackfillStore,
+  reader: ManagedTraceReader | undefined,
+  params: ResolveCodeEnginePtcMetadataInput & { callKey: string },
+) {
+  const identity = params.mcpIdentity;
+  if (reader) {
+    const source = { toolSource: codeEngineSource };
+    if (
+      !isCodeEngineExecIdentity(identity) ||
+      (params.status !== "completed" && params.status !== "failed")
+    )
+      return source;
+    const result = asRecord(params.rawOutput)?.result ?? params.rawOutput;
+    const metadata = yield* resolveCodeEngineMetadata(
+      reader,
+      params.callKey,
+      {
+        _meta: asRecord(result)?._meta ?? params.toolMeta,
+        content: result,
+        structuredContent: asRecord(result)?.structuredContent,
+      },
+      { fallback: params.content },
+    );
+    return metadata ? { ...source, metadata: { ...metadata } } : source;
+  }
+  const metadata = yield* Effect.promise((signal) =>
+    store.resolveMetadata({ ...params, signal }),
+  ).pipe(Effect.timeoutOption("250 millis"), Effect.map(Option.getOrUndefined));
+  return metadata ? { metadata } : {};
+});
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -402,20 +442,16 @@ export function createCodeEnginePtcBackfillStore(
       const direct = extractDirectMcpMetadata(params.rawOutput);
       if (direct !== undefined) return direct;
       if (!isCodeEngineExecIdentity(params.mcpIdentity)) return undefined;
-      // A managed lease never belongs to a standalone CE's on-disk audit log.
-      if (
-        params.mcpIdentity?.server.toLowerCase().replaceAll("_", "-").endsWith(MANAGED_CODE_ENGINE)
-      ) {
-        const result = asRecord(params.rawOutput)?.result ?? params.rawOutput;
-        const meta =
-          extractCodeEnginePtcMetadata(result) ??
-          extractCodeEnginePtcMetadata(extractTextPreview(result));
-        return meta === undefined ? undefined : { ...meta };
-      }
       const header = parsePtcOutputTelemetryHeader(params.rawOutput);
       if (header?.hostOps === 0) return { ptc: { durationMs: header.durationMs, traces: [] } };
+      if (logPaths.length === 0) {
+        const meta = extractCodeEnginePtcMetadata(
+          asRecord(params.rawOutput)?.result ?? params.rawOutput,
+        );
+        return meta && { ...meta };
+      }
       const invocationId = invocationIdentity(params);
-      if (invocationId === null || logPaths.length === 0) return undefined;
+      if (invocationId === null) return undefined;
       const matches = auditMatcher(params, invocationId, header);
       if (matches === undefined) return undefined;
       let match: Record<string, unknown> | undefined;

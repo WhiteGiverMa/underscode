@@ -1,16 +1,17 @@
 import { Mcp } from "@opencode/schema/mcp";
 import { mcpServerVariableRecord, type ResolvedMcpServer } from "@t3tools/contracts";
+import { isManagedCodeEngine } from "@t3tools/provider-core/server/managedCodeEngine";
 import type { McpProviderSessionConfig } from "@t3tools/provider-core/server/mcpSession";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { stableStringify } from "@t3tools/shared/relaySigning";
-import { MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import { resolveOpenCodeMcpServers } from "../nativeMcp.ts";
 
-function localOnly(session: McpProviderSessionConfig, { name, transport }: ResolvedMcpServer) {
-  if (name === MANAGED_CODE_ENGINE) return true;
+function localOnly(session: McpProviderSessionConfig, server: ResolvedMcpServer) {
+  if (isManagedCodeEngine(server)) return true;
+  const { transport } = server;
   const bearer = session.authorizationHeader.replace(/^Bearer\s+/i, "").trim();
   const values =
     transport.type === "http"
@@ -37,6 +38,7 @@ export interface Registration {
 
 export interface Plan {
   readonly servers: ReadonlyArray<{ name: string; config: Mcp.ServerConfig }>;
+  readonly managedAlias: string | undefined;
   readonly revision: number;
   readonly live: ReadonlySet<string> | undefined;
 }
@@ -73,6 +75,7 @@ export const make = Effect.fn("OpenCodeUserMcp.make")(function* () {
       );
     const servers = [];
     let thread: string | undefined;
+    let managedAlias: string | undefined;
     for (const server of userMcpServersForConnection(session, external, resolved)) {
       const { name, transport } = server;
       const config =
@@ -86,7 +89,7 @@ export const make = Effect.fn("OpenCodeUserMcp.make")(function* () {
               type: "remote",
               url: transport.url,
               headers: mcpServerVariableRecord(transport.headers),
-              ...(name === MANAGED_CODE_ENGINE ? { oauth: false as const } : {}),
+              ...(isManagedCodeEngine(server) ? { oauth: false as const } : {}),
             });
       const variables = transport.type === "stdio" ? transport.env : transport.headers;
       const isolated =
@@ -97,9 +100,11 @@ export const make = Effect.fn("OpenCodeUserMcp.make")(function* () {
       const id = isolated
         ? (thread ??= yield* digest(session.threadId))
         : `s-${yield* digest(stableStringify({ name, config }))}`;
-      servers.push({ name: `t3u-${id}-${name}`, config });
+      const alias = `t3u-${id}-${name}`;
+      if (isManagedCodeEngine(server)) managedAlias = alias;
+      servers.push({ name: alias, config });
     }
-    return { servers, revision: before, live };
+    return { servers, revision: before, live, managedAlias };
   });
 
   const register = (ref: Registration, snapshot: Plan, add: Effect.Effect<boolean>) => {

@@ -71,6 +71,7 @@ import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
+import type { ManagedTraceCalls } from "@t3tools/provider-core/server/managedCodeEngine";
 import { isCodeEngineExecTool } from "@t3tools/shared/toolActivity";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
@@ -116,6 +117,7 @@ import {
   openCodeCodeModeSentMessages,
   openCodeCommandFailed,
   openCodeToolTurnItem,
+  withManagedEngineDetails,
   stripOpenCodeReturnedSentMessage,
 } from "../toolItems.ts";
 
@@ -246,7 +248,7 @@ interface TurnOwner {
   readonly runtimePolicy: Pick<ProviderAdapter.ProviderAdapterRuntimePolicy, "cwd">;
 }
 
-interface ActiveTurn {
+interface ActiveTurn extends ManagedTraceCalls {
   readonly input: TurnOwner;
   providerTurn: OrchestrationV2ProviderTurn;
   readonly texts: Map<string, OpenBlock>;
@@ -418,6 +420,7 @@ interface ThreadState {
     | undefined;
   /** The user's MCP servers OpenCode may hold for this thread, kept until a removal succeeds. */
   userMcp: Array<UserMcp.Registration>;
+  managedAlias?: string | undefined;
   instructions: string | undefined;
 }
 
@@ -1607,6 +1610,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       status: "running" | "completed" | "failed" | "interrupted",
       result?: {
         readonly output: string | undefined;
+        readonly content?: unknown;
         readonly nativeTaskId?: string;
         readonly metadata: unknown;
         readonly files?: ReadonlyArray<{ readonly uri: string; readonly mime: string }>;
@@ -1704,7 +1708,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       }
       // Strip only a duplicate returned sentMessage so images and other fields stay on the wrapper
       // while nested send_to_user calls emit in their original call order.
-      const turnItem = openCodeToolTurnItem(
+      const projected = openCodeToolTurnItem(
         {
           ...itemBase(state, turn, nativeId, settled, startedAt, completedAt, updatedAt),
           ...(result?.nativeTaskId === undefined
@@ -1726,6 +1730,17 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           cwd: state.directory,
         },
       );
+      const alias = rootOf(state).managedAlias;
+      const turnItem = alias
+        ? yield* withManagedEngineDetails(
+            projected,
+            alias,
+            turn,
+            mcpSessions.read(mcpOwnerThreadId),
+            result?.metadata,
+            result?.content ?? result?.output,
+          )
+        : projected;
       if (
         status === "running" &&
         turnItem.type === "dynamic_tool" &&
@@ -3308,6 +3323,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const output = textOf(event.data.content);
           yield* emitTool(state, turn, event.data.id, "completed", {
             output,
+            content: event.data.content,
             files: event.data.content.flatMap((part) => (part.type === "file" ? [part] : [])),
             metadata: event.data.metadata,
           });
@@ -4086,6 +4102,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               if (part.state.status === "completed") {
                 yield* emitTool(state, turn, part.id, "completed", {
                   output: textOf(part.state.content),
+                  content: part.state.content,
                   files: part.state.content.flatMap((content) =>
                     content.type === "file" ? [content] : [],
                   ),
@@ -4905,6 +4922,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
     ) {
       const plan = yield* connectionServers(mcpSession, directory);
+      state.managedAlias = plan?.managedAlias;
       // Consume the rules' snapshot. A live directory may change or recover before the next turn.
       if (mcpSession) inventories.delete(mcpSession);
       if (!plan?.servers.length && state.userMcp.length === 0) return;

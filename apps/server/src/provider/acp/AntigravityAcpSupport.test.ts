@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ChildProcessSpawner } from "effect/process";
 import { describe, expect, it } from "@effect/vitest";
 import { ANTIGRAVITY_DEFAULT_MODEL, type ChatAttachment } from "@t3tools/contracts";
+import { managedCodeEngine } from "@t3tools/provider-core/server/managedCodeEngine";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
@@ -596,17 +597,18 @@ describe("readAntigravityProfileMcpNames", () => {
         const t3 = { name: "t3-code", command: "t3", args: [], env: [] };
         const echoes = { name: "echoes", command: "node", args: ["echoes.mjs"], env: [] };
         const other = { name: "other", command: "node", args: ["other.mjs"], env: [] };
-        const ce = {
-          name: "underscode-ce",
+        const manual = {
+          name: "code-engine",
           type: "http" as const,
           url: "http://127.0.0.1:44991/mcp",
           headers: [],
         };
+        const ce = { ...manual, [managedCodeEngine]: true };
         const reports: Array<readonly string[]> = [];
         const reportNativeMcp = (names: readonly string[]) =>
           Effect.sync(() => {
             reports.push(names);
-            return [{ name: ce.name, transport: ce }];
+            return [{ name: ce.name, transport: ce, [managedCodeEngine]: true }];
           });
         const runtime = yield* makeAntigravityAcpRuntime({
           cwd: logs,
@@ -636,6 +638,10 @@ describe("readAntigravityProfileMcpNames", () => {
             }),
         });
         expect(reports).toEqual([["echoes"], ["echoes"]]);
+        yield* runtime.newSession({
+          mcpServers: [t3, manual],
+          reportNativeMcp: () => Effect.succeed([]),
+        });
         const sessionNews = (yield* fs.readFileString(requestLog))
           .trim()
           .split("\n")
@@ -653,12 +659,13 @@ describe("readAntigravityProfileMcpNames", () => {
         expect(
           sessionNews.map((request) => request.params?.mcpServers?.map((server) => server.name)),
         ).toEqual([
-          ["t3-code", "other", "underscode-ce"],
+          ["t3-code", "other", "code-engine"],
           ["t3-code", "other"],
+          ["t3-code", "code-engine"],
         ]);
         expect(
           sessionNews.map((request) => request.params?._meta?.antigravity?.eagerMcpServers),
-        ).toEqual([["t3-code", "underscode-ce"], ["t3-code"]]);
+        ).toEqual([["t3-code", "code-engine"], ["t3-code"], ["t3-code"]]);
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

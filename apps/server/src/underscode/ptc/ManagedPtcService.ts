@@ -12,9 +12,9 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import type { ProviderAdapterRuntimePolicy } from "@t3tools/provider-core/server/ProviderAdapter";
+import { isManagedCodeEngine, traceMiss } from "@t3tools/provider-core/server/managedCodeEngine";
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { MANAGED_CODE_ENGINE } from "@t3tools/shared/toolActivity";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -424,7 +424,25 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
               Effect.uninterruptible,
             ),
           );
-        return { ...tools, reportNativeMcp };
+        const managedCodeEngine = () => {
+          const live = () => {
+            const current = entries.get(session.threadId);
+            return (
+              !closing &&
+              current?.session.credentialId === session.credentialId &&
+              current.mode === "fold" &&
+              current.published.servers.some(isManagedCodeEngine)
+            );
+          };
+          if (!live()) return undefined;
+          const readTrace = bindings.reader(session.credentialId);
+          return Effect.fnUntraced(function* (traceId: string, callKey: string) {
+            if (!live()) return traceMiss;
+            const result = yield* readTrace(traceId, callKey);
+            return live() ? result : traceMiss;
+          });
+        };
+        return { ...tools, reportNativeMcp, managedCodeEngine };
       });
       return yield* prepare.pipe(Effect.catch(() => failClosed(entry)));
     },
@@ -450,7 +468,7 @@ export const make = Effect.fn("ManagedPtcService.make")(function* (
     const live = [...entries.values()].map((entry) => {
       const stale =
         entry.mode === "fold" &&
-        entry.published.servers.some(({ name }) => name === MANAGED_CODE_ENGINE) &&
+        entry.published.servers.some(isManagedCodeEngine) &&
         !bindings.current(entry.session.credentialId);
       return {
         harness: entry.harness,

@@ -8,10 +8,17 @@ import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts"
 import { repeatsAttachmentPrompt } from "@t3tools/provider-core/server/promptSuggestion";
 import { claudeTaskOutputRoot, tailClaudeTaskOutput } from "./ClaudeTaskOutputTail.ts";
 import {
+  codeEngineToolIdentity,
   dynamicToolTitle,
   formatReadToolLabel,
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
+import {
+  codeEngineSource,
+  managedTraceReader,
+  resolveCodeEngineMetadata,
+  type ManagedTraceReader,
+} from "@t3tools/provider-core/server/managedCodeEngine";
 import { field, text } from "../unknownField.ts";
 import { shouldPrepareBackgroundCompaction } from "../BackgroundCompaction.ts";
 import { mergeWorkflowAgentMetadata, type WorkflowAgentMetadata } from "../workflowAgentAnswers.ts";
@@ -6340,6 +6347,7 @@ interface ActiveClaudeToolCall {
   readonly ordinal: number;
   readonly startedAt: DateTime.Utc;
   readonly presentation?: ClaudeToolPresentation;
+  readonly traceReader?: ManagedTraceReader;
   backgrounded?: boolean;
 }
 
@@ -7130,6 +7138,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     }),
     openSession: Effect.fn("ClaudeAdapter.openSession")(
       function* (input: ProviderAdapter.ProviderAdapterOpenSessionInput) {
+        const mcpOwnerThreadId = input.threadId;
         const promptSuggestionsEnabled = input.promptSuggestions ?? Effect.succeed(false);
         const backgroundCompactionEnabled = input.backgroundCompaction ?? Effect.succeed(false);
         const sessionScope = yield* Effect.scope;
@@ -8829,6 +8838,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly startedAt: DateTime.Utc;
           readonly updatedAt: DateTime.Utc;
           readonly presentation: ClaudeToolPresentation | undefined;
+          readonly metadata?: Readonly<Record<string, unknown>>;
           readonly toolNonExecutionKind?: string;
         }) => {
           const completedAt = input.status === "running" ? null : input.updatedAt;
@@ -8986,6 +8996,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       ...(viewedImagePath === undefined ? {} : { viewedImagePath }),
                       input: claudeNativeToolInputValue(input.toolInput),
                       ...(outputValue === undefined ? {} : { output: outputValue }),
+                      ...(input.metadata ? { metadata: input.metadata } : {}),
                     };
           return { node, turnItem };
         };
@@ -10433,6 +10444,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly startedAt: DateTime.Utc;
           readonly registry: Map<string, ActiveClaudeToolCall>;
         }) {
+          const identity = codeEngineToolIdentity(input.toolName);
+          const traceReader = identity
+            ? yield* managedTraceReader(
+                mcpSessions.read(input.context?.input.threadId ?? mcpOwnerThreadId),
+                identity.server,
+              )
+            : undefined;
           const toolCall: ActiveClaudeToolCall = {
             nativeItemId: input.nativeItemId,
             toolName: input.toolName,
@@ -10445,6 +10463,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ordinal: input.ordinal,
             startedAt: input.startedAt,
             ...(input.presentation === undefined ? {} : { presentation: input.presentation }),
+            ...(traceReader
+              ? {
+                  traceReader,
+                  presentation: { ...input.presentation, toolSource: codeEngineSource },
+                }
+              : {}),
           };
           input.registry.set(input.nativeItemId, toolCall);
           yield* emitToolCallArtifacts(
@@ -10463,7 +10487,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               status: "running",
               startedAt: toolCall.startedAt,
               updatedAt: toolCall.startedAt,
-              presentation: input.presentation,
+              presentation: toolCall.presentation,
             }),
           );
           return toolCall;
@@ -10667,6 +10691,16 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               input.context !== null &&
               (yield* Ref.get(interruptedTurns)).has(input.context.providerTurnId));
           yield* stopTaskOutputTail(toolCall.nativeItemId);
+          const identity = codeEngineToolIdentity(toolCall.toolName);
+          const metadata =
+            (identity?.tool === "exec" || identity?.tool === "vm_exec") && !toolNonExecutionKind
+              ? yield* resolveCodeEngineMetadata(
+                  toolCall.traceReader,
+                  toolCall.nativeItemId,
+                  input.output.type === "none" ? undefined : input.output.value,
+                  { fallback: outputFromClaudeToolResult(input.toolResult) },
+                )
+              : undefined;
           yield* emitToolCallArtifacts(
             buildToolCallArtifacts({
               context: input.context,
@@ -10680,6 +10714,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               parentNodeId: toolCall.parentNodeId,
               ordinal: toolCall.ordinal,
               output: input.output,
+              ...(metadata ? { metadata: { ...metadata } } : {}),
               status:
                 toolNonExecutionKind === "cancelled" || toolNonExecutionKind === "interrupted"
                   ? toolNonExecutionKind
