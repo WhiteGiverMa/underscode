@@ -50,6 +50,7 @@ import {
   isShellTraceCapability,
   parseCodeEnginePtcMetadata,
   ptcForItem,
+  resolveCodeEngineDisplayOutput,
   type CodeEnginePtcMetadata,
   type CodeEngineTrace,
   type TraceStatus,
@@ -66,6 +67,7 @@ export {
   formatCodeEngineTraceName,
   isCodeEngineExecutionFailed,
   parseCodeEnginePtcMetadata,
+  resolveCodeEngineDisplayOutput,
   type CodeEnginePtcMetadata,
   type CodeEngineTrace,
 };
@@ -277,9 +279,7 @@ function CodeEngineDetailsDialogBody({
   const ptc = ptcForItem(item);
   const code = item.type === "dynamic_tool" ? codeEngineCodeFromInput(item.input) : "";
   const rawOutputText = output.output ?? "";
-  const cleanedOutput = cleanCodeEngineOutputText(rawOutputText);
-  const displayOutput =
-    cleanedOutput.length > 0 ? cleanedOutput : (formatCodeEngineFailureSummary(ptc) ?? "");
+  const displayOutput = resolveCodeEngineDisplayOutput(rawOutputText, ptc);
 
   const running = item.status === "running" || item.status === "pending";
   const failed = isCodeEngineExecutionFailed({
@@ -520,7 +520,7 @@ function CodeEngineTraceRow({ trace }: { readonly trace: CodeEngineTrace }) {
   const inlineSummary = formatCodeEngineTraceInlineParams(deriveCodeEngineTraceInlineParams(trace));
   const detailParams: Array<readonly [string, unknown]> =
     trace.startMs !== null && !params.some(([key]) => key === "startMs")
-      ? [...params, ["startMs", formatDuration(trace.startMs, m)]]
+      ? [...params, ["startMs", `${trace.startMs}ms`]]
       : [...params];
   const errorText = trace.error
     ? trace.kind
@@ -743,9 +743,7 @@ function CodeEngineToolCardDetailsContent(props: ToolCardDetailProps) {
   );
   const ptc = ptcForItem(item);
   const rawOutputText = output.output ?? "";
-  const cleanedOutput = cleanCodeEngineOutputText(rawOutputText);
-  const displayOutput =
-    cleanedOutput.length > 0 ? cleanedOutput : (formatCodeEngineFailureSummary(ptc) ?? "");
+  const displayOutput = resolveCodeEngineDisplayOutput(rawOutputText, ptc);
   const hasTraces = Boolean(ptc && ptc.traces.length > 0);
   const failed = isCodeEngineExecutionFailed({
     modelFailed: props.model.failed,

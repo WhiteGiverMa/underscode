@@ -10,6 +10,7 @@ import {
   formatCodeEngineTraceName,
   isCodeEngineExecutionFailed,
   parseCodeEnginePtcMetadata,
+  resolveCodeEngineDisplayOutput,
 } from "./CodeEngineToolCard";
 
 describe("CodeEngineToolCard metadata", () => {
@@ -209,6 +210,30 @@ describe("CodeEngineToolCard metadata", () => {
         '[{"id":1,"path":"a.ts"}]',
       ].join("\n"),
     );
+
+    // Oversized (>256 KiB) error wrappers still strip the first engine header trace ID and keep the body intact.
+    const largeBody = "x".repeat(300_000);
+    const largeSingleError = cleanCodeEngineOutputText(
+      JSON.stringify({
+        error: `[ptc runtime error | 2 ops | 7ms | trace:0123456789abcdef]\n${largeBody}`,
+      }),
+    );
+    expect(largeSingleError).toBe(`[ptc runtime error | 2 ops | 7ms]\n${largeBody}`);
+
+    const largeMcpError = cleanCodeEngineOutputText(
+      JSON.stringify({
+        error: "MCP call failed",
+        result: [
+          {
+            type: "text",
+            text: `[ptc runtime error | 2 ops | 7ms | trace:0123456789abcdef]\n${largeBody}`,
+          },
+        ],
+      }),
+    );
+    expect(largeMcpError).toBe(
+      `MCP call failed\n\n[ptc runtime error | 2 ops | 7ms]\n${largeBody}`,
+    );
   });
 
   it("parses header-derived opCount, top-level status, and top-level failure summaries when traces are absent", () => {
@@ -241,8 +266,8 @@ describe("CodeEngineToolCard metadata", () => {
         traces: [],
         truncated: false,
         omittedTraces: 0,
-        kind: "CompileError",
-        error: "unexpected token at line 2",
+        kind: "Compile",
+        error: "Compilation failed",
       },
     });
     expect(compileFailure).toEqual({
@@ -250,12 +275,23 @@ describe("CodeEngineToolCard metadata", () => {
       traces: [],
       omittedTraces: 0,
       failed: true,
-      kind: "CompileError",
-      error: "unexpected token at line 2",
+      kind: "Compile",
+      error: "Compilation failed",
     });
-    expect(formatCodeEngineFailureSummary(compileFailure)).toBe(
-      "[CompileError] unexpected token at line 2",
-    );
+    expect(formatCodeEngineFailureSummary(compileFailure)).toBe("[Compile] Compilation failed");
+    expect(resolveCodeEngineDisplayOutput("", compileFailure)).toBe("[Compile] Compilation failed");
+    expect(
+      resolveCodeEngineDisplayOutput(
+        "[ptc compile error | 0 ops | 0ms | trace:0123456789abcdef]",
+        compileFailure,
+      ),
+    ).toBe("[ptc compile error | 0 ops | 0ms]\n[Compile] Compilation failed");
+    expect(
+      resolveCodeEngineDisplayOutput(
+        "[ptc compile error | 0 ops | 0ms | trace:0123456789abcdef]\nline 2: syntax error",
+        compileFailure,
+      ),
+    ).toBe("[ptc compile error | 0 ops | 0ms]\nline 2: syntax error");
   });
 
   it("parses real managed private DTOs without fake fields and derives accurate, deduplicated params", () => {
@@ -275,7 +311,7 @@ describe("CodeEngineToolCard metadata", () => {
             endLine: 80,
             bytes: 2048,
             status: "ok",
-            startMs: 1,
+            startMs: 0,
             durationMs: 4,
           },
           {
@@ -361,11 +397,63 @@ describe("CodeEngineToolCard metadata", () => {
             capability: "fs.read",
             target: ".env",
             bytes: 0,
-            kind: "PolicyDenied",
-            error: "path blocked by workspace policy",
+            kind: "Denied",
+            error: "Operation denied",
             status: "error",
-            startMs: 68,
+            startMs: 1012,
             durationMs: 1,
+          },
+          {
+            seq: 10,
+            wave: 3,
+            capability: "t.write",
+            target: "demo.ts",
+            bytes: 28,
+            contentBytes: 31,
+            status: "ok",
+            startMs: 1015,
+            durationMs: 2,
+          },
+          {
+            seq: 11,
+            wave: 3,
+            capability: "t.rename",
+            target: "a.ts",
+            bytes: 28,
+            status: "ok",
+            startMs: 1017,
+            durationMs: 1,
+          },
+          {
+            seq: 12,
+            wave: 3,
+            capability: "t.edit",
+            target: "a.ts",
+            startLine: 1,
+            bytes: 28,
+            status: "ok",
+            startMs: 1018,
+            durationMs: 1,
+          },
+          {
+            seq: 13,
+            wave: 3,
+            capability: "t.rm",
+            target: "b.ts",
+            bytes: 28,
+            status: "ok",
+            startMs: 1019,
+            durationMs: 1,
+          },
+          {
+            seq: 14,
+            wave: 3,
+            capability: "t.replaceSymbol",
+            target: "c.ts",
+            bytes: 40,
+            status: "ok",
+            startMs: 1020,
+            durationMs: 2,
           },
         ],
       },
@@ -375,7 +463,7 @@ describe("CodeEngineToolCard metadata", () => {
     expect(parsed!.failed).toBe(false);
     expect(parsed!.truncated).toBe(true);
     expect(parsed!.omittedTraces).toBe(269);
-    expect(parsed!.traces).toHaveLength(9);
+    expect(parsed!.traces).toHaveLength(14);
 
     // Explicit top-level status: "ok" must not mark the whole card failed when a child error was caught.
     expect(
@@ -386,11 +474,25 @@ describe("CodeEngineToolCard metadata", () => {
       }),
     ).toBe(false);
 
-    const [fsRead, fsWrite, searchRg, searchGlob, mcpCall, shRun, taskSpawn, taskStatus, denied] =
-      parsed!.traces;
-    expect(fsRead!.startMs).toBe(1);
+    const [
+      fsRead,
+      fsWrite,
+      searchRg,
+      searchGlob,
+      mcpCall,
+      shRun,
+      taskSpawn,
+      taskStatus,
+      denied,
+      txWrite,
+      txRename,
+      txEdit,
+      txRm,
+      txReplaceSymbol,
+    ] = parsed!.traces;
+    expect(fsRead!.startMs).toBe(0);
     expect(shRun!.startMs).toBe(42);
-    expect(denied!.startMs).toBe(68);
+    expect(denied!.startMs).toBe(1012);
 
     expect(deriveCodeEngineTraceParams(fsRead!)).toEqual([
       ["path", "apps/web/src/App.tsx"],
@@ -441,9 +543,31 @@ describe("CodeEngineToolCard metadata", () => {
     ]);
     expect(denied).toMatchObject({
       status: "error",
-      kind: "PolicyDenied",
-      error: "path blocked by workspace policy",
+      kind: "Denied",
+      error: "Operation denied",
     });
+    expect(deriveCodeEngineTraceParams(txWrite!)).toEqual([
+      ["path", "demo.ts"],
+      ["bytes", 28],
+      ["contentBytes", 31],
+    ]);
+    expect(deriveCodeEngineTraceParams(txRename!)).toEqual([
+      ["path", "a.ts"],
+      ["bytes", 28],
+    ]);
+    expect(deriveCodeEngineTraceParams(txEdit!)).toEqual([
+      ["path", "a.ts"],
+      ["startLine", 1],
+      ["bytes", 28],
+    ]);
+    expect(deriveCodeEngineTraceParams(txRm!)).toEqual([
+      ["path", "b.ts"],
+      ["bytes", 28],
+    ]);
+    expect(deriveCodeEngineTraceParams(txReplaceSymbol!)).toEqual([
+      ["path", "c.ts"],
+      ["bytes", 40],
+    ]);
   });
 
   it("never leaks historical py.exec target source, preserves legacy search/rename semantics, and infers failure only when top-level status is absent", () => {
@@ -521,6 +645,21 @@ describe("CodeEngineToolCard metadata", () => {
       ["to", "b.ts"],
       ["bytes", 2],
     ]);
+
+    // Non-matching external call display name must preserve real server/tool business params inline.
+    const openCodeTools = parseCodeEnginePtcMetadata({
+      toolCalls: [
+        {
+          tool: "opencode.tools",
+          status: "completed",
+          input: { server: "docs", tool: "find", query: "item" },
+        },
+      ],
+    })!.traces[0]!;
+    expect(formatCodeEngineTraceName(openCodeTools)).toBe("opencode.tools");
+    expect(
+      formatCodeEngineTraceInlineParams(deriveCodeEngineTraceInlineParams(openCodeTools)),
+    ).toBe("[server=docs, tool=find, query=item]");
   });
 
   it("parses raw OpenCode Code Mode metadata.toolCalls as a fallback when metadata.ptc is absent", () => {

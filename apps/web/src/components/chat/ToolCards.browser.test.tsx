@@ -436,13 +436,13 @@ describe("ToolCards", () => {
         endLine: 60,
         bytes: 2048,
         status: "ok",
-        startMs: 1,
+        startMs: 0,
         durationMs: 4,
       },
       {
         seq: 2,
         wave: 1,
-        capability: "fs.write",
+        capability: "t.write",
         target: "apps/web/package.json",
         bytes: 48,
         contentBytes: 1520,
@@ -491,7 +491,7 @@ describe("ToolCards", () => {
         exitCode: 1,
         bytes: 84,
         status: "ok",
-        startMs: 61,
+        startMs: 1012,
         durationMs: 3,
       },
       {
@@ -500,10 +500,22 @@ describe("ToolCards", () => {
         capability: "fs.read",
         target: ".env",
         bytes: 0,
-        kind: "PolicyDenied",
+        kind: "Denied",
+        error: "Operation denied",
         status: "error",
-        startMs: 64,
+        startMs: 1015,
         durationMs: 2,
+      },
+      {
+        seq: 8,
+        wave: 3,
+        capability: "fs.read",
+        target: ".secret",
+        bytes: 0,
+        kind: "Denied",
+        status: "error",
+        startMs: 1017,
+        durationMs: 1,
       },
     ];
 
@@ -547,7 +559,7 @@ describe("ToolCards", () => {
       const summaryBadge = screen.container.querySelector<HTMLElement>(
         "[data-code-engine-summary]",
       );
-      expect(summaryBadge?.textContent).toBe("19 ops · 65ms");
+      expect(summaryBadge?.textContent).toBe("20 ops · 65ms");
       // Top-level status: "ok" must keep the overall card healthy even with a caught child error.
       expect(summaryBadge?.getAttribute("data-failed")).toBeNull();
       expect(
@@ -560,7 +572,7 @@ describe("ToolCards", () => {
       const toggles = Array.from(
         screen.container.querySelectorAll<HTMLButtonElement>("[data-code-engine-trace-toggle]"),
       );
-      expect(toggles).toHaveLength(7);
+      expect(toggles).toHaveLength(8);
 
       const allParamsText = () =>
         Array.from(screen.container.querySelectorAll("[data-code-engine-trace-params]"))
@@ -576,13 +588,15 @@ describe("ToolCards", () => {
         expect(text).toContain("startLine:");
         expect(text).toContain("endLine:");
         expect(text).toContain("startMs:");
-        expect(text).toContain("1ms");
+        expect(text).toContain("0ms");
       });
 
-      const fsWriteToggle = toggles.find((btn) =>
+      const txWriteToggle = toggles.find((btn) =>
         btn.textContent?.includes("apps/web/package.json"),
       )!;
-      await fsWriteToggle.click();
+      expect(txWriteToggle.textContent).toContain("t.write");
+      expect(txWriteToggle.textContent).toContain("path=apps/web/package.json");
+      await txWriteToggle.click();
       await vi.waitFor(() => {
         const text = allParamsText();
         expect(text).toContain("contentBytes:");
@@ -632,16 +646,22 @@ describe("ToolCards", () => {
         expect(text).toContain("taskStatus:");
         expect(text).toContain("failed");
         expect(text).toContain("exitCode:");
+        expect(text).toContain("1012ms");
       });
 
-      const errorToggle = screen.container.querySelector<HTMLButtonElement>(
-        '[data-code-engine-trace][data-status="error"] [data-code-engine-trace-toggle]',
-      )!;
-      await errorToggle.click();
+      const errorToggles = Array.from(
+        screen.container.querySelectorAll<HTMLButtonElement>(
+          '[data-code-engine-trace][data-status="error"] [data-code-engine-trace-toggle]',
+        ),
+      );
+      expect(errorToggles).toHaveLength(2);
+      await errorToggles[0]!.click();
+      await errorToggles[1]!.click();
       await vi.waitFor(() => {
-        expect(screen.container.querySelector("[data-code-engine-trace-error]")?.textContent).toBe(
-          "[PolicyDenied]",
-        );
+        const errors = Array.from(
+          screen.container.querySelectorAll("[data-code-engine-trace-error]"),
+        ).map((el) => el.textContent);
+        expect(errors).toEqual(["[Denied] Operation denied", "[Denied]"]);
       });
 
       const outputToggle = screen.getByRole("button", { name: "Output 1 lines" });
@@ -653,42 +673,54 @@ describe("ToolCards", () => {
     }
   });
 
-  it("renders top-level managed failure summary when compile fails with zero traces and empty output", async () => {
-    const entry = workEntry(
-      codeEngineItem([], {
-        toolName: "code-engine.exec",
-        output: "",
-        metadata: {
-          ptc: {
-            status: "error",
-            durationMs: 0,
-            traces: [],
-            truncated: false,
-            omittedTraces: 0,
-            kind: "CompileError",
-            error: "unexpected token",
+  it("renders top-level managed failure summary when compile fails with zero traces and empty or header-only output", async () => {
+    for (const [keySuffix, rawOutput, expectedText] of [
+      ["empty", "", "[Compile] Compilation failed"],
+      [
+        "header-only",
+        "[ptc compile error | 0 ops | 0ms | trace:0123456789abcdef]",
+        "[ptc compile error | 0 ops | 0ms]\n[Compile] Compilation failed",
+      ],
+    ] as const) {
+      const entry = workEntry(
+        codeEngineItem([], {
+          toolName: "code-engine.exec",
+          output: rawOutput,
+          metadata: {
+            ptc: {
+              status: "error",
+              durationMs: 0,
+              traces: [],
+              truncated: false,
+              omittedTraces: 0,
+              kind: "Compile",
+              error: "Compilation failed",
+            },
           },
-        },
-      }),
-    );
+        }),
+      );
 
-    await using screen = await render(
-      <TimelineRowCtx value={ROW_CONTEXT}>
-        <TimelineToolCard
-          entry={entry}
-          density="regular"
-          disclosureKey={`${entry.id}:compile-error`}
-          defaultExpanded={true}
-          readOnly={false}
-        />
-      </TimelineRowCtx>,
-      { router: false },
-    );
+      await using screen = await render(
+        <TimelineRowCtx value={ROW_CONTEXT}>
+          <TimelineToolCard
+            entry={entry}
+            density="regular"
+            disclosureKey={`${entry.id}:compile-error:${keySuffix}`}
+            defaultExpanded={true}
+            readOnly={false}
+          />
+        </TimelineRowCtx>,
+        { router: false },
+      );
 
-    const summaryBadge = screen.container.querySelector<HTMLElement>("[data-code-engine-summary]");
-    expect(summaryBadge?.getAttribute("data-failed")).toBe("true");
-    expect(
-      screen.container.querySelector<HTMLElement>("[data-code-engine-inline-output]")?.textContent,
-    ).toBe("[CompileError] unexpected token");
+      const summaryBadge = screen.container.querySelector<HTMLElement>(
+        "[data-code-engine-summary]",
+      );
+      expect(summaryBadge?.getAttribute("data-failed")).toBe("true");
+      expect(
+        screen.container.querySelector<HTMLElement>("[data-code-engine-inline-output]")
+          ?.textContent,
+      ).toBe(expectedText);
+    }
   });
 });

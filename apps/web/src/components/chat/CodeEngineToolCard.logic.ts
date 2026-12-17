@@ -48,13 +48,25 @@ const PRIMARY_TARGET_PARAM_KEYS = new Set([
   "args",
 ]);
 const PTC_ANY_HEADER_PATTERN = /^\s*\[ptc\s+[^|\]]+\|[^\]]*\]/i;
+const PTC_HEADER_ONLY_PATTERN = /^\s*\[ptc\s+[^|\]]+\|[^\]]*\]\s*$/i;
 const PTC_OK_HEADER_LINE_PATTERN = /^\s*\[ptc\s+ok\s*\|[^\]]*\](?:\s*(?:\r?\n)+|\s*$)/i;
 const PTC_HEADER_TRACE_SEGMENT_PATTERN =
   /^(\s*\[ptc\s+[^\]\r\n]*?)\s*\|\s*trace:[0-9a-f]{16}(?=\s*(?:\]|\|))/i;
 const SOLE_RESULT_PREFIX_PATTERN = /^Result:\r?\n/;
 const LOGS_AND_RESULT_SPLIT_PATTERN = /^(Logs:\r?\n[\s\S]*?\r?\n\r?\nResult:\r?\n)([\s\S]+)$/;
 const MAX_OUTPUT_UNWRAP_DEPTH = 3;
+const MAX_ENVELOPE_UNWRAP_CHARS = 2 * 1024 * 1024;
 const MAX_PRETTY_JSON_CHARS = 256 * 1024;
+const SAFE_TX_PATH_CAPABILITIES = new Set([
+  "t.write",
+  "t.rename",
+  "t.edit",
+  "t.rm",
+  "t.replace",
+  "t.replaceSymbol",
+  "t.replaceSpan",
+  "t.insertSymbol",
+]);
 
 export type TraceStatus = "success" | "error" | "running";
 
@@ -338,6 +350,7 @@ function safePathTargetParamKey(capability: string): string | null {
     capability === "search.rg" ||
     capability === "search.glob" ||
     capability === "git.blame" ||
+    SAFE_TX_PATH_CAPABILITIES.has(capability) ||
     capability.startsWith("fs.") ||
     capability.startsWith("ast.") ||
     capability.startsWith("edit.") ||
@@ -420,9 +433,22 @@ export function deriveCodeEngineTraceInlineParams(
   trace: CodeEngineTrace,
 ): ReadonlyArray<readonly [string, unknown]> {
   const params = deriveCodeEngineTraceParams(trace);
+  if (!EXTERNAL_CALL_CAPABILITIES.has(trace.capability)) {
+    return params;
+  }
+  const displayName = formatCodeEngineTraceName(trace);
+  if (displayName === trace.capability) {
+    return params;
+  }
+  const serverEntry = params.find(([key]) => key === "server");
+  const toolEntry = params.find(([key]) => key === "tool");
+  const server = serverEntry ? stringValue(serverEntry[1]) : null;
+  const tool = toolEntry ? stringValue(toolEntry[1]) : null;
   if (
-    EXTERNAL_CALL_CAPABILITIES.has(trace.capability) &&
-    formatCodeEngineTraceName(trace) !== trace.capability
+    server &&
+    tool &&
+    formatCodeEngineTraceName({ capability: trace.capability, target: `${server}/${tool}` }) ===
+      displayName
   ) {
     return params.filter(([key]) => key !== "server" && key !== "tool");
   }
@@ -535,7 +561,7 @@ function unwrapNonErrorOutputText(rawOutput: string, startDepth: number): string
     const trimmed = current.trim();
     if (
       trimmed.length === 0 ||
-      trimmed.length > MAX_PRETTY_JSON_CHARS ||
+      trimmed.length > MAX_ENVELOPE_UNWRAP_CHARS ||
       PTC_ANY_HEADER_PATTERN.test(trimmed)
     ) {
       break;
@@ -616,7 +642,7 @@ function cleanCodeEngineOutputTextInternal(rawOutput: string, startDepth: number
     const trimmed = current.trim();
     if (
       trimmed.length === 0 ||
-      trimmed.length > MAX_PRETTY_JSON_CHARS ||
+      trimmed.length > MAX_ENVELOPE_UNWRAP_CHARS ||
       PTC_ANY_HEADER_PATTERN.test(trimmed)
     ) {
       break;
@@ -656,6 +682,21 @@ function cleanCodeEngineOutputTextInternal(rawOutput: string, startDepth: number
 
 export function cleanCodeEngineOutputText(rawOutput: string): string {
   return cleanCodeEngineOutputTextInternal(rawOutput, 0);
+}
+
+export function resolveCodeEngineDisplayOutput(
+  rawOutput: string,
+  ptc: CodeEnginePtcMetadata | null,
+): string {
+  const cleanedOutput = cleanCodeEngineOutputText(rawOutput);
+  const failureSummary = formatCodeEngineFailureSummary(ptc);
+  if (cleanedOutput.length === 0) {
+    return failureSummary ?? "";
+  }
+  if (failureSummary !== null && PTC_HEADER_ONLY_PATTERN.test(cleanedOutput)) {
+    return `${cleanedOutput}\n${failureSummary}`;
+  }
+  return cleanedOutput;
 }
 
 export function countCodeEngineLines(text: string): number {

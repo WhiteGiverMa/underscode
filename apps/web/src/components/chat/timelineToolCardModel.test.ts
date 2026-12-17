@@ -215,8 +215,8 @@ describe("timeline tool card model", () => {
           traces: [],
           truncated: false,
           omittedTraces: 0,
-          kind: "CompileError",
-          error: "unexpected token",
+          kind: "Compile",
+          error: "Compilation failed",
         },
       },
     } as unknown as TimelineWorkEntry["structuredPayload"];
