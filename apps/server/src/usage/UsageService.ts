@@ -703,7 +703,8 @@ export const make = Effect.gen(function* () {
   const usageInstances = Effect.fn("UsageService.usageInstances")(function* <Config>(
     driver: ProviderDriver<Config, unknown, unknown>,
     settings: ServerSettingsValue,
-    access: "allowed" | "unasked" = "allowed",
+    access: "allowed" | "unasked",
+    instanceId?: ProviderInstanceId,
   ) {
     const entries = Object.entries(settings.providerInstances).filter(
       ([, instance]) => instance.driver === driver.driverKind,
@@ -718,7 +719,8 @@ export const make = Effect.gen(function* () {
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
     return yield* Effect.forEach(
       entries.filter(
-        ([, instance]) =>
+        ([id, instance]) =>
+          (instanceId === undefined || id === instanceId) &&
           resolveProviderInstanceEnabled(instance) &&
           (access === "allowed"
             ? instance.usageAccess === "allowed"
@@ -769,7 +771,7 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     retentionCutoffMs: number,
     awaitRefresh: boolean,
-    providerFilter?: UsageProviderKind,
+    session?: UsageSessionTarget,
   ) {
     const dirs: Array<TranscriptSource> = [];
     const pending: Array<ScannedDir> = [];
@@ -790,12 +792,12 @@ export const make = Effect.gen(function* () {
       );
     const sources = yield* Effect.forEach(
       transcriptReaders.filter(
-        ({ reader }) => providerFilter === undefined || reader.provider === providerFilter,
+        ({ reader }) => session === undefined || reader.provider === session.provider,
       ),
       ({ driver, reader }) =>
         Effect.gen(function* () {
           const directories = yield* Effect.forEach(
-            yield* usageInstances(driver, settings),
+            yield* usageInstances(driver, settings, "allowed", session?.instanceId),
             (instance) => reader.directories(instance, { awaitRefresh }),
           );
           return {
@@ -805,7 +807,7 @@ export const make = Effect.gen(function* () {
           };
         }),
     );
-    if (providerFilter === undefined || providerFilter === "grok") {
+    if (session === undefined) {
       // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
       const grokDirectories = yield* Effect.forEach(
         Object.values(settings.providerInstances).filter(
@@ -1574,7 +1576,7 @@ export const make = Effect.gen(function* () {
     scansFromMemory: boolean,
     startedAtMs: number,
     maxStaleMs: number | undefined,
-    providerFilter?: UsageProviderKind,
+    session?: UsageSessionTarget,
   ) {
     let oldestReusedScanAtMs = startedAtMs;
     const scanReadersCouldReuse =
@@ -1589,13 +1591,14 @@ export const make = Effect.gen(function* () {
 
     const scans = Effect.forEach(
       scanReaders.filter(
-        ({ reader }) => providerFilter === undefined || reader.provider === providerFilter,
+        ({ reader }) => session === undefined || reader.provider === session.provider,
       ),
       ({ driver, reader }) =>
-        usageInstances(driver, settings).pipe(
+        usageInstances(driver, settings, "allowed", session?.instanceId).pipe(
           Effect.flatMap((instances) =>
             reader.scan({
               instances,
+              ...(session === undefined ? {} : { sessionId: session.nativeId }),
               settings,
               windowStartMs,
               retentionCutoffMs,
@@ -1669,6 +1672,7 @@ export const make = Effect.gen(function* () {
     );
     const flattenedScanDirs = scanDirs.flat();
     if (
+      session === undefined &&
       !scansFromMemory &&
       !scanReadersCouldReuse &&
       !flattenedScanDirs.some(
@@ -1817,7 +1821,8 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    yield* ensureScanCacheLoaded;
+    const usesTranscriptCache = session === undefined || transcriptFormats.has(session.provider);
+    if (usesTranscriptCache) yield* ensureScanCacheLoaded;
     const maxStaleMs = provisional ? undefined : input.maxStaleMs;
     if (session === undefined && maxStaleMs !== undefined && maxStaleMs > 0) {
       yield* loadSavedRates;
@@ -1859,7 +1864,7 @@ export const make = Effect.gen(function* () {
         settings,
         retentionCutoffMs,
         awaitRefresh,
-        session?.provider,
+        session,
       ).pipe(Effect.provideContext(readerContext));
       // A window no complete scan has read would show partial totals, so every directory must cover it.
       // Saved files are keyed by path, so two providers reading one directory keep only one parse.
@@ -1884,7 +1889,7 @@ export const make = Effect.gen(function* () {
             provisional,
             startedAtMs,
             maxStaleMs,
-            session?.provider,
+            session,
           ),
         ],
         { concurrency: 2 },
@@ -2383,7 +2388,10 @@ export const make = Effect.gen(function* () {
     yield* settingsService
       .withSettingsSnapshot((currentSettings) =>
         Effect.sync(() => {
-          if (settings.usageHistoryRetentionDays === currentSettings.usageHistoryRetentionDays) {
+          if (
+            usesTranscriptCache &&
+            settings.usageHistoryRetentionDays === currentSettings.usageHistoryRetentionDays
+          ) {
             let pruned = 0;
             for (const [filePath, entry] of fileCache) {
               if (entry.mtimeMs < retentionCutoffMs && deleteFileCache(filePath)) {
@@ -2424,9 +2432,10 @@ export const make = Effect.gen(function* () {
         ? DateTime.makeUnsafe(effectiveScannedAtMs)
         : yield* DateTime.now;
     const finishedAtMs = yield* Clock.currentTimeMillis;
-    const pendingAccessRequests = yield* accessRequests(settings).pipe(
-      Effect.provideContext(readerContext),
-    );
+    const pendingAccessRequests =
+      session === undefined
+        ? yield* accessRequests(settings).pipe(Effect.provideContext(readerContext))
+        : [];
     const revision = computeUsageSummaryRevision(input, aggregated.buckets);
 
     const summary = {

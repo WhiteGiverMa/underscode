@@ -20,7 +20,7 @@ export interface UsageRecord {
   readonly totals: UsageTokenTotals;
   /** Present when the provider reported its cache-read counter, including zero. */
   readonly cacheReadReported?: true;
-  /** Copied into a fork with its original billing event. */
+  /** A fork copy or sidechain inheriting another session's ID; not a request by this session. */
   readonly inherited?: true;
   /** The part of `totals.cacheCreationTokens` written with a 1-hour TTL. */
   readonly cacheCreation1hTokens?: number;
@@ -105,6 +105,8 @@ export interface ProviderUsageScan {
 
 export interface ProviderUsageScanInput<Config> {
   readonly instances: ReadonlyArray<ProviderUsageInstance<Config>>;
+  /** Readers that can restrict the scan to this native session must not cache it as a full scan. */
+  readonly sessionId?: string;
   readonly settings: ServerSettings;
   readonly windowStartMs: number;
   readonly retentionCutoffMs: number;

@@ -84,6 +84,7 @@ function parseOpenCodeMessage(
     ...(prefix !== undefined && !model.includes("/") ? { rateModel: `${prefix}/${model}` } : {}),
     sessionId: fallback.sessionId || text(message.sessionID),
     totals,
+    ...(isFiniteNumber(cache.read) ? { cacheReadReported: true } : {}),
     // OpenCode records zero for unknown rates and paid subscriptions alike, so only its own
     // gateways' free models report zero; shared pricing estimates every other zero.
     reportedCostUsd:
@@ -424,11 +425,13 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
   root: string,
   sinceMs: number,
   retentionCutoffMs = sinceMs,
-  options?: { readonly stateDir?: string },
+  options?: { readonly stateDir?: string; readonly sessionId?: string },
 ): Effect.fn.Return<OpenCodeUsageReadResult, never, FileSystem.FileSystem | Path.Path> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  if (options?.stateDir !== undefined) {
+  const sessionId = options?.sessionId;
+  const fullScan = sessionId === undefined;
+  if (fullScan && options?.stateDir !== undefined) {
     yield* loadDiskCacheForStateDir(options.stateDir);
   }
   const files: { path: string; records: UsageRecord[] }[] = [];
@@ -440,6 +443,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
   let snapshotChanged = false;
   const append = (records: UsageRecord[], record: UsageRecord | null) => {
     if (record === null || record.timestampMs < sinceMs) return;
+    if (!fullScan && record.sessionId !== sessionId) return;
     if (record.dedupeKey !== null) {
       if (seen.has(record.dedupeKey)) return;
       seen.add(record.dedupeKey);
@@ -491,7 +495,8 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
       onSome: (stat) => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
     });
     const fullStamp = `${identity}/${stamp(main!)}/${stamp(wal!)}`;
-    const cachedSnapshot = dbSnapshotCache.get(file.path);
+    // A session read can share row parses, but neither consumes nor publishes a whole-DB snapshot.
+    const cachedSnapshot = fullScan ? dbSnapshotCache.get(file.path) : undefined;
     if (
       cachedSnapshot !== undefined &&
       cachedSnapshot.fullStamp === fullStamp &&
@@ -551,7 +556,9 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
            JOIN session_message AS boundary
              ON boundary.session_id = fork.fork_session_id
             AND boundary.id = json_extract(fork.fork_boundary, '$.messageID')
-           WHERE fork.fork_session_id IS NOT NULL AND json_valid(fork.fork_boundary)`,
+           WHERE fork.fork_session_id IS NOT NULL AND json_valid(fork.fork_boundary)
+             ${fullScan ? "" : "AND fork.id = ?"}`,
+          fullScan ? [] : [sessionId],
         );
         for (const row of resolved) {
           if (typeof row.last_copied_seq !== "number" || typeof row.created !== "number") continue;
@@ -562,9 +569,9 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
           });
         }
       }
-      const original = (sessionId: string, seq: number, created: number) => {
+      const originalSession = (id: string, seq: number, created: number) => {
         const visited = new Set<string>();
-        let session = sessionId;
+        let session = id;
         for (
           let fork = forks.get(session);
           fork !== undefined &&
@@ -576,7 +583,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
           visited.add(session);
           session = fork.parent;
         }
-        return `${session}:${seq}`;
+        return session;
       };
       const originals = new Set<string>();
       for (const table of ["message", "session_message"] as const) {
@@ -591,7 +598,15 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
         // OpenCode 2 records a compaction request's spend on its compaction message.
         const predicates =
           table === "session_message" ? ["type IN ('assistant', 'compaction')"] : [];
-        if (timestamp !== "NULL") predicates.push("time_created >= ?");
+        const params: Array<string | number> = [];
+        if (!fullScan) {
+          predicates.push("session_id = ?");
+          params.push(sessionId);
+        }
+        if (timestamp !== "NULL") {
+          predicates.push("time_created >= ?");
+          params.push(sinceMs);
+        }
         // List rowids and change markers so SQLite can use time indexes without reading message
         // bodies; octet_length comes from the record header.
         const listed = (yield* sql.unsafe<{
@@ -606,17 +621,24 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
              ${timestamp} AS created, ${lineage} AS seq
            FROM ${table}
            ${predicates.length ? `WHERE ${predicates.join(" AND ")}` : ""}`,
-          timestamp === "NULL" ? [] : [sinceMs],
+          params,
         )).toSorted((a, b) => a.row_id - b.row_id);
         databaseRows += listed.length;
         const key = `${file.path}\0${table}`;
         const previous = rowCache.get(key);
         const reusable = previous?.version === version ? previous.rows : undefined;
-        const cached = new Map<number, CachedRow>();
+        const cached =
+          !fullScan && reusable !== undefined ? reusable : new Map<number, CachedRow>();
         const misses: typeof listed = [];
         for (const row of listed) {
           const hit = reusable?.get(row.row_id);
-          if (hit && hit.updated === row.updated && hit.size === row.size && hit.id === row.id)
+          if (
+            hit &&
+            hit.updated === row.updated &&
+            hit.size === row.size &&
+            hit.id === row.id &&
+            (fullScan || hit.record === null || hit.record.sessionId === sessionId)
+          )
             cached.set(row.row_id, hit);
           else misses.push(row);
         }
@@ -673,15 +695,18 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
         for (const row of listed) {
           const record = cached.get(row.row_id)!.record;
           if (record !== null && typeof row.seq === "number") {
-            const copyOf = original(record.sessionId, row.seq, record.timestampMs);
+            const owner = originalSession(record.sessionId, row.seq, record.timestampMs);
+            // The original row is outside a fork-only query, so it cannot claim the copy's key.
+            if (!fullScan && owner !== sessionId) continue;
+            const copyOf = `${owner}:${row.seq}`;
             if (originals.has(copyOf)) continue;
             originals.add(copyOf);
           }
-          if (record !== null && record.timestampMs >= sinceMs) dbRecords.push(record);
+          if (fullScan && record !== null && record.timestampMs >= sinceMs) dbRecords.push(record);
           append(file.records, record);
         }
         // Rows before this window were not listed; keep them for a wider window until retention.
-        for (const [rowId, entry] of reusable ?? []) {
+        for (const [rowId, entry] of fullScan ? (reusable ?? []) : []) {
           const created = entry.created;
           if (typeof created === "number" && created < sinceMs && created >= retentionCutoffMs)
             cached.set(rowId, entry);
@@ -703,7 +728,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
         },
       }),
     );
-    if (!sqlFailed) {
+    if (fullScan && !sqlFailed) {
       dbSnapshotCache.set(file.path, {
         fullStamp,
         coveredSinceMs: sinceMs,
@@ -714,11 +739,16 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
     }
   }
 
-  const directories = [path.join(root, "storage", "message")];
+  const legacyRoot = path.join(root, "storage", "message");
+  const directories = [legacyRoot];
   while (directories.length > 0) {
     const directory = directories.pop()!;
     yield* Effect.gen(function* () {
-      const names = yield* fileSystem.readDirectory(directory);
+      const entries = yield* fileSystem.readDirectory(directory);
+      const names =
+        directory === legacyRoot && !fullScan
+          ? entries.filter((name) => name === sessionId || name.endsWith(".json"))
+          : entries;
       for (let start = 0; start < names.length; start += LEGACY_STAT_BATCH) {
         const batch = names.slice(start, start + LEGACY_STAT_BATCH);
         const entries = batch.map((name) => path.join(directory, name));
@@ -779,7 +809,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
       }),
     );
   }
-  if (!error) {
+  if (fullScan && !error) {
     const liveDbPaths = new Set(databases.map((name) => path.join(root, name)));
     const prefix = `${root}${path.sep}`;
     for (const dbPath of dbSnapshotCache.keys()) {
@@ -793,12 +823,12 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
     }
   }
   // A kept root would answer the next cached read as ok, hiding this failure.
-  if (error) rootScanCache.delete(root);
+  if (fullScan && error) rootScanCache.delete(root);
   if (snapshotChanged && options?.stateDir !== undefined) {
     yield* schedulePersistForStateDir(options.stateDir);
   }
   const result = { files, missing: !found && !error, error };
-  if (!error) {
+  if (fullScan && !error) {
     const scannedAtMs = yield* Clock.currentTimeMillis;
     const previousRoot = rootScanCache.get(root);
     const keepWider =
@@ -860,13 +890,16 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
   awaitPersisted: awaitOpenCodeUsageCachePersisted,
   scan: Effect.fn("openCodeUsageReader.scan")(function* ({
     instances,
+    sessionId,
     windowStartMs,
     retentionCutoffMs,
     fromMemory,
     maxStaleMs,
     stateDir,
   }) {
-    if (stateDir !== undefined) yield* loadDiskCacheForStateDir(stateDir);
+    if (instances.length === 0) return [];
+    if (sessionId === undefined && stateDir !== undefined)
+      yield* loadDiskCacheForStateDir(stateDir);
     const path = yield* Path.Path;
     const roots = new Set<string>();
     for (const instance of instances) {
@@ -884,7 +917,7 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
       roots,
       (dir) =>
         Effect.gen(function* () {
-          const cachedRoot = rootScanCache.get(dir);
+          const cachedRoot = sessionId === undefined ? rootScanCache.get(dir) : undefined;
           if (
             maxStaleMs !== undefined &&
             maxStaleMs > 0 &&
@@ -899,7 +932,7 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
               ...(cachedRoot.error ? { message: "Some OpenCode history could not be read." } : {}),
             };
           }
-          if (fromMemory === true) {
+          if (sessionId === undefined && fromMemory === true) {
             if (cachedRoot !== undefined && cachedRoot.coveredSinceMs <= windowStartMs) {
               const filtered =
                 cachedRoot.missing && !cachedRoot.error ? null : filterFiles(cachedRoot.files);
@@ -972,7 +1005,11 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
             dir,
             windowStartMs,
             retentionCutoffMs,
-            stateDir === undefined ? undefined : { stateDir },
+            sessionId !== undefined
+              ? { sessionId }
+              : stateDir === undefined
+                ? undefined
+                : { stateDir },
           );
           return {
             dir,

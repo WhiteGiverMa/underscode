@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Only Node can create the NTFS junction used by this test.
+import * as NodeFSP from "node:fs/promises";
 import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -172,6 +174,12 @@ describe("readOpenCodeUsage", () => {
         next.files.flatMap((file) => file.records).map((record) => record.dedupeKey),
         ["opencode:msg-2"],
       );
+      yield* insert("msg-child", "session-2", JSON.stringify(message));
+      const child = yield* readOpenCodeUsage(dir, 0, 0, { sessionId: "session-2" });
+      assert.deepStrictEqual(
+        child.files.flatMap((file) => file.records).map((record) => record.dedupeKey),
+        ["opencode:msg-child"],
+      );
       assert.isAbove(Number((yield* fileSystem.stat(path.join(dir, "opencode.db-wal"))).size), 0);
       // A large database must not be read on the server's event loop.
       assert.isAbove(readerWorkers.started, 0);
@@ -204,6 +212,13 @@ describe("readOpenCodeUsage", () => {
         ],
       );
 
+      const fork = yield* readOpenCodeUsage(dir, 0, 0, {
+        sessionId: openCodeForkContinuationSessionId,
+      });
+      assert.deepStrictEqual(
+        fork.files.flatMap((file) => file.records).map((record) => record.dedupeKey),
+        ["opencode:msg_continuationassistant00001"],
+      );
       const result = yield* readOpenCodeUsage(dir, 0);
       assert.isFalse(result.error);
       const records = result.files.flatMap((file) => file.records);
@@ -301,10 +316,10 @@ describe("readOpenCodeUsage", () => {
         "CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT)",
       );
       const created = 1780000000000;
-      const insert = (seq: number) =>
+      const insert = (seq: number, sessionId = "session-1") =>
         db.unsafe("INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)", [
           `assistant-${seq}`,
-          "session-1",
+          sessionId,
           "assistant",
           seq,
           created + seq,
@@ -338,6 +353,18 @@ describe("readOpenCodeUsage", () => {
       );
       assert.strictEqual((yield* readOpenCodeUsage(dir, 0)).files[0]?.records.length, 6);
       assert.strictEqual(bodiesRead, 1);
+
+      yield* insert(7, "session-2");
+      yield* insert(8);
+      const child = yield* readOpenCodeUsage(dir, 0, 0, { sessionId: "session-2" });
+      assert.deepStrictEqual(
+        child.files[0]?.records.map((r) => r.dedupeKey),
+        ["opencode:assistant-7"],
+      );
+      assert.strictEqual(bodiesRead, 2);
+      // A session read neither replaces the full snapshot nor evicts other sessions' row parses.
+      assert.strictEqual((yield* readOpenCodeUsage(dir, 0)).files[0]?.records.length, 8);
+      assert.strictEqual(bodiesRead, 3);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
@@ -358,7 +385,7 @@ describe("openCodeUsageReader", () => {
       for (const root of [defaultRoot, instanceRoot, xdgRoot]) {
         yield* fileSystem.makeDirectory(root, { recursive: true });
       }
-      yield* fileSystem.symlink(defaultRoot, alias);
+      yield* Effect.promise(() => NodeFSP.symlink(defaultRoot, alias, "junction"));
       const instances = [
         { id: "opencode", environment: {}, configured: false },
         {
