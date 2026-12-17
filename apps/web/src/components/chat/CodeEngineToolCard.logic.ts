@@ -48,7 +48,7 @@ const PRIMARY_TARGET_PARAM_KEYS = new Set([
   "args",
 ]);
 const PTC_ANY_HEADER_PATTERN = /^\s*\[ptc\s+[^|\]]+\|[^\]]*\]/i;
-const PTC_HEADER_ONLY_PATTERN = /^\s*\[ptc\s+[^|\]]+\|[^\]]*\]\s*$/i;
+const PTC_HEADER_ONLY_PATTERN = /^\s*\[ptc\s+(?:workspace error|[^|\]\r\n]+\|[^\]\r\n]*)\]\s*$/i;
 const PTC_OK_HEADER_LINE_PATTERN = /^\s*\[ptc\s+ok\s*\|[^\]]*\](?:\s*(?:\r?\n)+|\s*$)/i;
 const PTC_HEADER_TRACE_SEGMENT_PATTERN =
   /^(\s*\[ptc\s+[^\]\r\n]*?)\s*\|\s*trace:[0-9a-f]{16}(?=\s*(?:\]|\|))/i;
@@ -527,14 +527,26 @@ function extractTextFromMcpEnvelope(value: unknown, depth: number): string | nul
 function unwrapErrorEnvelope(
   value: Readonly<Record<string, unknown>>,
   depth: number,
+  requireHeader: boolean,
 ): string | null {
   if (depth > MAX_OUTPUT_UNWRAP_DEPTH || typeof value.error !== "string") return null;
   const keys = Object.keys(value).filter(
     (key) => key !== "isError" && key !== "is_error" && key !== "_meta",
   );
   if (keys.includes("result") && keys.every((key) => key === "error" || key === "result")) {
-    const cleanedError = cleanCodeEngineOutputTextInternal(value.error, depth + 1);
     const resultText = extractTextFromMcpEnvelope(value.result, depth + 1);
+    if (value.result != null && resultText === null) return null;
+    const bareText =
+      typeof value.result === "string" ||
+      (Array.isArray(value.result) && typeof value.result[0] === "string");
+    if (
+      (requireHeader || (bareText && resultText?.trim())) &&
+      !PTC_ANY_HEADER_PATTERN.test(unwrapNonErrorOutputText(value.error, depth + 1)) &&
+      !PTC_ANY_HEADER_PATTERN.test(unwrapNonErrorOutputText(resultText ?? "", depth + 1))
+    ) {
+      return null;
+    }
+    const cleanedError = cleanCodeEngineOutputTextInternal(value.error, depth + 1);
     const cleanedResult =
       resultText !== null && resultText.trim().length > 0
         ? cleanCodeEngineOutputTextInternal(resultText, depth + 1)
@@ -555,21 +567,22 @@ function unwrapErrorEnvelope(
   return null;
 }
 
+function canUnwrapOutput(text: string): boolean {
+  const first = text[0];
+  if (first !== "[" && first !== "{" && first !== '"') return false;
+  // The larger parse budget is only for telemetry. Verify the decoded header before unwrapping.
+  return (
+    text.length <= MAX_ENVELOPE_UNWRAP_CHARS &&
+    !PTC_ANY_HEADER_PATTERN.test(text) &&
+    (text.length <= MAX_PRETTY_JSON_CHARS || /\[ptc\s/i.test(text))
+  );
+}
+
 function unwrapNonErrorOutputText(rawOutput: string, startDepth: number): string {
   let current = rawOutput;
   for (let depth = startDepth; depth < MAX_OUTPUT_UNWRAP_DEPTH; depth += 1) {
     const trimmed = current.trim();
-    if (
-      trimmed.length === 0 ||
-      trimmed.length > MAX_ENVELOPE_UNWRAP_CHARS ||
-      PTC_ANY_HEADER_PATTERN.test(trimmed)
-    ) {
-      break;
-    }
-    const first = trimmed[0];
-    if (first !== "[" && first !== "{" && first !== '"') {
-      break;
-    }
+    if (!canUnwrapOutput(trimmed)) break;
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed);
@@ -637,20 +650,11 @@ function cleanUnwrappedCodeEngineOutputText(unwrapped: string): string {
 
 function cleanCodeEngineOutputTextInternal(rawOutput: string, startDepth: number): string {
   if (rawOutput.length === 0) return "";
+  const requireHeader = rawOutput.length > MAX_PRETTY_JSON_CHARS;
   let current = rawOutput;
   for (let depth = startDepth; depth < MAX_OUTPUT_UNWRAP_DEPTH; depth += 1) {
     const trimmed = current.trim();
-    if (
-      trimmed.length === 0 ||
-      trimmed.length > MAX_ENVELOPE_UNWRAP_CHARS ||
-      PTC_ANY_HEADER_PATTERN.test(trimmed)
-    ) {
-      break;
-    }
-    const first = trimmed[0];
-    if (first !== "[" && first !== "{" && first !== '"') {
-      break;
-    }
+    if (!canUnwrapOutput(trimmed)) break;
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed);
@@ -665,7 +669,7 @@ function cleanCodeEngineOutputTextInternal(rawOutput: string, startDepth: number
       break;
     }
     if (isRecord(parsed)) {
-      const cleanedErrorEnvelope = unwrapErrorEnvelope(parsed, depth);
+      const cleanedErrorEnvelope = unwrapErrorEnvelope(parsed, depth, requireHeader);
       if (cleanedErrorEnvelope !== null) {
         return cleanedErrorEnvelope;
       }
@@ -676,6 +680,9 @@ function cleanCodeEngineOutputTextInternal(rawOutput: string, startDepth: number
       continue;
     }
     break;
+  }
+  if (requireHeader && current !== rawOutput && !PTC_ANY_HEADER_PATTERN.test(current)) {
+    return rawOutput;
   }
   return cleanUnwrappedCodeEngineOutputText(current);
 }

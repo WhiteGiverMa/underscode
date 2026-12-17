@@ -1,5 +1,8 @@
+import { turnItemOutputText } from "@t3tools/client-runtime/work-log/item-detail";
+import { ProviderDriverKind } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { makeStreamingTimelineFixture } from "../../test-fixtures";
 import {
   cleanCodeEngineOutputText,
   codeEngineCodeFromInput,
@@ -234,6 +237,39 @@ describe("CodeEngineToolCard metadata", () => {
     expect(largeMcpError).toBe(
       `MCP call failed\n\n[ptc runtime error | 2 ops | 7ms]\n${largeBody}`,
     );
+
+    const quotedHeader = JSON.stringify({
+      error: "",
+      result: [{ type: "text", text: `${largeBody}\n[ptc ok | 1 host ops | 5ms]` }],
+    });
+    expect(cleanCodeEngineOutputText(quotedHeader)).toBe(quotedHeader);
+  });
+
+  it("preserves OpenCode business results even when client formatting expands them past 256 KiB", () => {
+    const fixture = makeStreamingTimelineFixture();
+    const report = {
+      error: "",
+      result: { matrix: Array.from({ length: 120 }, () => Array<number>(200).fill(0)) },
+    };
+    const projected = turnItemOutputText({
+      ...fixture.base("opencode-matrix", fixture.runId, 1),
+      type: "dynamic_tool",
+      toolName: "execute",
+      nativeItemRef: {
+        driver: ProviderDriverKind.make("opencode"),
+        nativeId: "oc-matrix",
+        strength: "strong",
+      },
+      input: { code: "return report;" },
+      output: JSON.stringify(report),
+    })!;
+    expect(projected.length).toBeGreaterThan(265_000);
+    expect(resolveCodeEngineDisplayOutput(projected, null)).toBe(projected);
+
+    for (const result of [{ count: 3 }, 0, "plain text", ["first\nsecond"]]) {
+      const smallReport = JSON.stringify({ error: "partial", result }, null, 2);
+      expect(cleanCodeEngineOutputText(smallReport)).toBe(smallReport);
+    }
   });
 
   it("parses header-derived opCount, top-level status, and top-level failure summaries when traces are absent", () => {
@@ -292,6 +328,17 @@ describe("CodeEngineToolCard metadata", () => {
         compileFailure,
       ),
     ).toBe("[ptc compile error | 0 ops | 0ms]\nline 2: syntax error");
+
+    const workspaceFailure = parseCodeEnginePtcMetadata({
+      ptc: { status: "error", kind: "BadArgs", error: "Invalid arguments or workspace" },
+    });
+    const workspaceHeader = "[ptc workspace error | trace:0123456789abcdef]";
+    expect(resolveCodeEngineDisplayOutput(workspaceHeader, workspaceFailure)).toBe(
+      "[ptc workspace error]\n[BadArgs] Invalid arguments or workspace",
+    );
+    expect(
+      resolveCodeEngineDisplayOutput(`${workspaceHeader}\nUnknown workspace`, workspaceFailure),
+    ).toBe("[ptc workspace error]\nUnknown workspace");
   });
 
   it("parses real managed private DTOs without fake fields and derives accurate, deduplicated params", () => {
