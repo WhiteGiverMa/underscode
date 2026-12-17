@@ -440,9 +440,10 @@ describe("ToolCards", () => {
       },
       {
         seq: 2,
-        capability: "fs.stat",
+        capability: "fs.write",
         target: "apps/web/package.json",
-        bytes: 1520,
+        bytes: 48,
+        contentBytes: 1520,
         status: "ok",
         durationMs: 1,
       },
@@ -456,7 +457,7 @@ describe("ToolCards", () => {
       {
         seq: 4,
         capability: "sh.run",
-        executable: "git",
+        program: "git",
         shell: "pwsh",
         status: "ok",
         durationMs: 15,
@@ -471,6 +472,16 @@ describe("ToolCards", () => {
       },
       {
         seq: 6,
+        capability: "tasks.status",
+        taskName: "dev-server",
+        taskStatus: "failed",
+        exitCode: 1,
+        bytes: 84,
+        status: "ok",
+        durationMs: 3,
+      },
+      {
+        seq: 7,
         capability: "fs.read",
         kind: "PolicyDenied",
         status: "error",
@@ -486,12 +497,16 @@ describe("ToolCards", () => {
       const entry = workEntry(
         codeEngineItem(managedTraces, {
           toolName,
-          output: "[ptc ok | 6 host ops | 62ms | trace=6af232ff]\n\nResult:\ndone",
+          output:
+            "[ptc ok | 7 host ops | 65ms | trace:0123456789abcdef | truncated; 128 bytes omitted]\n\nResult:\ndone",
           metadata: {
             ptc: {
-              durationMs: 62,
-              opCount: 6,
-              omittedTraces: 0,
+              found: true,
+              traceId: "0123456789abcdef",
+              status: "ok",
+              durationMs: 65,
+              truncated: true,
+              omittedTraces: 12,
               traces: managedTraces,
             },
           },
@@ -514,25 +529,44 @@ describe("ToolCards", () => {
       const rowSurface = screen.container.querySelector<HTMLElement>("[data-card-surface]");
       expect(rowSurface?.getAttribute("data-card-surface"), toolName).toBe("elevated");
       expect(screen.container.querySelector("[data-code-engine-summary]")?.textContent).toBe(
-        "6 ops · 62ms",
+        "19 ops · 65ms",
       );
+      expect(
+        screen.container
+          .querySelector("[data-code-engine-tool-card]")
+          ?.getAttribute("data-truncated"),
+      ).toBe("true");
+      expect(screen.container.textContent).toContain("12 earlier traces omitted");
 
       const toggles = Array.from(
         screen.container.querySelectorAll<HTMLButtonElement>("[data-code-engine-trace-toggle]"),
       );
-      expect(toggles).toHaveLength(6);
+      expect(toggles).toHaveLength(7);
 
-      const fsReadToggle = toggles.find((btn) =>
-        btn.textContent?.includes("apps/web/src/components/chat/CodeEngineToolCard.tsx"),
+      const fsWriteToggle = toggles.find((btn) =>
+        btn.textContent?.includes("apps/web/package.json"),
       )!;
-      await fsReadToggle.click();
+      await fsWriteToggle.click();
       await vi.waitFor(() => {
         const paramsText = screen.container.querySelector(
           "[data-code-engine-trace-params]",
         )?.textContent;
-        expect(paramsText).toContain("apps/web/src/components/chat/CodeEngineToolCard.tsx");
-        expect(paramsText).toContain("startLine:");
-        expect(paramsText).toContain("2048");
+        expect(paramsText).toContain("contentBytes:");
+        expect(paramsText).toContain("1520");
+      });
+
+      const taskToggle = toggles.find((btn) => btn.textContent?.includes("dev-server"))!;
+      expect(taskToggle.textContent).toContain("tasks.status");
+      await taskToggle.click();
+      await vi.waitFor(() => {
+        const allParamsText = Array.from(
+          screen.container.querySelectorAll("[data-code-engine-trace-params]"),
+        )
+          .map((el) => el.textContent ?? "")
+          .join("\n");
+        expect(allParamsText).toContain("taskStatus:");
+        expect(allParamsText).toContain("failed");
+        expect(allParamsText).toContain("exitCode:");
       });
 
       const shRunToggle = toggles.find((btn) => btn.textContent?.includes("sh.run"))!;
@@ -551,6 +585,13 @@ describe("ToolCards", () => {
           "[PolicyDenied]",
         );
       });
+
+      const outputToggle = screen.getByRole("button", { name: "Output 1 lines" });
+      await outputToggle.click();
+      expect(
+        screen.container.querySelector<HTMLElement>("[data-code-engine-inline-output]")
+          ?.textContent,
+      ).toBe("done");
     }
   });
 });

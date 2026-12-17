@@ -52,6 +52,8 @@ const SAFE_DTO_INPUT_KEYS = [
   "tool",
   "executable",
   "program",
+  "taskName",
+  "taskStatus",
   "startLine",
   "endLine",
   "line",
@@ -60,6 +62,7 @@ const SAFE_DTO_INPUT_KEYS = [
   "offset",
   "limit",
   "bytes",
+  "contentBytes",
   "byteCount",
   "sizeBytes",
   "exitCode",
@@ -73,6 +76,7 @@ const PRIMARY_TARGET_PARAM_KEYS = new Set([
   "commands",
   "executable",
   "program",
+  "taskName",
   "query",
   "ref",
   "name",
@@ -82,6 +86,8 @@ const PRIMARY_TARGET_PARAM_KEYS = new Set([
 ]);
 const PTC_ANY_HEADER_PATTERN = /^\s*\[ptc\s+[^|\]]+\|[^\]]*\]/i;
 const PTC_OK_HEADER_LINE_PATTERN = /^\s*\[ptc\s+ok\s*\|[^\]]*\](?:\s*(?:\r?\n)+|\s*$)/i;
+const PTC_HEADER_TRACE_SEGMENT_PATTERN =
+  /^(\s*\[ptc\s+[^\]\r\n]*?)\s*\|\s*trace:[0-9a-f]{16}(?=\s*(?:\]|\|))/i;
 const SOLE_RESULT_PREFIX_PATTERN = /^Result:\r?\n/;
 const LOGS_AND_RESULT_SPLIT_PATTERN = /^(Logs:\r?\n[\s\S]*?\r?\n\r?\nResult:\r?\n)([\s\S]+)$/;
 const MAX_OUTPUT_UNWRAP_DEPTH = 3;
@@ -107,6 +113,7 @@ export interface CodeEnginePtcMetadata {
   readonly durationMs: number | null;
   readonly traces: ReadonlyArray<CodeEngineTrace>;
   readonly omittedTraces: number;
+  readonly truncated?: boolean;
   readonly opCount?: number;
   readonly failed?: boolean;
 }
@@ -180,6 +187,7 @@ function parseTrace(value: unknown): CodeEngineTrace | null {
   const derivedTarget =
     stringValue(value.target) ??
     (server && tool ? `${server}/${tool}` : null) ??
+    stringValue(value.taskName) ??
     stringValue(value.executable) ??
     stringValue(value.program) ??
     "";
@@ -229,6 +237,7 @@ export function parseCodeEnginePtcMetadata(metadata: unknown): CodeEnginePtcMeta
       ? ptc.traces.map(parseTrace).filter((trace): trace is CodeEngineTrace => trace !== null)
       : [];
     const opCount = numberValue(ptc.opCount);
+    const truncated = ptc.truncated === true;
     const failed =
       ptc.failed === true ||
       ptc.status === "error" ||
@@ -238,6 +247,7 @@ export function parseCodeEnginePtcMetadata(metadata: unknown): CodeEnginePtcMeta
       durationMs: numberValue(ptc.durationMs),
       traces,
       omittedTraces: numberValue(ptc.omittedTraces) ?? 0,
+      ...(truncated ? { truncated: true } : {}),
       ...(opCount !== null ? { opCount } : {}),
       ...(failed ? { failed: true } : {}),
     };
@@ -493,7 +503,9 @@ function prettyPrintJsonBody(text: string): string {
 export function cleanCodeEngineOutputText(rawOutput: string): string {
   if (rawOutput.length === 0) return "";
   const unwrapped = unwrapCodeEngineOutputText(rawOutput);
-  const withoutOkHeader = unwrapped.replace(PTC_OK_HEADER_LINE_PATTERN, "");
+  const withoutOkHeader = unwrapped
+    .replace(PTC_OK_HEADER_LINE_PATTERN, "")
+    .replace(PTC_HEADER_TRACE_SEGMENT_PATTERN, "$1");
   if (withoutOkHeader.length === 0) {
     return "";
   }
@@ -1230,6 +1242,7 @@ function CodeEngineToolCardDetailsContent(props: ToolCardDetailProps) {
       data-code-engine-tool-card
       data-view="traces"
       data-density={props.density}
+      data-truncated={ptc?.truncated ? "true" : undefined}
       className="min-w-0"
     >
       {hiddenCount > 0 || showAllTraces ? (

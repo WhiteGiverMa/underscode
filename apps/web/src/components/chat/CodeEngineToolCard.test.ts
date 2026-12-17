@@ -123,9 +123,27 @@ describe("CodeEngineToolCard metadata", () => {
     ).toBe('Logs:\nscan done\n\nResult:\n{\n  "matched": 2\n}');
     expect(
       cleanCodeEngineOutputText(
-        "[ptc ok | 3 host ops | 48ms | trace=6af232ff]\n\nResult:\nline 1\nline 2",
+        "[ptc ok | 2 host ops | 7ms | trace:0123456789abcdef]\n\nResult:\nline 1\nline 2",
       ),
     ).toBe("line 1\nline 2");
+    expect(cleanCodeEngineOutputText("[ptc ok | 2 host ops | 7ms | trace:0123456789abcdef]")).toBe(
+      "",
+    );
+    expect(
+      cleanCodeEngineOutputText(
+        "[ptc ok | 2 host ops | 7ms | trace:0123456789abcdef | truncated; 128 bytes omitted]\n\nResult:\nline 1",
+      ),
+    ).toBe("line 1");
+    expect(
+      cleanCodeEngineOutputText(
+        "[ptc runtime error | 2 ops | 7ms | trace:0123456789abcdef]\nENOENT",
+      ),
+    ).toBe("[ptc runtime error | 2 ops | 7ms]\nENOENT");
+    expect(
+      cleanCodeEngineOutputText(
+        "[ptc runtime error | 2 ops | 7ms | trace:0123456789abcdef | truncated; 64 bytes omitted]\nENOENT",
+      ),
+    ).toBe("[ptc runtime error | 2 ops | 7ms | truncated; 64 bytes omitted]\nENOENT");
     expect(codeEngineCodeFromInput({ code: "const answer = 42;", timeoutMs: 1000 })).toBe(
       "const answer = 42;",
     );
@@ -159,11 +177,16 @@ describe("CodeEngineToolCard metadata", () => {
   it("parses managed safe trace DTOs without raw input and derives readable params", () => {
     const parsed = parseCodeEnginePtcMetadata({
       ptc: {
+        found: true,
+        traceId: "0123456789abcdef",
+        status: "ok",
         durationMs: 92,
-        opCount: 4,
+        truncated: true,
+        omittedTraces: 269,
         traces: [
           {
             seq: 1,
+            wave: 1,
             capability: "fs.read",
             target: "apps/web/src/App.tsx",
             operation: "read",
@@ -171,33 +194,75 @@ describe("CodeEngineToolCard metadata", () => {
             endLine: 80,
             bytes: 2048,
             status: "ok",
+            startMs: 1,
             durationMs: 4,
           },
           {
             seq: 2,
+            wave: 1,
+            capability: "fs.write",
+            target: "apps/web/src/out.ts",
+            bytes: 32,
+            contentBytes: 512,
+            status: "ok",
+            startMs: 5,
+            durationMs: 2,
+          },
+          {
+            seq: 3,
+            wave: 1,
             capability: "mcp.call",
             server: "github",
             tool: "list_issues",
             status: "ok",
+            startMs: 7,
             durationMs: 35,
           },
           {
-            seq: 3,
+            seq: 4,
+            wave: 2,
             capability: "sh.run",
-            executable: "git",
+            program: "git",
             shell: "pwsh",
             cwd: ".",
             exitCode: 0,
             status: "ok",
+            startMs: 42,
             durationMs: 18,
           },
           {
-            seq: 4,
+            seq: 5,
+            wave: 2,
+            capability: "tasks.spawn",
+            program: "node",
+            taskName: "dev-server",
+            taskStatus: "running",
+            bytes: 64,
+            status: "ok",
+            startMs: 60,
+            durationMs: 5,
+          },
+          {
+            seq: 6,
+            wave: 3,
+            capability: "tasks.status",
+            taskName: "dev-server",
+            taskStatus: "timed_out",
+            exitCode: 124,
+            bytes: 96,
+            status: "ok",
+            startMs: 65,
+            durationMs: 3,
+          },
+          {
+            seq: 7,
+            wave: 3,
             capability: "fs.read",
             target: ".env",
-            errorKind: "PolicyDenied",
-            errorSummary: "path blocked by workspace policy",
+            kind: "PolicyDenied",
+            error: "path blocked by workspace policy",
             status: "error",
+            startMs: 68,
             durationMs: 1,
           },
         ],
@@ -205,9 +270,11 @@ describe("CodeEngineToolCard metadata", () => {
     });
 
     expect(parsed).not.toBeNull();
-    expect(parsed!.traces).toHaveLength(4);
+    expect(parsed!.truncated).toBe(true);
+    expect(parsed!.omittedTraces).toBe(269);
+    expect(parsed!.traces).toHaveLength(7);
 
-    const [fsRead, mcpCall, shRun, denied] = parsed!.traces;
+    const [fsRead, fsWrite, mcpCall, shRun, taskSpawn, taskStatus, denied] = parsed!.traces;
     expect(deriveCodeEngineTraceParams(fsRead!)).toEqual([
       ["path", "apps/web/src/App.tsx"],
       ["operation", "read"],
@@ -215,15 +282,34 @@ describe("CodeEngineToolCard metadata", () => {
       ["endLine", 80],
       ["bytes", 2048],
     ]);
+    expect(deriveCodeEngineTraceParams(fsWrite!)).toEqual([
+      ["path", "apps/web/src/out.ts"],
+      ["bytes", 32],
+      ["contentBytes", 512],
+    ]);
     expect(formatCodeEngineTraceName(mcpCall!)).toBe("github.list_issues");
     expect(deriveCodeEngineTraceParams(mcpCall!)).toEqual([
       ["server", "github"],
       ["tool", "list_issues"],
     ]);
     expect(deriveCodeEngineTraceParams(shRun!)).toEqual([
-      ["executable", "git"],
+      ["program", "git"],
       ["exitCode", 0],
       ["cwd", "."],
+    ]);
+    expect(taskSpawn!.target).toBe("dev-server");
+    expect(deriveCodeEngineTraceParams(taskSpawn!)).toEqual([
+      ["program", "node"],
+      ["taskName", "dev-server"],
+      ["taskStatus", "running"],
+      ["bytes", 64],
+    ]);
+    expect(taskStatus!.target).toBe("dev-server");
+    expect(deriveCodeEngineTraceParams(taskStatus!)).toEqual([
+      ["taskName", "dev-server"],
+      ["taskStatus", "timed_out"],
+      ["bytes", 96],
+      ["exitCode", 124],
     ]);
     expect(denied).toMatchObject({
       status: "error",
