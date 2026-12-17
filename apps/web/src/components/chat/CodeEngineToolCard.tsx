@@ -45,6 +45,41 @@ const DEFAULT_VISIBLE_TRACES = 10;
 const MAX_INLINE_PARAM_VALUE_CHARS = 96;
 
 const EXTERNAL_CALL_CAPABILITIES = new Set(["mcp.call", "tools.call", "host.call"]);
+const SAFE_DTO_INPUT_KEYS = [
+  "operation",
+  "op",
+  "server",
+  "tool",
+  "executable",
+  "program",
+  "startLine",
+  "endLine",
+  "line",
+  "lines",
+  "lineCount",
+  "offset",
+  "limit",
+  "bytes",
+  "byteCount",
+  "sizeBytes",
+  "exitCode",
+] as const;
+const PRIMARY_TARGET_PARAM_KEYS = new Set([
+  "path",
+  "file",
+  "target",
+  "pattern",
+  "command",
+  "commands",
+  "executable",
+  "program",
+  "query",
+  "ref",
+  "name",
+  "key",
+  "cwd",
+  "args",
+]);
 const PTC_ANY_HEADER_PATTERN = /^\s*\[ptc\s+[^|\]]+\|[^\]]*\]/i;
 const PTC_OK_HEADER_LINE_PATTERN = /^\s*\[ptc\s+ok\s*\|[^\]]*\](?:\s*(?:\r?\n)+|\s*$)/i;
 const SOLE_RESULT_PREFIX_PATTERN = /^Result:\r?\n/;
@@ -106,22 +141,60 @@ function traceStatus(value: unknown): TraceStatus {
   return "success";
 }
 
+function isShellTraceCapability(capability: string): boolean {
+  return capability === "sh.exec" || capability === "sh.run";
+}
+
+function safeDtoScalarValue(key: string, value: unknown): string | number | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return key === "exitCode" || value >= 0 ? value : null;
+  }
+  return null;
+}
+
+function mergeSafeTraceInput(
+  value: Readonly<Record<string, unknown>>,
+  baseInput: Readonly<Record<string, unknown>> | null,
+): Readonly<Record<string, unknown>> | null {
+  let merged: Record<string, unknown> | null = baseInput ? { ...baseInput } : null;
+  for (const key of SAFE_DTO_INPUT_KEYS) {
+    if (merged && Object.hasOwn(merged, key)) continue;
+    const scalar = safeDtoScalarValue(key, value[key]);
+    if (scalar === null) continue;
+    merged ??= {};
+    merged[key] = scalar;
+  }
+  return merged;
+}
+
 function parseTrace(value: unknown): CodeEngineTrace | null {
   if (!isRecord(value)) return null;
   const capability = stringValue(value.capability);
   if (!capability) return null;
+  const server = stringValue(value.server);
+  const tool = stringValue(value.tool);
+  const derivedTarget =
+    stringValue(value.target) ??
+    (server && tool ? `${server}/${tool}` : null) ??
+    stringValue(value.executable) ??
+    stringValue(value.program) ??
+    "";
   return {
     seq: numberValue(value.seq),
     capability,
-    target: stringValue(value.target) ?? "",
-    input: recordValue(value.input),
+    target: derivedTarget,
+    input: mergeSafeTraceInput(value, recordValue(value.input)),
     durationMs: numberValue(value.durationMs),
     status: traceStatus(value.status),
     wave: numberValue(value.wave),
     shell: stringValue(value.shell),
     cwd: stringValue(value.cwd),
-    kind: stringValue(value.kind),
-    error: stringValue(value.error),
+    kind: stringValue(value.kind) ?? stringValue(value.errorKind) ?? stringValue(value.errorCode),
+    error: stringValue(value.error) ?? stringValue(value.errorSummary),
   };
 }
 
@@ -251,9 +324,24 @@ export function deriveCodeEngineTraceParams(
   trace: CodeEngineTrace,
 ): ReadonlyArray<readonly [string, unknown]> {
   if (trace.input && Object.keys(trace.input).length > 0) {
-    const entries = Object.entries(trace.input);
-    if (trace.cwd && trace.capability === "sh.exec" && !entries.some(([key]) => key === "cwd")) {
-      return [...entries, ["cwd", trace.cwd]];
+    const inputEntries = Object.entries(trace.input);
+    const entries: Array<readonly [string, unknown]> = [];
+    if (!EXTERNAL_CALL_CAPABILITIES.has(trace.capability) && trace.target.length > 0) {
+      const primaryKey = fallbackParamKeyForCapability(trace.capability);
+      const hasPrimaryTarget = inputEntries.some(
+        ([key]) => key === primaryKey || PRIMARY_TARGET_PARAM_KEYS.has(key),
+      );
+      if (!hasPrimaryTarget) {
+        entries.push([primaryKey, trace.target]);
+      }
+    }
+    entries.push(...inputEntries);
+    if (
+      trace.cwd &&
+      isShellTraceCapability(trace.capability) &&
+      !entries.some(([key]) => key === "cwd")
+    ) {
+      entries.push(["cwd", trace.cwd]);
     }
     return entries;
   }
@@ -568,7 +656,7 @@ function CodeEngineToolCardHeader({
   const m = useMessages();
   const ptc = ptcForEntry(entry);
   const item = entry.projectedItem?.item;
-  const opsCount = ptc ? (ptc.traces.length > 0 ? ptc.traces.length : (ptc.opCount ?? 0)) : 0;
+  const opsCount = ptc ? Math.max(ptc.opCount ?? 0, ptc.traces.length + ptc.omittedTraces) : 0;
   const failed =
     model.failed ||
     metadataIndicatesError(item?.type === "dynamic_tool" ? item.metadata : undefined) ||
@@ -874,7 +962,14 @@ function CodeEngineTraceRow({ trace }: { readonly trace: CodeEngineTrace }) {
   const displayName = formatCodeEngineTraceName(trace);
   const params = deriveCodeEngineTraceParams(trace);
   const inlineSummary = formatCodeEngineTraceInlineParams(params);
-  const canExpand = params.length > 0 || Boolean(trace.error);
+  const errorText = trace.error
+    ? trace.kind
+      ? `[${trace.kind}] ${trace.error}`
+      : trace.error
+    : trace.status === "error" && trace.kind
+      ? `[${trace.kind}]`
+      : null;
+  const canExpand = params.length > 0 || Boolean(errorText);
 
   const handleRowToggle = (event: ReactMouseEvent<HTMLElement>) => {
     if (!canExpand) return;
@@ -894,7 +989,7 @@ function CodeEngineTraceRow({ trace }: { readonly trace: CodeEngineTrace }) {
       >
         {displayName}
       </span>
-      {trace.capability === "sh.exec" && trace.shell ? (
+      {isShellTraceCapability(trace.capability) && trace.shell ? (
         <ShellNameBadge shell={trace.shell} />
       ) : null}
       {inlineSummary ? (
@@ -907,7 +1002,7 @@ function CodeEngineTraceRow({ trace }: { readonly trace: CodeEngineTrace }) {
       ) : (
         <span className="min-w-0 flex-1" />
       )}
-      {trace.capability === "sh.exec" && trace.cwd ? (
+      {isShellTraceCapability(trace.capability) && trace.cwd ? (
         <span className="hidden max-w-48 truncate font-mono text-2xs text-muted-foreground/80 md:inline">
           {trace.cwd}
         </span>
@@ -963,12 +1058,12 @@ function CodeEngineTraceRow({ trace }: { readonly trace: CodeEngineTrace }) {
           data-code-engine-trace-details
           className="ms-3.5 mt-0.5 mb-1 space-y-1.5 border-s border-border/60 ps-2.5 py-0.5 select-text"
         >
-          {trace.error ? (
+          {errorText ? (
             <div
               data-code-engine-trace-error
               className="rounded-e-md border-s-2 border-destructive/60 bg-destructive/5 ps-2.5 pe-2 py-1 font-mono text-2xs leading-relaxed whitespace-pre-wrap wrap-anywhere text-destructive"
             >
-              {trace.kind ? `[${trace.kind}] ${trace.error}` : trace.error}
+              {errorText}
             </div>
           ) : null}
           {params.length > 0 ? (

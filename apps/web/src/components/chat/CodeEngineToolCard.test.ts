@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   cleanCodeEngineOutputText,
   codeEngineCodeFromInput,
+  deriveCodeEngineTraceParams,
+  formatCodeEngineTraceName,
   parseCodeEnginePtcMetadata,
 } from "./CodeEngineToolCard";
 
@@ -119,6 +121,11 @@ describe("CodeEngineToolCard metadata", () => {
         '[ptc ok | 2 host ops | 40ms]\n\nLogs:\nscan done\n\nResult:\n{"matched":2}',
       ),
     ).toBe('Logs:\nscan done\n\nResult:\n{\n  "matched": 2\n}');
+    expect(
+      cleanCodeEngineOutputText(
+        "[ptc ok | 3 host ops | 48ms | trace=6af232ff]\n\nResult:\nline 1\nline 2",
+      ),
+    ).toBe("line 1\nline 2");
     expect(codeEngineCodeFromInput({ code: "const answer = 42;", timeoutMs: 1000 })).toBe(
       "const answer = 42;",
     );
@@ -146,6 +153,82 @@ describe("CodeEngineToolCard metadata", () => {
       omittedTraces: 0,
       opCount: 2,
       failed: true,
+    });
+  });
+
+  it("parses managed safe trace DTOs without raw input and derives readable params", () => {
+    const parsed = parseCodeEnginePtcMetadata({
+      ptc: {
+        durationMs: 92,
+        opCount: 4,
+        traces: [
+          {
+            seq: 1,
+            capability: "fs.read",
+            target: "apps/web/src/App.tsx",
+            operation: "read",
+            startLine: 1,
+            endLine: 80,
+            bytes: 2048,
+            status: "ok",
+            durationMs: 4,
+          },
+          {
+            seq: 2,
+            capability: "mcp.call",
+            server: "github",
+            tool: "list_issues",
+            status: "ok",
+            durationMs: 35,
+          },
+          {
+            seq: 3,
+            capability: "sh.run",
+            executable: "git",
+            shell: "pwsh",
+            cwd: ".",
+            exitCode: 0,
+            status: "ok",
+            durationMs: 18,
+          },
+          {
+            seq: 4,
+            capability: "fs.read",
+            target: ".env",
+            errorKind: "PolicyDenied",
+            errorSummary: "path blocked by workspace policy",
+            status: "error",
+            durationMs: 1,
+          },
+        ],
+      },
+    });
+
+    expect(parsed).not.toBeNull();
+    expect(parsed!.traces).toHaveLength(4);
+
+    const [fsRead, mcpCall, shRun, denied] = parsed!.traces;
+    expect(deriveCodeEngineTraceParams(fsRead!)).toEqual([
+      ["path", "apps/web/src/App.tsx"],
+      ["operation", "read"],
+      ["startLine", 1],
+      ["endLine", 80],
+      ["bytes", 2048],
+    ]);
+    expect(formatCodeEngineTraceName(mcpCall!)).toBe("github.list_issues");
+    expect(deriveCodeEngineTraceParams(mcpCall!)).toEqual([
+      ["server", "github"],
+      ["tool", "list_issues"],
+    ]);
+    expect(deriveCodeEngineTraceParams(shRun!)).toEqual([
+      ["executable", "git"],
+      ["exitCode", 0],
+      ["cwd", "."],
+    ]);
+    expect(denied).toMatchObject({
+      status: "error",
+      kind: "PolicyDenied",
+      error: "path blocked by workspace policy",
     });
   });
 

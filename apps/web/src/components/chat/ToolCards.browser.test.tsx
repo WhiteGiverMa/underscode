@@ -424,4 +424,133 @@ describe("ToolCards", () => {
     });
     expect(screen.getByRole("button", { name: "Output 6 lines" })).toBeTruthy();
   });
+
+  it("renders managed safe trace DTOs with expandable fs/search/sh/mcp rows and elevated surface for code-engine and legacy underscode-ce", async () => {
+    const managedTraces = [
+      {
+        seq: 1,
+        capability: "fs.read",
+        target: "apps/web/src/components/chat/CodeEngineToolCard.tsx",
+        operation: "read",
+        startLine: 1,
+        endLine: 60,
+        bytes: 2048,
+        status: "ok",
+        durationMs: 4,
+      },
+      {
+        seq: 2,
+        capability: "fs.stat",
+        target: "apps/web/package.json",
+        bytes: 1520,
+        status: "ok",
+        durationMs: 1,
+      },
+      {
+        seq: 3,
+        capability: "search.rg",
+        target: "isCodeEngineExecTool",
+        status: "ok",
+        durationMs: 8,
+      },
+      {
+        seq: 4,
+        capability: "sh.run",
+        executable: "git",
+        shell: "pwsh",
+        status: "ok",
+        durationMs: 15,
+      },
+      {
+        seq: 5,
+        capability: "mcp.call",
+        server: "github",
+        tool: "list_issues",
+        status: "ok",
+        durationMs: 32,
+      },
+      {
+        seq: 6,
+        capability: "fs.read",
+        kind: "PolicyDenied",
+        status: "error",
+        durationMs: 2,
+      },
+    ];
+
+    for (const toolName of [
+      "code-engine.exec",
+      "underscode-ce.exec",
+      "t3u-0123abcd-underscode-ce_exec",
+    ]) {
+      const entry = workEntry(
+        codeEngineItem(managedTraces, {
+          toolName,
+          output: "[ptc ok | 6 host ops | 62ms | trace=6af232ff]\n\nResult:\ndone",
+          metadata: {
+            ptc: {
+              durationMs: 62,
+              opCount: 6,
+              omittedTraces: 0,
+              traces: managedTraces,
+            },
+          },
+        }),
+      );
+
+      await using screen = await render(
+        <TimelineRowCtx value={ROW_CONTEXT}>
+          <TimelineToolCard
+            entry={entry}
+            density="regular"
+            disclosureKey={`${entry.id}:${toolName}`}
+            defaultExpanded={true}
+            readOnly={false}
+          />
+        </TimelineRowCtx>,
+        { router: false },
+      );
+
+      const rowSurface = screen.container.querySelector<HTMLElement>("[data-card-surface]");
+      expect(rowSurface?.getAttribute("data-card-surface"), toolName).toBe("elevated");
+      expect(screen.container.querySelector("[data-code-engine-summary]")?.textContent).toBe(
+        "6 ops · 62ms",
+      );
+
+      const toggles = Array.from(
+        screen.container.querySelectorAll<HTMLButtonElement>("[data-code-engine-trace-toggle]"),
+      );
+      expect(toggles).toHaveLength(6);
+
+      const fsReadToggle = toggles.find((btn) =>
+        btn.textContent?.includes("apps/web/src/components/chat/CodeEngineToolCard.tsx"),
+      )!;
+      await fsReadToggle.click();
+      await vi.waitFor(() => {
+        const paramsText = screen.container.querySelector(
+          "[data-code-engine-trace-params]",
+        )?.textContent;
+        expect(paramsText).toContain("apps/web/src/components/chat/CodeEngineToolCard.tsx");
+        expect(paramsText).toContain("startLine:");
+        expect(paramsText).toContain("2048");
+      });
+
+      const shRunToggle = toggles.find((btn) => btn.textContent?.includes("sh.run"))!;
+      expect(shRunToggle.textContent).toContain("pwsh");
+      expect(shRunToggle.textContent).toContain("git");
+
+      const mcpToggle = toggles.find((btn) => btn.textContent?.includes("github.list_issues"))!;
+      expect(mcpToggle).toBeTruthy();
+
+      const errorToggle = screen.container.querySelector<HTMLButtonElement>(
+        '[data-code-engine-trace][data-status="error"] [data-code-engine-trace-toggle]',
+      )!;
+      await errorToggle.click();
+      await vi.waitFor(() => {
+        expect(screen.container.querySelector("[data-code-engine-trace-error]")?.textContent).toBe(
+          "[PolicyDenied]",
+        );
+      });
+    }
+  });
 });

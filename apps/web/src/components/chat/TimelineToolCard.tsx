@@ -36,7 +36,11 @@ import { assetMediaActionsSource } from "./ChatMarkdownMedia";
 import { DiffStatLabel } from "./DiffStatLabel";
 import { McpSignInAction } from "./McpSignInAction";
 import { useMcpServerIcon } from "./McpServerIconsContext";
-import { deriveTimelineToolCardModel, type TimelineToolCardDensity } from "./timelineToolCardModel";
+import {
+  deriveTimelineToolCardModel,
+  isElevatedToolCardSurface,
+  type TimelineToolCardDensity,
+} from "./timelineToolCardModel";
 import { ChatMarkdownAssetImage } from "./ChatMarkdownMedia";
 import { codeEngineToolCardRenderer } from "./CodeEngineToolCard";
 import type { ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -251,21 +255,6 @@ export interface ToolCardProps {
   readonly displayLabel?: string | undefined;
   readonly groupAnchorKey?: string | undefined;
   readonly workspaceRoot?: string | undefined;
-}
-
-function isElevatedToolCardSurface(entry: TimelineWorkEntry): boolean {
-  const item = entry.projectedItem?.item ?? entry.structuredPayload;
-  if (item?.type === "file_change" || item?.type === "command_execution") return true;
-  if (item?.type === "dynamic_tool") {
-    const name = (item.toolName ?? "").toLowerCase();
-    return (
-      name === "exec" ||
-      name.endsWith("__exec") ||
-      name.includes("code-engine") ||
-      name.includes("code_engine")
-    );
-  }
-  return false;
 }
 
 function ToolCardChevron({ expanded, wrapLabel }: { expanded: boolean; wrapLabel: boolean }) {

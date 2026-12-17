@@ -131,12 +131,18 @@ export function canToolCardExpand(
     options.workspaceRoot,
   );
 
-  if (isCodeEngineToolCardEntry(entry) && payload?.type === "dynamic_tool") {
-    const ptc = payload.metadata?.ptc;
+  if (isCodeEngineToolCardEntry(entry)) {
+    const metadata =
+      item?.type === "dynamic_tool"
+        ? (item.metadata ?? (payload?.type === "dynamic_tool" ? payload.metadata : undefined))
+        : payload?.type === "dynamic_tool"
+          ? payload.metadata
+          : undefined;
+    const ptc = metadata?.ptc;
     const traces =
       typeof ptc === "object" && ptc !== null
         ? (ptc as Readonly<Record<string, unknown>>).traces
-        : payload.metadata?.toolCalls;
+        : metadata?.toolCalls;
     if (Array.isArray(traces) && traces.length > 0) return true;
   }
   if (item !== undefined && inspectorRepeatsLabel(item, options.target)) {
@@ -226,12 +232,26 @@ export function deriveTimelineToolCardModel({
 }
 
 export function isCodeEngineToolCardEntry(entry: TimelineWorkEntry): boolean {
+  const item = entry.projectedItem?.item;
   const payload = entry.structuredPayload;
-  const driver = payload?.nativeItemRef?.driver ?? entry.projectedItem?.item.nativeItemRef?.driver;
-  return (
-    payload?.type === "dynamic_tool" &&
-    (isCodeEngineExecTool(payload.toolName, driver) || isJavaScriptReplTool(payload.toolName))
-  );
+  const tool =
+    item?.type === "dynamic_tool" ? item : payload?.type === "dynamic_tool" ? payload : null;
+  if (!tool) return false;
+  const driver =
+    tool.nativeItemRef?.driver ?? payload?.nativeItemRef?.driver ?? item?.nativeItemRef?.driver;
+  return isCodeEngineExecTool(tool.toolName, driver) || isJavaScriptReplTool(tool.toolName);
+}
+
+export function isElevatedToolCardSurface(entry: TimelineWorkEntry): boolean {
+  const item = entry.projectedItem?.item ?? entry.structuredPayload;
+  if (item?.type === "file_change" || item?.type === "command_execution") return true;
+  if (item?.type === "dynamic_tool") {
+    const driver = item.nativeItemRef?.driver ?? entry.structuredPayload?.nativeItemRef?.driver;
+    if (isCodeEngineExecTool(item.toolName, driver)) return true;
+    const name = (item.toolName ?? "").toLowerCase();
+    return name === "exec" || name.endsWith("__exec");
+  }
+  return false;
 }
 
 export function isShellToolCardEntry(entry: TimelineWorkEntry): boolean {
