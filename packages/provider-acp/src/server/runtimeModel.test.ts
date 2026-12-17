@@ -1659,4 +1659,69 @@ describe("extractMcpToolCallIdentity", () => {
       tool: "docs",
     });
   });
+
+  it("preserves leading code-engine PTC trace headers when bounding oversized content and rawOutput", () => {
+    const traceId = "abcdef0123456789";
+    const header = `[ptc ok | 3 host ops | 145ms | trace:${traceId}]`;
+    const marker = "[Earlier output truncated]\n\n";
+    const tailSentinel = "TAIL_SENTINEL_VALUE";
+    const oversized = `${header}\n\nResult:\n${"z".repeat(9_400)}${tailSentinel}`;
+
+    // Single oversized text block + rawOutput.output
+    const single = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "ce-single",
+        kind: "execute",
+        status: "completed",
+        rawOutput: { output: oversized },
+        content: [{ type: "content", content: { type: "text", text: oversized } }],
+      },
+    });
+    const singleEvent = single.events[0];
+    if (singleEvent?._tag !== "ToolCallUpdated") {
+      throw new Error("expected ToolCallUpdated");
+    }
+    const rawOutText = (singleEvent.toolCall.data.rawOutput as { readonly output: string }).output;
+    const singleContentText = (
+      singleEvent.toolCall.data.content as ReadonlyArray<{
+        readonly content: { readonly text: string };
+      }>
+    )[0]!.content.text;
+    expect(rawOutText.startsWith(`${header}\n${marker}`)).toBe(true);
+    expect(rawOutText.length).toBeLessThanOrEqual(8_000 + marker.length);
+    expect(rawOutText.endsWith(tailSentinel)).toBe(true);
+    expect(singleContentText).toBe(rawOutText);
+
+    // Multi-block content where the header lives in block 0 and overflow happens in block 1
+    const multi = parseSessionUpdateEvent({
+      sessionId: "session-1",
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "ce-multi",
+        kind: "execute",
+        status: "completed",
+        content: [
+          { type: "content", content: { type: "text", text: header } },
+          {
+            type: "content",
+            content: { type: "text", text: `${"m".repeat(9_200)}${tailSentinel}` },
+          },
+        ],
+      },
+    });
+    const multiEvent = multi.events[0];
+    if (multiEvent?._tag !== "ToolCallUpdated") {
+      throw new Error("expected ToolCallUpdated");
+    }
+    const multiContentText = (
+      multiEvent.toolCall.data.content as ReadonlyArray<{
+        readonly content: { readonly text: string };
+      }>
+    )[0]!.content.text;
+    expect(multiContentText.startsWith(`${header}\n${marker}`)).toBe(true);
+    expect(multiContentText.length).toBeLessThanOrEqual(8_000 + marker.length);
+    expect(multiContentText.endsWith(tailSentinel)).toBe(true);
+  });
 });

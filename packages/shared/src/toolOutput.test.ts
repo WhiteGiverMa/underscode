@@ -6,9 +6,12 @@ import {
   compactT3McpToolOutput,
   extractCodeEnginePtcMetadata,
   extractCodeEngineTraceId,
+  extractLeadingPtcHeaderLine,
   extractMcpToolResultMeta,
+  formatRetainedTail,
   mcpToolResultOutput,
   parsePtcTelemetryHeader,
+  retainTailPreservingPtcHeader,
   SEND_TO_USER_MAX_LENGTH,
   sentMessageFromToolItem,
   toolOutputImages,
@@ -191,6 +194,54 @@ describe("extractCodeEnginePtcMetadata", () => {
       header.replace("7ms", "7\nms"),
     ])
       expect(extractCodeEngineTraceId(text)).toBeUndefined();
+  });
+
+  it("preserves leading code-engine PTC headers across tail truncation and layered re-bounding", () => {
+    const marker = "[Earlier output truncated]\n\n";
+    const id = "0123456789abcdef";
+    const okHeader = `[ptc ok | 4 host ops | 262ms | trace:${id}]`;
+    const errHeader = `[ptc runtime error | 2 ops | 7ms | trace:${id} | truncated; 128 bytes omitted]`;
+    const wsHeader = `[ptc workspace error | trace:${id}]`;
+    const telemetryHeader = "[ptc ok | 4 host ops | 545ms]";
+
+    expect(extractLeadingPtcHeaderLine(`${okHeader}\n\nResult:\nok`)).toBe(okHeader);
+    expect(extractLeadingPtcHeaderLine(`${errHeader}\nENOENT`)).toBe(errHeader);
+    expect(extractLeadingPtcHeaderLine(`${wsHeader}\nmissing cwd`)).toBe(wsHeader);
+    expect(extractLeadingPtcHeaderLine(`${telemetryHeader}\nbody`)).toBe(telemetryHeader);
+    expect(extractLeadingPtcHeaderLine("[ptc not a header]\nbody")).toBeUndefined();
+    expect(extractLeadingPtcHeaderLine(` ${okHeader}\nbody`)).toBeUndefined();
+    expect(
+      extractLeadingPtcHeaderLine(`[ptc ok | ${"x".repeat(600)} | trace:${id}]\nbody`),
+    ).toBeUndefined();
+
+    const tailSentinel = "FINAL_LINE_SENTINEL";
+    const oversized = `${okHeader}\n\nResult:\n${"a".repeat(9_400)}${tailSentinel}`;
+    const first = retainTailPreservingPtcHeader(oversized, 8_000, marker);
+    expect(first).toBeDefined();
+    const bounded = formatRetainedTail(first!, marker);
+    expect(bounded.length).toBeLessThanOrEqual(8_000 + marker.length);
+    expect(bounded.startsWith(`${okHeader}\n${marker}`)).toBe(true);
+    expect(bounded.endsWith(tailSentinel)).toBe(true);
+    expect(extractCodeEngineTraceId(bounded)).toBe(id);
+
+    // Same limit is strictly idempotent.
+    expect(retainTailPreservingPtcHeader(bounded, 8_000, marker)).toBeUndefined();
+
+    // Tighter downstream limit keeps the header once without duplicating the truncation marker.
+    const tightened = retainTailPreservingPtcHeader(bounded, 4_000, marker);
+    expect(tightened).toBeDefined();
+    const rebounded = formatRetainedTail(tightened!, marker);
+    expect(rebounded.length).toBeLessThanOrEqual(4_000 + marker.length);
+    expect(rebounded.startsWith(`${okHeader}\n${marker}`)).toBe(true);
+    expect(rebounded.split(marker)).toHaveLength(2);
+    expect(rebounded.endsWith(tailSentinel)).toBe(true);
+    expect(extractCodeEngineTraceId(rebounded)).toBe(id);
+
+    // Tiny limit smaller than the header falls back to bounded tail without overflowing.
+    const tiny = retainTailPreservingPtcHeader(oversized, 20, marker);
+    expect(tiny).toBeDefined();
+    expect(tiny?.header).toBeUndefined();
+    expect(formatRetainedTail(tiny!, marker).length).toBeLessThanOrEqual(20 + marker.length);
   });
 
   it("keeps safe operation fields and omission counts when compacting a private trace", () => {

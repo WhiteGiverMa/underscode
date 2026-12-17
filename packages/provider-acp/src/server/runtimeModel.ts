@@ -11,6 +11,11 @@ import {
   deriveToolActivityPresentation,
   mergeToolActivityData,
 } from "@t3tools/shared/toolActivity";
+import {
+  formatRetainedTail,
+  retainTailPreservingPtcHeader,
+  type RetainedTailResult,
+} from "@t3tools/shared/toolOutput";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import {
   acpChangedPathsOfToolCall,
@@ -659,21 +664,19 @@ const TOOL_CALL_CONTENT_MAX_CHARS = 8_000;
 const TOOL_CALL_CONTENT_TRUNCATION_MARKER = "[Earlier output truncated]\n\n";
 
 /** The tail to keep, or undefined when the text fits or an adapter already bounded it. */
-function retainedToolCallOutputTail(text: string): string | undefined {
-  if (
-    text.length <= TOOL_CALL_CONTENT_MAX_CHARS ||
-    (text.startsWith(TOOL_CALL_CONTENT_TRUNCATION_MARKER) &&
-      text.length <= TOOL_CALL_CONTENT_MAX_CHARS + TOOL_CALL_CONTENT_TRUNCATION_MARKER.length)
-  ) {
-    return undefined;
-  }
-  // A tail starting inside a surrogate pair is invalid Unicode.
-  return text.slice(-TOOL_CALL_CONTENT_MAX_CHARS).replace(/^[\uDC00-\uDFFF]/u, "");
+function retainedToolCallOutputTail(text: string): RetainedTailResult | undefined {
+  return retainTailPreservingPtcHeader(
+    text,
+    TOOL_CALL_CONTENT_MAX_CHARS,
+    TOOL_CALL_CONTENT_TRUNCATION_MARKER,
+  );
 }
 
 function boundToolCallOutputText(text: string): string {
-  const tail = retainedToolCallOutputTail(text);
-  return tail === undefined ? text : `${TOOL_CALL_CONTENT_TRUNCATION_MARKER}${tail}`;
+  const retained = retainedToolCallOutputTail(text);
+  return retained === undefined
+    ? text
+    : formatRetainedTail(retained, TOOL_CALL_CONTENT_TRUNCATION_MARKER);
 }
 
 const RAW_OUTPUT_TEXT_FIELDS = ["content", "stdout", "stderr", "output"] as const;
@@ -688,8 +691,11 @@ function boundToolCallRawOutput(rawOutput: unknown): unknown {
   for (const field of RAW_OUTPUT_TEXT_FIELDS) {
     const value = rawOutput[field];
     if (typeof value === "string" && value.length > TOOL_CALL_CONTENT_MAX_CHARS) {
-      bounded[field] = boundToolCallOutputText(value);
-      changed = true;
+      const next = boundToolCallOutputText(value);
+      if (next !== value) {
+        bounded[field] = next;
+        changed = true;
+      }
     }
   }
   return changed ? bounded : rawOutput;
@@ -716,13 +722,17 @@ function boundToolCallContentEntries(
     if (text === undefined || text.length <= TOOL_CALL_CONTENT_MAX_CHARS) {
       return entry;
     }
-    changed = true;
     const trimmed = text.trim();
+    const next = boundToolCallOutputText(trimmed.length > 0 ? trimmed : text);
+    if (next === text) {
+      return entry;
+    }
+    changed = true;
     return {
       type: "content",
       content: {
         type: "text",
-        text: boundToolCallOutputText(trimmed.length > 0 ? trimmed : text),
+        text: next,
       },
     } as const;
   });
@@ -746,20 +756,25 @@ function extractTextContentFromToolCallContent(
     return { text: undefined, content: boundToolCallContentEntries(content) };
   }
   const joined = chunks.join("\n");
-  const tail = retainedToolCallOutputTail(joined);
-  if (tail === undefined) {
+  const retained = retainedToolCallOutputTail(joined);
+  if (retained === undefined) {
     return { text: joined, content: boundToolCallContentEntries(content) };
   }
   return {
-    text: `${TOOL_CALL_CONTENT_TRUNCATION_MARKER}${tail}`,
-    content: distributeRetainedTailAcrossContent(content, tail),
+    text: formatRetainedTail(retained, TOOL_CALL_CONTENT_TRUNCATION_MARKER),
+    content: distributeRetainedTailAcrossContent(content, retained),
   };
 }
 
 function distributeRetainedTailAcrossContent(
   content: ReadonlyArray<EffectAcpSchema.ToolCallContent>,
-  tail: string,
+  retained: RetainedTailResult,
 ): ReadonlyArray<EffectAcpSchema.ToolCallContent> {
+  const { tail, header } = retained;
+  const prefix =
+    header !== undefined
+      ? `${header}\n${TOOL_CALL_CONTENT_TRUNCATION_MARKER}`
+      : TOOL_CALL_CONTENT_TRUNCATION_MARKER;
   const textRanges: Array<
     | {
         readonly start: number;
@@ -801,7 +816,7 @@ function distributeRetainedTailAcrossContent(
     }
     let piece = range.text.slice(overlapStart - range.start, overlapEnd - range.start);
     if (markerPending) {
-      piece = `${TOOL_CALL_CONTENT_TRUNCATION_MARKER}${piece}`;
+      piece = `${prefix}${piece}`;
       markerPending = false;
     }
     return [{ type: "content", content: { type: "text", text: piece } } as const];
