@@ -12,7 +12,7 @@ import { render } from "../../../test/render";
 import { makeStreamingTimelineFixture, entriesFromVisibleTurnItems } from "../../test-fixtures";
 import { codeEngineToolCardRenderer } from "./CodeEngineToolCard";
 import { shellToolCardRenderer } from "./ShellToolCard";
-import { TimelineToolCard } from "./TimelineToolCard";
+import { TimelineToolCard, ToolCardGroup } from "./TimelineToolCard";
 import {
   TimelineRowCtx,
   type TimelineRowSharedState,
@@ -423,5 +423,76 @@ describe("ToolCards", () => {
       );
     });
     expect(screen.getByRole("button", { name: "Output 6 lines" })).toBeTruthy();
+  });
+
+  it("indents WorkLogList only for regular non-flat ToolCardGroup, leaving compact and flatActivityBlock flush", async () => {
+    const fixture = makeStreamingTimelineFixture();
+    const entries = [
+      workEntry({
+        ...fixture.base("group-indent-1", fixture.runId, 1),
+        type: "dynamic_tool",
+        toolName: "read_file",
+        input: { path: "a.ts" },
+        output: "const a = 1;",
+      }),
+      workEntry({
+        ...fixture.base("group-indent-2", fixture.runId, 2),
+        type: "dynamic_tool",
+        toolName: "read_file",
+        input: { path: "b.ts" },
+        output: "const b = 2;",
+      }),
+    ];
+
+    await using compactScreen = await render(
+      <TimelineRowCtx value={ROW_CONTEXT}>
+        <ToolCardGroup
+          id="compact-group"
+          entries={entries}
+          summary="Tool calls"
+          density="compact"
+        />
+      </TimelineRowCtx>,
+      { router: false },
+    );
+    const compactList = compactScreen.container.querySelector<HTMLElement>(
+      '[data-tool-card-group="compact-group"] > div',
+    )!;
+    expect(window.getComputedStyle(compactList).paddingInlineStart).toBe("0px");
+
+    await using regularScreen = await render(
+      <TimelineRowCtx value={ROW_CONTEXT}>
+        <ToolCardGroup
+          id="regular-group"
+          entries={entries}
+          summary="Tool calls"
+          density="regular"
+        />
+      </TimelineRowCtx>,
+      { router: false },
+    );
+    const regularList = regularScreen.container.querySelector<HTMLElement>(
+      '[data-tool-card-group="regular-group"] > div',
+    )!;
+    expect(window.getComputedStyle(regularList).paddingInlineStart).toBe("16px");
+
+    await using flatScreen = await render(
+      <TimelineRowCtx value={ROW_CONTEXT}>
+        <ToolCardGroup
+          id="flat-group"
+          entries={entries}
+          summary="Tool calls"
+          density="regular"
+          flatActivityBlock
+        />
+      </TimelineRowCtx>,
+      { router: false },
+    );
+    const flatOuter = flatScreen.container.querySelector<HTMLElement>(
+      "[data-commentary-activity-block]",
+    )!;
+    const flatList = flatOuter.firstElementChild as HTMLElement;
+    expect(window.getComputedStyle(flatOuter).paddingInlineStart).toBe("8px");
+    expect(window.getComputedStyle(flatList).paddingInlineStart).toBe("0px");
   });
 });

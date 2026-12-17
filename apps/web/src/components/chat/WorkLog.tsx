@@ -24,10 +24,16 @@ export function WorkLogBlock({
   return <div className={continues ? "pb-0" : "pb-1"}>{children}</div>;
 }
 
-export function WorkLogList({ children }: { children: ReactNode }) {
+export function WorkLogList({
+  indent = true,
+  children,
+}: {
+  indent?: boolean | undefined;
+  children: ReactNode;
+}) {
   return (
     <GroupedRows value>
-      <div className="flex min-w-0 flex-col ps-4">{children}</div>
+      <div className={cn("flex min-w-0 flex-col", indent && "ps-4")}>{children}</div>
     </GroupedRows>
   );
 }
