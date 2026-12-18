@@ -269,10 +269,10 @@ it("renders By-account monochrome cards with single-weight $XX/$YY capacity, zer
   await expect.element(screen.getByText("Togawa Sakiko")).toBeVisible();
   await expect.element(screen.getByText("Agy Team")).toBeVisible();
 
-  // Calibrated inline $XX/$YY capacity renders as a unified single-weight monochrome string in column 4 (including 3-digit Ultra pairs).
-  await expect.element(screen.getByText("$71/$112")).toBeVisible();
-  await expect.element(screen.getByText("$229/$267")).toBeVisible();
-  await expect.element(screen.getByText("$17/$17")).toBeVisible();
+  // Calibrated inline $XX/$YY always renders current-cycle consumed USD over estimated 100% full USD capacity.
+  await expect.element(screen.getByText("$41/$112")).toBeVisible();
+  await expect.element(screen.getByText("$38/$267")).toBeVisible();
+  await expect.element(screen.getByText("$0/$17")).toBeVisible();
   // Sibling account cards never mix 7d and 24h periods when an account had $0 spend in the past 24h.
   expect(screen.container.textContent).not.toContain("7d $39.82");
   expect(screen.container.textContent).toContain("24h $0.00");

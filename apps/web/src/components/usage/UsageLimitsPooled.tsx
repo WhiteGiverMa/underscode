@@ -116,10 +116,7 @@ interface WindowUsdParts {
   readonly combined: string;
 }
 
-function resolveWindowUsdParts(
-  window: ServerProviderUsageWindow,
-  showUsed: boolean,
-): WindowUsdParts | null {
+function resolveWindowUsdParts(window: ServerProviderUsageWindow): WindowUsdParts | null {
   if (
     window.estimatedFullUsd === undefined ||
     !Number.isFinite(window.estimatedFullUsd) ||
@@ -131,15 +128,17 @@ function resolveWindowUsdParts(
   const remainingUsd =
     window.estimatedRemainingUsd !== undefined && Number.isFinite(window.estimatedRemainingUsd)
       ? Math.max(0, Math.min(fullUsd, window.estimatedRemainingUsd))
-      : (fullUsd * remainingPercent(window)) / 100;
-  const activeUsd = showUsed ? Math.max(0, fullUsd - remainingUsd) : remainingUsd;
-  const numerator = formatQuotaUsdShort(activeUsd);
+      : window.remainingFraction !== undefined && Number.isFinite(window.remainingFraction)
+        ? fullUsd * Math.max(0, Math.min(1, window.remainingFraction))
+        : (fullUsd * remainingPercent(window)) / 100;
+  const usedUsd = Math.max(0, fullUsd - remainingUsd);
+  const numerator = formatQuotaUsdShort(usedUsd);
   const denominator = formatQuotaUsdShort(fullUsd);
   return { numerator, denominator, combined: `${numerator}/${denominator}` };
 }
 
-function formatWindowUsdPair(window: ServerProviderUsageWindow, showUsed: boolean): string | null {
-  return resolveWindowUsdParts(window, showUsed)?.combined ?? null;
+function formatWindowUsdPair(window: ServerProviderUsageWindow): string | null {
+  return resolveWindowUsdParts(window)?.combined ?? null;
 }
 
 function accountWindowShortLabel(
@@ -293,7 +292,7 @@ function AccountWindowSegment({
   const gt = useGT();
   const remaining = remainingPercent(window);
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
-  const usdPair = formatWindowUsdPair(window, showUsed);
+  const usdPair = formatWindowUsdPair(window);
 
   const countdown = resetCountdown(window, now);
   let resetText = "";
@@ -392,7 +391,7 @@ function PooledWindowSegment({
   const displayed = usageLimitDisplayPercent(remaining, showUsed);
   const timeLeft = paceRemainingPercent(window, now);
   const pacePosition = timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed);
-  const usdPair = formatWindowUsdPair(window, showUsed);
+  const usdPair = formatWindowUsdPair(window);
   const refillIn = usdPair === null ? formatResetsIn(window, now, m, "refill") : null;
   const rootStyle = segmentRootStyle(color, gridColumn);
 
@@ -632,7 +631,7 @@ function AccountPoolCard({
             const remaining = remainingPercent(window);
             const displayed = usageLimitDisplayPercent(remaining, showUsed);
             const resetsIn = formatResetsIn(window, now, m);
-            const usdPair = formatWindowUsdPair(window, showUsed);
+            const usdPair = formatWindowUsdPair(window);
             const ariaLabel = [
               showUsed
                 ? gt`${{ name: shortLabel }}: ${{ used: displayed }}% used`
@@ -751,7 +750,7 @@ function PoolBar({
             const remaining = remainingPercent(window);
             const displayed = usageLimitDisplayPercent(remaining, showUsed);
             const resetsIn = formatResetsIn(window, now, m);
-            const usdPair = formatWindowUsdPair(window, showUsed);
+            const usdPair = formatWindowUsdPair(window);
             const credits = account.limits.resetCredits?.availableCount ?? 0;
             const name = accountDisplayTitle(account);
             const ariaLabel = [
