@@ -9,6 +9,7 @@ import * as EffectAcpSchemaV1 from "effect-acp/schema-v1";
 import {
   codeEngineToolIdentity,
   deriveToolActivityPresentation,
+  isCodeEngineExecTool,
   mergeToolActivityData,
 } from "@t3tools/shared/toolActivity";
 import {
@@ -1218,9 +1219,28 @@ export function extractMcpToolCallIdentity(
   const proxiedTool = typeof rawInput?.ToolName === "string" ? rawInput.ToolName.trim() : "";
   if (proxiedServer.length > 0 && proxiedTool.length > 0) {
     const input = isRecord(rawInput?.Arguments) ? rawInput.Arguments : undefined;
+    const outerToolSummary =
+      typeof rawInput?.toolSummary === "string" && rawInput.toolSummary.trim().length > 0
+        ? rawInput.toolSummary
+        : undefined;
+    const innerToolSummary =
+      typeof input?.toolSummary === "string" && input.toolSummary.trim().length > 0
+        ? input.toolSummary
+        : undefined;
+    const resolvedInput =
+      input !== undefined &&
+      outerToolSummary !== undefined &&
+      innerToolSummary === undefined &&
+      isCodeEngineExecTool(`${proxiedServer}.${proxiedTool}`)
+        ? { ...input, toolSummary: outerToolSummary }
+        : input;
     return unwrapT3ToolCallProxy(
-      { server: proxiedServer, tool: proxiedTool, ...(input === undefined ? {} : { input }) },
-      input,
+      {
+        server: proxiedServer,
+        tool: proxiedTool,
+        ...(resolvedInput === undefined ? {} : { input: resolvedInput }),
+      },
+      resolvedInput,
     );
   }
   // Kiro names the server in `_meta.kiro.serverName` and the call in `rawInput.tool_id`

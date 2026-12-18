@@ -138,4 +138,114 @@ describe("toolActivity", () => {
     expect(dynamicToolTitle("execute", {}, "execute", undefined, "opencode")).toBe("Execute");
     expect(dynamicToolTitle("execute", { code: "return 1;" }, "execute")).toBeUndefined();
   });
+
+  it("applies full code-engine exec title priority with toolSummary fallback and nested Arguments", () => {
+    // 1. input.title beats comment, toolSummary, code, and retainedTitle
+    expect(
+      dynamicToolTitle(
+        "code-engine.exec",
+        {
+          title: "  Inspect build config  ",
+          code: "// comment intent\nconst cfg = fs.read('package.json');",
+          toolSummary: "Read build config",
+        },
+        "retained fallback",
+      ),
+    ).toBe("Inspect build config");
+
+    // 2. Leading // comment beats toolSummary and non-comment code
+    expect(
+      dynamicToolTitle(
+        "code-engine.exec",
+        {
+          title: "   ",
+          code: "\n  //   Compare   git revisions  \nconst diff = await git.diff();",
+          toolSummary: "Compare revisions via summary",
+        },
+        "retained fallback",
+      ),
+    ).toBe("Compare git revisions");
+
+    // 3. toolSummary beats non-comment first line and handles empty // comment / missing code / multiline / truncation
+    expect(
+      dynamicToolTitle(
+        "code-engine.exec",
+        {
+          code: "const files = await search.glob('**/*.ts');\nreturn files.length;",
+          toolSummary: "  List   TypeScript\nfiles  ",
+        },
+        "retained fallback",
+      ),
+    ).toBe("List TypeScript files");
+    expect(
+      dynamicToolTitle("code-engine.exec", {
+        code: "//   \nconst x = 1;",
+        toolSummary: "Check repository state",
+      }),
+    ).toBe("Check repository state");
+    expect(
+      dynamicToolTitle("code-engine.exec", {
+        toolSummary: "Summarize open branches",
+      }),
+    ).toBe("Summarize open branches");
+    const longSummary = `${"a".repeat(130)} tail`;
+    expect(
+      dynamicToolTitle("code-engine.exec", {
+        code: "return 1;",
+        toolSummary: longSummary,
+      }),
+    ).toBe(`${"a".repeat(119)}…`);
+
+    // 4. Non-comment first line beats retainedTitle when toolSummary is absent or blank
+    expect(
+      dynamicToolTitle(
+        "code-engine.exec",
+        {
+          code: "\n  const   status = await git.status();\nreturn status;",
+          toolSummary: "  \n\t ",
+        },
+        "retained fallback",
+      ),
+    ).toBe("const status = await git.status();");
+
+    // 5. retainedTitle / toolName fallback when no title, comment, toolSummary, or code
+    expect(dynamicToolTitle("code-engine.exec", { toolSummary: "   " }, "Custom retained")).toBe(
+      "Custom retained",
+    );
+    expect(dynamicToolTitle("code-engine.exec", { code: "//   " }, "exec")).toBe(
+      "code-engine.exec",
+    );
+
+    // Nested Arguments / arguments shapes (e.g. Antigravity call_mcp_tool or wrapper payloads)
+    expect(
+      dynamicToolTitle("code-engine.exec", {
+        ServerName: "code-engine",
+        ToolName: "exec",
+        Arguments: { code: "const n = 1;\nreturn n;" },
+        toolSummary: "Check nested Arguments summary",
+      }),
+    ).toBe("Check nested Arguments summary");
+    expect(
+      dynamicToolTitle("code-engine.exec", {
+        Arguments: { code: "// Nested comment\nreturn 1;" },
+        toolSummary: "Outer summary",
+      }),
+    ).toBe("Nested comment");
+    expect(
+      dynamicToolTitle("code-engine.exec", {
+        Arguments: { title: "Nested explicit title", code: "// Nested comment\nreturn 1;" },
+        toolSummary: "Outer summary",
+      }),
+    ).toBe("Nested explicit title");
+    expect(
+      dynamicToolTitle("code-engine.exec", {
+        arguments: { code: "return 42;", toolSummary: "Inner arguments summary" },
+      }),
+    ).toBe("Inner arguments summary");
+    expect(
+      dynamicToolTitle("code-engine.exec", {
+        Arguments: { code: "return 42;" },
+      }),
+    ).toBe("return 42;");
+  });
 });

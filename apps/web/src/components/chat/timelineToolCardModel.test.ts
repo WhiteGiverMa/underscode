@@ -258,4 +258,49 @@ describe("timeline tool card model", () => {
     expect(isCodeEngineToolCardEntry(otherDriverEntry)).toBe(false);
     expect(isElevatedToolCardSurface(otherDriverEntry)).toBe(false);
   });
+
+  it("uses toolSummary fallback for code-engine exec labels in both regular and compact densities", () => {
+    const summaryFallbackPayload = {
+      type: "dynamic_tool",
+      toolName: "code-engine.exec",
+      title: "Run mcp_code-engine_exec",
+      input: {
+        code: "const res = await fs.read('package.json');\nreturn res;",
+        toolSummary: "Read package manifest",
+      },
+    } as unknown as TimelineWorkEntry["structuredPayload"];
+    const summaryEntry = entry({
+      structuredPayload: summaryFallbackPayload,
+      projectedItem: {
+        item: summaryFallbackPayload,
+      } as unknown as TimelineWorkEntry["projectedItem"],
+    });
+    expect(deriveTimelineToolCardModel({ entry: summaryEntry, density: "regular" }).label).toBe(
+      "Read package manifest",
+    );
+    expect(deriveTimelineToolCardModel({ entry: summaryEntry, density: "compact" }).label).toBe(
+      "Read package manifest",
+    );
+
+    const commentWinsPayload = {
+      type: "dynamic_tool",
+      toolName: "code-engine.exec",
+      input: {
+        code: "// Inspect package manifest\nconst res = await fs.read('package.json');",
+        toolSummary: "Read package manifest",
+      },
+    } as unknown as TimelineWorkEntry["structuredPayload"];
+    const commentEntry = entry({
+      structuredPayload: commentWinsPayload,
+      projectedItem: {
+        item: commentWinsPayload,
+      } as unknown as TimelineWorkEntry["projectedItem"],
+    });
+    expect(deriveTimelineToolCardModel({ entry: commentEntry, density: "regular" }).label).toBe(
+      "Inspect package manifest",
+    );
+    expect(deriveTimelineToolCardModel({ entry: commentEntry, density: "compact" }).label).toBe(
+      "Inspect package manifest",
+    );
+  });
 });
