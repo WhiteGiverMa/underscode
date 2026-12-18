@@ -1610,6 +1610,71 @@ describe("extractMcpToolCallIdentity", () => {
     });
   });
 
+  it("preserves outer toolSummary on unwrapped input when Antigravity routes code-engine exec via call_mcp_tool", () => {
+    const outerSummaryCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-mcp-ce-1",
+      kind: "execute",
+      title: "MCP Tool exec",
+      status: "completed",
+      rawInput: {
+        ServerName: "code-engine",
+        ToolName: "exec",
+        Arguments: { code: "const n = 1;\nreturn n;" },
+        toolSummary: "Check current build status",
+      },
+    });
+    expect(extractMcpToolCallIdentity(outerSummaryCall)).toEqual({
+      server: "code-engine",
+      tool: "exec",
+      input: {
+        code: "const n = 1;\nreturn n;",
+        toolSummary: "Check current build status",
+      },
+    });
+
+    const innerSummaryCall = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-mcp-ce-2",
+      kind: "execute",
+      title: "MCP Tool exec",
+      status: "completed",
+      rawInput: {
+        ServerName: "code-engine",
+        ToolName: "exec",
+        Arguments: { code: "return 2;", toolSummary: "Inner summary wins" },
+        toolSummary: "Outer summary ignored",
+      },
+    });
+    expect(extractMcpToolCallIdentity(innerSummaryCall)).toEqual({
+      server: "code-engine",
+      tool: "exec",
+      input: {
+        code: "return 2;",
+        toolSummary: "Inner summary wins",
+      },
+    });
+
+    const t3CallWithOuterSummary = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "call-mcp-t3-1",
+      kind: "execute",
+      title: "MCP Tool send_to_user",
+      status: "completed",
+      rawInput: {
+        ServerName: "t3-code",
+        ToolName: "send_to_user",
+        Arguments: { message: "Hello" },
+        toolSummary: "Send greeting",
+      },
+    });
+    expect(extractMcpToolCallIdentity(t3CallWithOuterSummary)).toEqual({
+      server: "t3-code",
+      tool: "send_to_user",
+      input: { message: "Hello" },
+    });
+  });
+
   it("recognizes Antigravity eager single-underscore code-engine tool calls", () => {
     const managed = toolCallFromUpdate({
       sessionUpdate: "tool_call",

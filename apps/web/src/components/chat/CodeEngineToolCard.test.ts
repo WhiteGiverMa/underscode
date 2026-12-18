@@ -167,6 +167,17 @@ describe("CodeEngineToolCard metadata", () => {
     expect(codeEngineCodeFromInput({ code: "const answer = 42;", timeoutMs: 1000 })).toBe(
       "const answer = 42;",
     );
+    expect(
+      codeEngineCodeFromInput({
+        Arguments: { code: "const nested = 1;" },
+        toolSummary: "Nested Arguments code",
+      }),
+    ).toBe("const nested = 1;");
+    expect(
+      codeEngineCodeFromInput({
+        arguments: { code: "const lower = 2;" },
+      }),
+    ).toBe("const lower = 2;");
     expect(codeEngineCodeFromInput({})).toBe("");
   });
 

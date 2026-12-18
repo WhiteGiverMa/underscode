@@ -326,6 +326,16 @@ export function codeEngineCodeFromInput(input: unknown): string {
   if (isRecord(input)) {
     const code = typeof input.code === "string" && input.code.trim().length > 0 ? input.code : null;
     if (code) return code;
+    const nested = isRecord(input.Arguments)
+      ? input.Arguments
+      : isRecord(input.arguments)
+        ? input.arguments
+        : null;
+    const nestedCode =
+      nested && typeof nested.code === "string" && nested.code.trim().length > 0
+        ? nested.code
+        : null;
+    if (nestedCode) return nestedCode;
   }
   if (input === undefined || input === null) return "";
   if (isRecord(input) && Object.keys(input).length === 0) return "";

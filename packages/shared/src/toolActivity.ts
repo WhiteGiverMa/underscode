@@ -163,6 +163,29 @@ export type DynamicToolTitle =
   | { readonly kind: "run-javascript" }
   | { readonly kind: "skill"; readonly name: string };
 
+function normalizeToolTitlePreview(value: string): string | undefined {
+  const normalized = value.trim().replace(/\s+/gu, " ");
+  return normalized.length > 0 ? normalized.replace(/^(.{119}).{2,}$/u, "$1…") : undefined;
+}
+
+function codeEngineExecInputFields(input: unknown): {
+  readonly title: string | undefined;
+  readonly code: string | undefined;
+  readonly toolSummary: string | undefined;
+} {
+  const record = asRecord(input);
+  const nested = asRecord(record?.Arguments) ?? asRecord(record?.arguments);
+  const title = asTrimmedString(record?.title) ?? asTrimmedString(nested?.title);
+  const code =
+    typeof record?.code === "string" && record.code.trim().length > 0
+      ? record.code
+      : typeof nested?.code === "string" && nested.code.trim().length > 0
+        ? nested.code
+        : undefined;
+  const toolSummary = asTrimmedString(record?.toolSummary) ?? asTrimmedString(nested?.toolSummary);
+  return { title, code, toolSummary };
+}
+
 export function describeDynamicToolTitle(
   toolName: string | null | undefined,
   input: unknown,
@@ -171,16 +194,22 @@ export function describeDynamicToolTitle(
   driver?: string | null,
 ): DynamicToolTitle | undefined {
   if (toolName && isCodeEngineExecTool(toolName, driver)) {
-    const record = asRecord(input);
-    const intent = asTrimmedString(record?.title);
+    const { title: intent, code, toolSummary } = codeEngineExecInputFields(input);
     if (intent) return { kind: "title", title: intent };
-    const firstLine =
-      typeof record?.code === "string" ? /\S[^\r\n]*/u.exec(record.code)?.[0] : undefined;
-    const preview = firstLine
-      ?.replace(/^\/\/\s*/u, "")
-      .trim()
-      .replace(/\s+/gu, " ");
-    if (preview) return { kind: "title", title: preview.replace(/^(.{119}).{2,}$/u, "$1…") };
+    const firstLine = code !== undefined ? /\S[^\r\n]*/u.exec(code)?.[0] : undefined;
+    const isLineComment = firstLine?.startsWith("//") ?? false;
+    if (isLineComment && firstLine !== undefined) {
+      const commentPreview = normalizeToolTitlePreview(firstLine.replace(/^\/\/\s*/u, ""));
+      if (commentPreview) return { kind: "title", title: commentPreview };
+    }
+    if (toolSummary) {
+      const summaryPreview = normalizeToolTitlePreview(toolSummary);
+      if (summaryPreview) return { kind: "title", title: summaryPreview };
+    }
+    if (!isLineComment && firstLine !== undefined) {
+      const codePreview = normalizeToolTitlePreview(firstLine);
+      if (codePreview) return { kind: "title", title: codePreview };
+    }
     const retained = asTrimmedString(retainedTitle);
     const retainedLower = retained?.toLowerCase();
     const fallbackTitle = isOpenCodeCodeModeTool(toolName, driver) ? "Execute" : toolName;
