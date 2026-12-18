@@ -169,18 +169,44 @@ export function parseRateTable(document: unknown): RateTable {
   const table = new Map<string, ModelRate>();
   if (typeof document !== "object" || document === null) return table;
 
+  const aliasLinks = new Map<string, string>();
   for (const [name, raw] of Object.entries(document as Record<string, unknown>)) {
     if (typeof raw !== "object" || raw === null) continue;
-    const entry = raw as LiteLlmEntry;
-    const standard = readTokenRates(entry, "");
-    if (standard === null) continue;
-
     const key = normalizeRateKey(name);
     if (key.length === 0) continue;
+    const entry = raw as LiteLlmEntry;
+    const standard = readTokenRates(entry, "");
+    if (standard === null) {
+      const aliasOf = (raw as Record<string, unknown>)["alias_of"];
+      if (typeof aliasOf === "string") {
+        const targetKey = normalizeRateKey(aliasOf);
+        if (targetKey.length > 0 && targetKey !== key) {
+          aliasLinks.set(key, targetKey);
+        }
+      }
+      continue;
+    }
+
     table.set(key, {
       ...readSpeedRates(entry, standard),
       contextTiers: readContextTiers(entry, standard),
     });
+  }
+
+  for (const [aliasKey, initialTarget] of aliasLinks) {
+    if (table.has(aliasKey)) continue;
+    let cursor: string | undefined = initialTarget;
+    const seen = new Set<string>([aliasKey]);
+    for (let depth = 0; depth < 8 && cursor !== undefined; depth += 1) {
+      const resolved = table.get(cursor);
+      if (resolved !== undefined) {
+        table.set(aliasKey, resolved);
+        break;
+      }
+      if (seen.has(cursor)) break;
+      seen.add(cursor);
+      cursor = aliasLinks.get(cursor);
+    }
   }
 
   const aliasCandidates = new Map<string, { rate: ModelRate | null; firstParty: boolean }>();

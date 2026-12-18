@@ -150,7 +150,7 @@ const decodeRatesCache = Schema.decodeUnknownEffect(Schema.fromJsonString(RatesC
 const encodeRatesCache = Schema.encodeEffect(Schema.fromJsonString(RatesCacheFile));
 
 const PersistedSummaryCacheFile = Schema.Struct({
-  version: Schema.Literal(1),
+  version: Schema.Literal(2),
   contractVersion: Schema.Number,
   scanCacheSize: Schema.Number,
   scanCacheMtimeMs: Schema.Number,
@@ -1265,7 +1265,7 @@ export const make = Effect.gen(function* () {
         }
         if (matchingEntries.length > 0) {
           const payload = {
-            version: 1 as const,
+            version: 2 as const,
             contractVersion: USAGE_CONTRACT_VERSION,
             scanCacheSize: scanStat.size,
             scanCacheMtimeMs: scanStat.mtimeMs,

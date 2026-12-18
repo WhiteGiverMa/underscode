@@ -122,12 +122,12 @@ function makePresentations() {
             id: "gemini-weekly",
             kind: "weekly",
             label: "Weekly",
-            usedPercent: 13,
-            remainingFraction: 0.87,
+            usedPercent: 14,
+            remainingFraction: 0.8562,
             resetsAt: "2026-12-20T01:00:00.000Z",
             windowDurationMins: 10080,
-            estimatedFullUsd: 115,
-            estimatedRemainingUsd: 100.05,
+            estimatedFullUsd: 267.38,
+            estimatedRemainingUsd: 228.93,
           },
           {
             id: "3p-5h",
@@ -228,7 +228,7 @@ function makePresentations() {
     ],
     [
       accountUsageMetricsKey(driver, ProviderInstanceId.make("agy-sakiko")),
-      { spend24hUsd: 14.3, sessions24h: 8, spend5hUsd: 4.5, spend7dUsd: 52.1, sessions7d: 21 },
+      { spend24hUsd: 0, sessions24h: 0, spend5hUsd: 0, spend7dUsd: 39.82, sessions7d: 3 },
     ],
     [
       accountUsageMetricsKey(driver, ProviderInstanceId.make("agy-team")),
@@ -269,9 +269,13 @@ it("renders By-account monochrome cards with single-weight $XX/$YY capacity, zer
   await expect.element(screen.getByText("Togawa Sakiko")).toBeVisible();
   await expect.element(screen.getByText("Agy Team")).toBeVisible();
 
-  // Calibrated inline $XX/$YY capacity renders as a unified single-weight monochrome string in column 4.
+  // Calibrated inline $XX/$YY capacity renders as a unified single-weight monochrome string in column 4 (including 3-digit Ultra pairs).
   await expect.element(screen.getByText("$71/$112")).toBeVisible();
+  await expect.element(screen.getByText("$229/$267")).toBeVisible();
   await expect.element(screen.getByText("$17/$17")).toBeVisible();
+  // Sibling account cards never mix 7d and 24h periods when an account had $0 spend in the past 24h.
+  expect(screen.container.textContent).not.toContain("7d $39.82");
+  expect(screen.container.textContent).toContain("24h $0.00");
 
   // Team empty-bucket account renders as a peer card with compact weekly spend and zero warning alerts.
   await expect.element(screen.getByText("$25")).toBeVisible();

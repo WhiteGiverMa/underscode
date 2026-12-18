@@ -96,7 +96,7 @@ function accountDisplayTitle(account: LimitAccount): string {
   );
 }
 
-export function formatQuotaUsdShort(usd: number): string {
+function formatQuotaUsdShort(usd: number): string {
   const rounded = usd >= 10 ? String(Math.round(usd)) : String(Number(usd.toFixed(1)));
   return `$${rounded}`;
 }
@@ -110,13 +110,13 @@ function formatManagedSegmentUsd(usd: number, weekly: boolean): string {
   return `$${usd.toFixed(2)}`;
 }
 
-export interface WindowUsdParts {
+interface WindowUsdParts {
   readonly numerator: string;
   readonly denominator: string;
   readonly combined: string;
 }
 
-export function resolveWindowUsdParts(
+function resolveWindowUsdParts(
   window: ServerProviderUsageWindow,
   showUsed: boolean,
 ): WindowUsdParts | null {
@@ -138,14 +138,11 @@ export function resolveWindowUsdParts(
   return { numerator, denominator, combined: `${numerator}/${denominator}` };
 }
 
-export function formatWindowUsdPair(
-  window: ServerProviderUsageWindow,
-  showUsed: boolean,
-): string | null {
+function formatWindowUsdPair(window: ServerProviderUsageWindow, showUsed: boolean): string | null {
   return resolveWindowUsdParts(window, showUsed)?.combined ?? null;
 }
 
-export function accountWindowShortLabel(
+function accountWindowShortLabel(
   driver: ServerProvider["driver"],
   window: ServerProviderUsageWindow,
 ): string {
@@ -345,8 +342,8 @@ function AccountWindowSegment({
         className={cn(
           "pointer-events-none relative grid h-full items-center gap-x-1.5 overflow-hidden rounded-md px-2.75 text-xs tabular-nums",
           compactSessionColumn
-            ? "grid-cols-[minmax(0,1fr)_2.35rem_auto_auto] sm:grid-cols-[6.15rem_2.35rem_minmax(0,1fr)_4.1rem]"
-            : "grid-cols-[minmax(0,1fr)_2.35rem_auto_auto] sm:grid-cols-[7.5rem_2.35rem_minmax(0,1fr)_4.1rem]",
+            ? "grid-cols-[minmax(0,1fr)_2.35rem_auto_auto] sm:grid-cols-[6.15rem_2.35rem_minmax(0,1fr)_4.65rem]"
+            : "grid-cols-[minmax(0,1fr)_2.35rem_auto_auto] sm:grid-cols-[7.5rem_2.35rem_minmax(0,1fr)_4.65rem]",
         )}
       >
         <span className="min-w-0 truncate font-normal" style={SEG_NAME_STYLE}>
@@ -495,8 +492,8 @@ function ManagedSpendSegment({
         className={cn(
           "pointer-events-none relative grid h-full items-center gap-x-1.5 overflow-hidden rounded-md px-2.75 text-xs tabular-nums",
           compactSessionColumn
-            ? "grid-cols-[minmax(0,1fr)_2.35rem_auto_auto] sm:grid-cols-[6.15rem_2.35rem_minmax(0,1fr)_4.1rem]"
-            : "grid-cols-[minmax(0,1fr)_2.35rem_auto_auto] sm:grid-cols-[7.5rem_2.35rem_minmax(0,1fr)_4.1rem]",
+            ? "grid-cols-[minmax(0,1fr)_2.35rem_auto_auto] sm:grid-cols-[6.15rem_2.35rem_minmax(0,1fr)_4.65rem]"
+            : "grid-cols-[minmax(0,1fr)_2.35rem_auto_auto] sm:grid-cols-[7.5rem_2.35rem_minmax(0,1fr)_4.65rem]",
         )}
       >
         <span className="min-w-0 truncate font-normal" style={SEG_NAME_STYLE}>
@@ -549,12 +546,9 @@ function AccountPoolCard({
   const spend24hUsd = metrics?.spend24hUsd ?? 0;
   const sessions24h = metrics?.sessions24h ?? 0;
   const spend7dUsd = metrics?.spend7dUsd ?? 0;
-  const sessions7d = metrics?.sessions7d ?? 0;
-  const use7dFallback =
-    spend24hUsd === 0 && sessions24h === 0 && (spend7dUsd > 0 || sessions7d > 0);
-  const periodLabel = use7dFallback ? "7d" : "24h";
-  const periodSpend = use7dFallback ? spend7dUsd : spend24hUsd;
-  const periodSessions = use7dFallback ? sessions7d : sessions24h;
+  const periodLabel = "24h";
+  const periodSpend = spend24hUsd;
+  const periodSessions = sessions24h;
   const formattedPeriodSessions = formatCount(periodSessions, locale);
 
   const subline = hasMetricsSource

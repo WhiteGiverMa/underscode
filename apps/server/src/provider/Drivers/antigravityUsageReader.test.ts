@@ -584,4 +584,94 @@ describe("readAntigravityUsage", () => {
         assert.deepStrictEqual(fromCache, live);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "maps xhigh/low effort variants and new Antigravity model IDs without poisoning learned model maps",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const dir = yield* tempDir;
+        const stamp = protoNumber(1, 1780000000);
+        yield* seedDatabase(path.join(dir, "xhigh-session.db"), (db) =>
+          Effect.gen(function* () {
+            yield* createTables(db);
+            // Named generation in the same ID 1535 as xhigh + bare neon, followed by unnamed step 1535, 1400, and 1556.
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              0,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoText(19, "Gemini 4 Neon (XHigh)"),
+                  ...protoNumber(3, 1535),
+                  ...protoBytes(4, [
+                    ...protoNumber(1, 1535),
+                    ...protoNumber(2, 100),
+                    ...protoText(11, "n-1"),
+                  ]),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+            yield* db.run("INSERT INTO gen_metadata VALUES (?, ?)", [
+              1,
+              new Uint8Array(
+                protoBytes(1, [
+                  ...protoText(19, "gemini-4-neon"),
+                  ...protoNumber(3, 1535),
+                  ...protoBytes(4, [
+                    ...protoNumber(1, 1535),
+                    ...protoNumber(2, 100),
+                    ...protoText(11, "n-2"),
+                  ]),
+                  ...protoBytes(9, protoBytes(4, stamp)),
+                ]),
+              ),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              2,
+              new Uint8Array([
+                ...protoBytes(9, [
+                  ...protoNumber(1, 1535),
+                  ...protoNumber(2, 500),
+                  ...protoText(11, "n-3"),
+                ]),
+                ...protoBytes(8, stamp),
+              ]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              3,
+              new Uint8Array([
+                ...protoBytes(9, [
+                  ...protoNumber(1, 1400),
+                  ...protoNumber(2, 200),
+                  ...protoText(11, "c-low"),
+                ]),
+                ...protoBytes(8, stamp),
+              ]),
+            ]);
+            yield* db.run("INSERT INTO steps VALUES (?, ?)", [
+              4,
+              new Uint8Array([
+                ...protoBytes(9, [
+                  ...protoNumber(1, 1556),
+                  ...protoNumber(2, 300),
+                  ...protoText(11, "h-1"),
+                ]),
+                ...protoBytes(8, stamp),
+              ]),
+            ]);
+          }),
+        );
+
+        const scanned = records(yield* readAntigravityUsage(dir, 0));
+        assert.isFalse(scanned.some((r) => r.model.startsWith("antigravity-model-")));
+        const table = parseRateTable({
+          "gemini/gemini-4-neon": { input_cost_per_token: 3e-6, output_cost_per_token: 15e-6 },
+          "gemini/gemini-helium": { input_cost_per_token: 1.5e-6, output_cost_per_token: 7.5e-6 },
+          "claude-opus-5-5": { input_cost_per_token: 4e-6, output_cost_per_token: 20e-6 },
+        });
+        for (const record of scanned) {
+          assert.strictEqual(priceUsage(table, record).costSource, "modelPriced");
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
