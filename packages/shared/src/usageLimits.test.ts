@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import { collectLimitNotices } from "./usageLimitsCopy.ts";
 import {
   type LimitAccount,
   collectProviderUsageLimits,
@@ -1231,5 +1232,65 @@ describe("sameUsageLimitCommandCoverage", () => {
     ];
     expect(sameUsageLimitCommandCoverage(withCodex, withCodexLater)).toBe(true);
     expect(sameUsageLimitCommandCoverage(withCodex, [{ ...base, accounts: [] }])).toBe(false);
+  });
+});
+
+describe("managedQuotaNotice accounts", () => {
+  it("retains Team accounts without quota buckets in pool.accounts while omitting warning notices and empty pool columns", () => {
+    const envId = EnvironmentId.make("local");
+    const driver = ProviderDriverKind.make("antigravity");
+    const metered: ServerProvider = provider({
+      instanceId: ProviderInstanceId.make("agy-personal"),
+      driver,
+      displayName: "Izumi Hoka",
+      version: "1.5.30",
+      auth: { status: "authenticated", email: "izumi@example.com" },
+      usageLimits: {
+        checkedAt: "2026-12-18T10:00:00.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 30,
+            resetsAt: "2026-12-24T00:00:00.000Z",
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    });
+    const managed: ServerProvider = {
+      ...metered,
+      instanceId: ProviderInstanceId.make("agy-team"),
+      displayName: "Agy Team",
+      auth: { status: "authenticated", email: "team@workspace.example" },
+      usageLimits: {
+        checkedAt: "2026-12-18T10:00:00.000Z",
+        windows: [],
+        managedQuotaNotice: true,
+      },
+    };
+
+    const presentations = new Map([
+      [
+        envId,
+        {
+          entry: { target: { label: "PC" } },
+          serverConfig: { providers: [metered, managed] },
+        },
+      ],
+    ]) as unknown as Parameters<typeof collectLimitAccounts>[0];
+
+    const accounts = collectLimitAccounts(presentations);
+    expect(accounts.map((a) => [a.displayName, a.instanceId])).toEqual([
+      ["Izumi Hoka", "agy-personal"],
+      ["Agy Team", "agy-team"],
+    ]);
+    expect(collectLimitNotices(presentations)).toEqual([]);
+
+    const [pool] = collectLimitPools(accounts, Date.parse("2026-12-18T12:00:00.000Z"));
+    expect(pool?.accounts).toHaveLength(2);
+    expect(pool?.windows[0]?.columns).toHaveLength(1);
+    expect(pool?.windows[0]?.columns[0]?.account.instanceId).toBe("agy-personal");
   });
 });

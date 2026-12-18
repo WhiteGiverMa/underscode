@@ -175,9 +175,9 @@ const setup = Effect.gen(function* () {
 });
 
 // One Antigravity step with 100 input and 7 output tokens on 2026-08-01T10:00Z.
-const writeAntigravityStep = async (conversations: string) => {
+const writeAntigravityStep = async (conversations: string, fileName = "profile.db") => {
   await NodeFSP.mkdir(conversations, { recursive: true });
-  const db = new NodeSqlite.DatabaseSync(NodePath.join(conversations, "profile.db"));
+  const db = new NodeSqlite.DatabaseSync(NodePath.join(conversations, fileName));
   try {
     db.exec("CREATE TABLE steps (idx INTEGER, metadata BLOB)");
     const metadata = new Uint8Array([
@@ -2035,11 +2035,21 @@ describe("UsageService", () => {
             .map((source) => source.fingerprint.resolvedHomePath),
           root,
         );
+        const agyBuckets = summary.buckets.filter(
+          (bucket) => bucket.provider === "antigravity" && bucket.sourcePath === root,
+        );
         assert.strictEqual(
-          summary.buckets
-            .filter((bucket) => bucket.provider === "antigravity" && bucket.sourcePath === root)
-            .reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
+          agyBuckets.reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0),
           7,
+        );
+        assert.isTrue(agyBuckets.every((bucket) => bucket.instanceId === "antigravity"));
+        assert.strictEqual(
+          summary.sources.find(
+            (source) =>
+              source.fingerprint.provider === "antigravity" &&
+              source.fingerprint.resolvedHomePath === root,
+          )?.instanceId,
+          "antigravity",
         );
       }).pipe(
         Effect.provide(
@@ -2047,6 +2057,75 @@ describe("UsageService", () => {
         ),
       );
     }),
+  );
+
+  it.effect(
+    "attributes multi-instance Antigravity profiles per instanceId and keeps orphan profiles unbound",
+    () =>
+      Effect.gen(function* () {
+        const { settings, home } = yield* setup;
+        const prefix = "agy-multi-instance";
+        const stateDir = NodePath.join(home, prefix, "userdata");
+        const instanceA = ProviderInstanceId.make("antigravity");
+        const instanceB = ProviderInstanceId.make("antigravity-work");
+        // sha256("antigravity") and sha256("antigravity-work")
+        const hashA = "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32";
+        const hashB = "c93bc5eee45b57efe3acd11d6636a48cc08c0c396ae92b331418d294d6d981e2";
+        const orphanHash = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+        const convA = NodePath.join(
+          stateDir,
+          "providers",
+          "antigravity",
+          hashA,
+          "antigravity-acp",
+          "conversations",
+        );
+        const convB = NodePath.join(
+          stateDir,
+          "providers",
+          "antigravity",
+          hashB,
+          "antigravity-acp",
+          "conversations",
+        );
+        const convOrphan = NodePath.join(
+          stateDir,
+          "providers",
+          "antigravity",
+          orphanHash,
+          "antigravity-acp",
+          "conversations",
+        );
+        yield* Effect.promise(async () => {
+          await writeAntigravityStep(convA, "conv-a.db");
+          await writeAntigravityStep(convB, "conv-b.db");
+          await writeAntigravityStep(convOrphan, "conv-orphan.db");
+        });
+
+        const multiSettings = {
+          ...settings,
+          providerInstances: {
+            ...settings.providerInstances,
+            [instanceA]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+            [instanceB]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+          },
+        };
+
+        yield* Effect.gen(function* () {
+          const summary = yield* (yield* UsageService.make).readSummary(WINDOW);
+          const rootA = yield* Effect.promise(() => NodeFSP.realpath(convA));
+          const rootB = yield* Effect.promise(() => NodeFSP.realpath(convB));
+          const rootOrphan = yield* Effect.promise(() => NodeFSP.realpath(convOrphan));
+
+          const agyBuckets = summary.buckets.filter((b) => b.provider === "antigravity");
+          assert.strictEqual(agyBuckets.find((b) => b.sourcePath === rootA)?.instanceId, instanceA);
+          assert.strictEqual(agyBuckets.find((b) => b.sourcePath === rootB)?.instanceId, instanceB);
+          const orphanBucket = agyBuckets.find((b) => b.sourcePath === rootOrphan);
+          assert.isDefined(orphanBucket);
+          assert.isUndefined(orphanBucket?.instanceId);
+        }).pipe(Effect.provide(layerService({ prefix, home, settings: multiSettings })));
+      }),
   );
 
   it.effect(
@@ -3463,7 +3542,7 @@ describe("UsageService", () => {
           yield* service.awaitPersisted;
 
           const { stateDir } = yield* ServerConfig.ServerConfig;
-          const summaryPath = NodePath.join(stateDir, "usage-summary-cache-v1.json");
+          const summaryPath = NodePath.join(stateDir, "usage-summary-cache-v2.json");
           const fileSystem = yield* FileSystem.FileSystem;
           assert.isTrue(yield* fileSystem.exists(summaryPath));
           const persistedText = yield* fileSystem.readFileString(summaryPath);
@@ -3475,7 +3554,7 @@ describe("UsageService", () => {
           assert.include(persistedText, JSON.stringify(piSessionDir).slice(1, -1));
           assert.include(persistedText, "sha256:");
 
-          // Restart serves provisional directly from usage-summary-cache-v1.json with refreshing: true.
+          // Restart serves provisional directly from usage-summary-cache-v2.json with refreshing: true.
           yield* Effect.promise(() => NodeFSP.appendFile(transcript, claudeLine(2, 9)));
           const restarted = yield* UsageService.make;
           const fast = yield* restarted.readSummary({ ...WINDOW, provisional: true });
@@ -3884,6 +3963,85 @@ describe("UsageService", () => {
         }).pipe(
           Effect.scoped,
           Effect.provide(layerService({ prefix: "usage-service-revision-test", home, settings })),
+        );
+      }),
+  );
+
+  it.effect(
+    "filters daily summaries by exact [sinceTime, untilTime) bounds and skips whole-day pre-aggregated rollups",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-08-05T20:00:00Z"));
+        const { transcript, home, settings } = yield* setup;
+        const timedClaudeLine = (id: number, timestamp: string, outputTokens: number) =>
+          `${JSON.stringify({
+            type: "assistant",
+            timestamp,
+            requestId: `req_cycle_${id}`,
+            sessionId: `session-cycle-${id}`,
+            message: {
+              id: `msg_cycle_${id}`,
+              model: "claude-fable-5",
+              usage: { input_tokens: 10, output_tokens: outputTokens },
+            },
+          })}\n`;
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(
+            transcript,
+            [
+              // Earlier on reset day (before 14:00Z reset) — must NOT leak into new billing cycle.
+              timedClaudeLine(1, "2026-08-01T08:00:00Z", 100),
+              // After reset on the same calendar day — included.
+              timedClaudeLine(2, "2026-08-01T16:30:00Z", 25),
+              // Mid-cycle — included.
+              timedClaudeLine(3, "2026-08-03T11:00:00Z", 40),
+              // Exact upper bound [sinceTime, untilTime) — excluded.
+              timedClaudeLine(4, "2026-08-05T18:00:00Z", 90),
+            ].join(""),
+          ),
+        );
+
+        const fullCalendarWindow: UsageSummaryInput = {
+          sinceDay: UsageDay.make("2026-08-01"),
+          untilDay: UsageDay.make("2026-08-05"),
+          timeZone: "UTC",
+          resolution: "day",
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* UsageService.make;
+          // Warm file cache, whole-day isolated file rollup cache, and persisted summaries first.
+          const wholeDays = yield* service.readSummary(fullCalendarWindow);
+          assert.strictEqual(totalOutputTokens(wholeDays), 255);
+
+          const exactCycle = yield* service.readSummary({
+            ...fullCalendarWindow,
+            sinceTime: "2026-08-01T14:00:00Z",
+            untilTime: "2026-08-05T18:00:00Z",
+          });
+          assert.strictEqual(totalOutputTokens(exactCycle), 65);
+          assert.deepStrictEqual(
+            exactCycle.buckets.map((bucket) => ({
+              day: bucket.day,
+              hourStart: bucket.hourStart,
+              out: bucket.totals.outputTokens,
+            })),
+            [
+              { day: UsageDay.make("2026-08-01"), hourStart: undefined, out: 25 },
+              { day: UsageDay.make("2026-08-03"), hourStart: undefined, out: 40 },
+            ],
+          );
+
+          const invalidMissingBound = yield* Effect.exit(
+            service.readSummary({
+              ...fullCalendarWindow,
+              sinceTime: "2026-08-01T14:00:00Z",
+            }),
+          );
+          assert.isTrue(Exit.isFailure(invalidMissingBound));
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(layerService({ prefix: "usage-service-exact-daily", home, settings })),
         );
       }),
   );

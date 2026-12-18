@@ -35,6 +35,7 @@ interface UsageProviderChartProps {
   readonly resolution: "day" | "hour";
   readonly timeZone: string;
   readonly hour12: boolean;
+  readonly accentColorOverride?: string | undefined;
 }
 
 export interface DayColumn {
@@ -429,6 +430,7 @@ export function UsageProviderChart({
   resolution,
   timeZone,
   hour12,
+  accentColorOverride,
 }: UsageProviderChartProps) {
   const gt = useGT();
   const locale = useLocale();
@@ -508,7 +510,10 @@ export function UsageProviderChart({
               key={provider}
               d={area}
               className={seriesClassName(loading)}
-              fill={PROVIDER_PRESENTATION[provider].color}
+              fill={
+                (providers.length === 1 ? accentColorOverride : undefined) ??
+                PROVIDER_PRESENTATION[provider].color
+              }
               fillOpacity={0.12}
             />
           ))}
@@ -518,7 +523,10 @@ export function UsageProviderChart({
               d={line}
               className={seriesClassName(loading)}
               fill="none"
-              stroke={PROVIDER_PRESENTATION[provider].color}
+              stroke={
+                (providers.length === 1 ? accentColorOverride : undefined) ??
+                PROVIDER_PRESENTATION[provider].color
+              }
               strokeWidth={2}
               vectorEffect="non-scaling-stroke"
             />

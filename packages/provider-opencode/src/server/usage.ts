@@ -902,8 +902,14 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
       yield* loadDiskCacheForStateDir(stateDir);
     const path = yield* Path.Path;
     const roots = new Set<string>();
+    const ownerByRoot = new Map<string, (typeof instances)[number]["instanceId"] | null>();
     for (const instance of instances) {
-      for (const root of yield* resolveOpenCodeDataDirs(instance.environment)) roots.add(root);
+      for (const root of yield* resolveOpenCodeDataDirs(instance.environment)) {
+        roots.add(root);
+        const previous = ownerByRoot.get(root);
+        if (previous === undefined) ownerByRoot.set(root, instance.instanceId);
+        else if (previous !== instance.instanceId) ownerByRoot.set(root, null);
+      }
     }
     const filterFiles = (
       files: readonly { readonly path: string; readonly records: readonly UsageRecord[] }[],
@@ -917,6 +923,8 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
       roots,
       (dir) =>
         Effect.gen(function* () {
+          const ownerInstanceId = ownerByRoot.get(dir) ?? undefined;
+          const instanceTag = ownerInstanceId === undefined ? {} : { instanceId: ownerInstanceId };
           const cachedRoot = sessionId === undefined ? rootScanCache.get(dir) : undefined;
           if (
             maxStaleMs !== undefined &&
@@ -927,6 +935,7 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
           ) {
             return {
               dir,
+              ...instanceTag,
               files: cachedRoot.missing && !cachedRoot.error ? null : filterFiles(cachedRoot.files),
               status: cachedRoot.error ? ("partial" as const) : ("ok" as const),
               ...(cachedRoot.error ? { message: "Some OpenCode history could not be read." } : {}),
@@ -938,6 +947,7 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
                 cachedRoot.missing && !cachedRoot.error ? null : filterFiles(cachedRoot.files);
               return {
                 dir,
+                ...instanceTag,
                 files: filtered,
                 status: cachedRoot.error ? ("partial" as const) : ("ok" as const),
                 ...(cachedRoot.error
@@ -991,6 +1001,7 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
               if (dedupedFiles.some((file) => file.records.length > 0)) {
                 return {
                   dir,
+                  ...instanceTag,
                   files: dedupedFiles,
                   status: hasMissingTables ? ("partial" as const) : ("ok" as const),
                   ...(hasMissingTables
@@ -1013,6 +1024,7 @@ export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCode
           );
           return {
             dir,
+            ...instanceTag,
             files: result.missing && !result.error ? null : result.files,
             status: result.error ? ("partial" as const) : ("ok" as const),
             ...(result.error ? { message: "Some OpenCode history could not be read." } : {}),

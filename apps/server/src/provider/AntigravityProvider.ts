@@ -60,10 +60,13 @@ const AUTH_UNCHECKED_MESSAGE =
   "Antigravity is installed. Google account access is not checked yet.";
 // Each read launches agy, which unpacks about 1 GB, so minute-long health checks read less often.
 const USAGE_REFRESH_INTERVAL_MS = 5 * 60_000;
+const hasPublishedQuota = (limits: ServerProviderUsageLimits | undefined): boolean =>
+  Boolean(limits && (limits.windows.length > 0 || limits.managedQuotaNotice));
+
 // Never relabel existing windows when the profile gains or loses an address.
 const isOtherAccount = (draft: ServerProviderDraft, email: string | undefined) =>
   draft.auth.email?.toLowerCase() !== email?.toLowerCase() &&
-  (draft.auth.email !== undefined || !!draft.usageLimits?.windows.length);
+  (draft.auth.email !== undefined || hasPublishedQuota(draft.usageLimits));
 
 const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPublishingUsage", {
   defaultValue: () => false,
@@ -525,7 +528,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           checkedAt: updatedAt,
           usageLimits:
             missingInstallation ||
-            (draft.usageLimits?.windows.length && isOtherAccount(draft, email))
+            (hasPublishedQuota(draft.usageLimits) && isOtherAccount(draft, email))
               ? undefined
               : draft.usageLimits,
           ...(missingInstallation
@@ -558,7 +561,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     // check, the discarded windows belong to the old account and we need a new read.
     const discarded =
       accountChanged &&
-      before.draft.usageLimits?.windows.length &&
+      hasPublishedQuota(before.draft.usageLimits) &&
       next.draft.auth.status !== "unauthenticated";
     if (initialized && (discarded || !(yield* PublishingUsage))) {
       yield* refreshUsage(!accountChanged);
@@ -593,7 +596,10 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         Stream.runForEach(
           Effect.fnUntraced(function* ({ draft }) {
             const published = yield* getPublished;
-            if (published.usageLimits?.windows.length && published.auth.email !== draft.auth.email)
+            if (
+              hasPublishedQuota(published.usageLimits) &&
+              published.auth.email !== draft.auth.email
+            )
               return;
             yield* publishSnapshot(yield* options.stampIdentity(draft));
           }),

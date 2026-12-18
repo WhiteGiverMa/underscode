@@ -329,33 +329,100 @@ export function formatRelativeHourShort(
   return formatDateTimeShort(hourStart, timeZone, hour12, locale);
 }
 
+const MINUTE_MS = 60_000;
+const DAY_MS = 24 * HOUR_MS;
+const MAX_EXACT_BILLING_CYCLE_MS = 100 * DAY_MS;
+
+function resolveDayFormatter(requestedTimeZone?: string): {
+  readonly timeZone: string;
+  readonly format: Intl.DateTimeFormat;
+} {
+  let timeZone = requestedTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  try {
+    return {
+      timeZone,
+      format: new Intl.DateTimeFormat("en-CA", {
+        timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }),
+    };
+  } catch {
+    return {
+      timeZone: "UTC",
+      format: new Intl.DateTimeFormat("en-CA", {
+        timeZone: "UTC",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }),
+    };
+  }
+}
+
+export interface BillingCycleWindowAnchor {
+  readonly resetsAt?: string | undefined;
+  readonly windowDurationMins?: number | undefined;
+  readonly kind?: "session" | "weekly" | "monthly" | "other" | undefined;
+}
+
+export function makeBillingCycleWindow(
+  now = new Date(),
+  cycleAnchor?: BillingCycleWindowAnchor | null,
+  requestedTimeZone?: string,
+): UsageSummaryInput {
+  const { timeZone, format } = resolveDayFormatter(requestedTimeZone);
+  const resetsAtMs = cycleAnchor?.resetsAt ? Date.parse(cycleAnchor.resetsAt) : Number.NaN;
+  if (Number.isFinite(resetsAtMs) && resetsAtMs > 0) {
+    const durationMs =
+      cycleAnchor?.windowDurationMins !== undefined &&
+      Number.isFinite(cycleAnchor.windowDurationMins) &&
+      cycleAnchor.windowDurationMins > 0
+        ? Math.round(cycleAnchor.windowDurationMins * MINUTE_MS)
+        : cycleAnchor?.kind === "monthly"
+          ? 30 * DAY_MS
+          : cycleAnchor?.kind === "weekly"
+            ? 7 * DAY_MS
+            : 5 * HOUR_MS;
+    const rawSinceTimeMs = resetsAtMs - durationMs;
+    const flooredNowMs = Math.floor(now.getTime() / MINUTE_MS) * MINUTE_MS;
+    const untilTimeMs = Math.max(rawSinceTimeMs + MINUTE_MS, flooredNowMs);
+    const sinceTimeMs = Math.max(rawSinceTimeMs, untilTimeMs - MAX_EXACT_BILLING_CYCLE_MS);
+    const spanMs = untilTimeMs - sinceTimeMs;
+    const resolution: UsageResolution = spanMs <= DAY_MS ? "hour" : "day";
+    const sinceTime = new Date(sinceTimeMs);
+    const untilTime = new Date(untilTimeMs);
+    return {
+      sinceDay: UsageDay.make(format.format(sinceTime)),
+      untilDay: UsageDay.make(format.format(untilTime)),
+      timeZone,
+      resolution,
+      sinceTime: sinceTime.toISOString(),
+      untilTime: untilTime.toISOString(),
+    };
+  }
+
+  const untilDay = format.format(now);
+  const [year = "1970", month = "01"] = untilDay.split("-");
+  return {
+    sinceDay: UsageDay.make(`${year}-${month}-01`),
+    untilDay: UsageDay.make(untilDay),
+    timeZone,
+    resolution: "day",
+  };
+}
+
 export function makeWindow(
   days: number,
   now = new Date(),
   resolution: UsageResolution = "day",
 ): UsageSummaryInput {
-  let timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  let format: Intl.DateTimeFormat;
-  try {
-    format = new Intl.DateTimeFormat("en-CA", {
-      timeZone,
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-  } catch {
-    timeZone = "UTC";
-    format = new Intl.DateTimeFormat("en-CA", {
-      timeZone: "UTC",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    });
-  }
+  const { timeZone, format } = resolveDayFormatter();
   const untilDay = format.format(now);
   if (resolution === "hour") {
-    const untilTimeMs = Math.floor(now.getTime() / 60_000) * 60_000;
-    const sinceTimeMs = untilTimeMs - 24 * HOUR_MS;
+    const untilTimeMs = Math.floor(now.getTime() / MINUTE_MS) * MINUTE_MS;
+    const sinceTimeMs = untilTimeMs - DAY_MS;
     const sinceTime = new Date(sinceTimeMs);
     const untilTime = new Date(untilTimeMs);
     return {

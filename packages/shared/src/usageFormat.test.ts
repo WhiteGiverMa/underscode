@@ -2,7 +2,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import type { UsageSource } from "@t3tools/contracts";
 
-import { formatTokens, makeWindow, usageSourceMessages } from "./usageFormat.ts";
+import {
+  formatTokens,
+  makeBillingCycleWindow,
+  makeWindow,
+  usageSourceMessages,
+} from "./usageFormat.ts";
 
 function malformedSource(count: number, overrides: Partial<UsageSource> = {}): UsageSource {
   return {
@@ -59,5 +64,59 @@ describe("hourly usage formatting", () => {
     expect(window.resolution).toBe("hour");
     expect(window.sinceTime).toBe("2026-08-10T12:37:00.000Z");
     expect(window.untilTime).toBe("2026-08-11T12:37:00.000Z");
+  });
+});
+
+describe("billing cycle window resolution", () => {
+  it("anchors multi-day active reset windows to exact [resetsAt - duration, now) with day resolution", () => {
+    const window = makeBillingCycleWindow(
+      new Date("2026-12-18T14:22:45.000Z"),
+      {
+        resetsAt: "2026-12-20T00:00:00.000Z",
+        windowDurationMins: 10080,
+        kind: "weekly",
+      },
+      "UTC",
+    );
+
+    expect(window).toEqual({
+      sinceDay: "2026-12-13",
+      untilDay: "2026-12-18",
+      timeZone: "UTC",
+      resolution: "day",
+      sinceTime: "2026-12-13T00:00:00.000Z",
+      untilTime: "2026-12-18T14:22:00.000Z",
+    });
+  });
+
+  it("uses hour resolution when less than 24 hours have elapsed since cycle start", () => {
+    const window = makeBillingCycleWindow(
+      new Date("2026-12-13T08:15:10.000Z"),
+      {
+        resetsAt: "2026-12-20T00:00:00.000Z",
+        windowDurationMins: 10080,
+        kind: "weekly",
+      },
+      "UTC",
+    );
+
+    expect(window.resolution).toBe("hour");
+    expect(window.sinceTime).toBe("2026-12-13T00:00:00.000Z");
+    expect(window.untilTime).toBe("2026-12-13T08:15:00.000Z");
+  });
+
+  it("falls back to calendar month-to-date when no cycle reset anchor is available", () => {
+    const window = makeBillingCycleWindow(
+      new Date("2026-12-18T22:00:00.000Z"),
+      null,
+      "Asia/Shanghai",
+    );
+
+    expect(window).toEqual({
+      sinceDay: "2026-12-01",
+      untilDay: "2026-12-19",
+      timeZone: "Asia/Shanghai",
+      resolution: "day",
+    });
   });
 });

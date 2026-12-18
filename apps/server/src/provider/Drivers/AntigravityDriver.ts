@@ -94,6 +94,7 @@ import {
   makeAntigravityProvider,
 } from "../AntigravityProvider.ts";
 import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
+import { enrichAntigravityUsageLimits } from "../../usage/QuotaCapacityEstimator.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -1131,7 +1132,24 @@ export const AntigravityDriver: ProviderDriver<
         ),
       ),
       probe,
-      probeUsage: usage.probe,
+      probeUsage: usage.probe.pipe(
+        Effect.flatMap((probed) => {
+          const cliEmail = "cliEmail" in probed ? probed.cliEmail : undefined;
+          const limits =
+            "cliEmail" in probed ? (({ cliEmail: _ignored, ...rest }) => rest)(probed) : probed;
+          return enrichAntigravityUsageLimits({
+            stateDir: host.paths.stateDir,
+            instanceId,
+            profileDirectory,
+            readSettings: host.settings.get,
+            limits,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.map((enriched) => ("cliEmail" in probed ? { ...enriched, cliEmail } : enriched)),
+          );
+        }),
+      ),
       usageAccess,
       clearUsage: usage.clear,
       readAccountEmail: usage.accountEmail,

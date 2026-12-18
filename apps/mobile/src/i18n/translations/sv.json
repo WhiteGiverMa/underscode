@@ -14192,5 +14192,10 @@
       }
     ]
   ],
-  "9d5443a5bd54684e": ["När du stoppar skickar ", ["environment"], " din inspelning till DeepSeek."]
+  "9d5443a5bd54684e": [
+    "När du stoppar skickar ",
+    ["environment"],
+    " din inspelning till DeepSeek."
+  ],
+  "1244d1221848bf88": "Administratörshanterad kvot"
 }

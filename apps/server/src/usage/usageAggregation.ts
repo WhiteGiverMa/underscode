@@ -1,5 +1,6 @@
 // oxlint-disable effecttsgo/global-date -- pure aggregation that formats record timestamps with Date and Intl; it never reads the current time
 import type {
+  ProviderInstanceId,
   UsageBucket,
   UsageCategoryCost,
   UsageDay,
@@ -419,12 +420,14 @@ export class UsageAggregator {
   readonly #seen = new Map<string, Contribution>();
   readonly #sessionRecords: UsageRecord[] = [];
   readonly #toDay: (timestampMs: number) => string | null;
-  readonly #hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
+  readonly #isHourly: boolean;
+  readonly #exactTimeWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null;
   readonly #options: AggregateOptions;
   #lastBucket: {
     readonly day: string;
     readonly hourIndex: number;
     readonly provider: string;
+    readonly instanceId: string;
     readonly model: string;
     readonly source: string;
     readonly bucket: MutableBucket;
@@ -436,20 +439,23 @@ export class UsageAggregator {
   constructor(options: AggregateOptions) {
     this.#options = options;
     this.#toDay = makeDayFormatter(options.timeZone);
-    if (options.resolution === "hour") {
+    this.#isHourly = options.resolution === "hour";
+    if (options.sinceTimeMs !== undefined || options.untilTimeMs !== undefined) {
       if (options.sinceTimeMs === undefined || options.untilTimeMs === undefined) {
-        throw new Error("Hourly usage aggregation requires exact time bounds");
+        throw new Error("Exact usage aggregation requires both sinceTimeMs and untilTimeMs");
       }
-      this.#hourlyWindow = {
+      this.#exactTimeWindow = {
         sinceTimeMs: options.sinceTimeMs,
         untilTimeMs: options.untilTimeMs,
       };
+    } else if (this.#isHourly) {
+      throw new Error("Hourly usage aggregation requires exact time bounds");
     } else {
-      this.#hourlyWindow = null;
+      this.#exactTimeWindow = null;
     }
   }
 
-  add(input: UsageRecord, sourcePath?: string): boolean {
+  add(input: UsageRecord, sourcePath?: string, instanceId?: ProviderInstanceId): boolean {
     if (!keepsUsageRecord(this.#options.modelFilter, input)) return false;
     const sessionId = this.#options.sessionId;
     if (sessionId !== undefined && input.inherited) return false;
@@ -470,7 +476,9 @@ export class UsageAggregator {
 
     // Other sessions can claim a shared billing event without contributing to this summary.
     const inSession = sessionId === undefined || record.sessionId === sessionId;
-    const bucket = inSession ? this.#placeInWindow(record, sourcePath ?? "") : null;
+    const bucket = inSession
+      ? this.#placeInWindow(record, sourcePath ?? "", instanceId ?? "")
+      : null;
     if (record.dedupeKey !== null) this.#seen.set(record.dedupeKey, { record, bucket });
     if (bucket === null) {
       if (inSession) this.#outOfWindow += 1;
@@ -485,15 +493,26 @@ export class UsageAggregator {
     return true;
   }
 
-  addPreAggregated(entry: PreAggregatedDayBucket, sourcePath?: string): boolean {
+  addPreAggregated(
+    entry: PreAggregatedDayBucket,
+    sourcePath?: string,
+    instanceId?: ProviderInstanceId,
+  ): boolean {
     if (
-      this.#hourlyWindow !== null ||
+      this.#exactTimeWindow !== null ||
       entry.day < this.#options.sinceDay ||
       entry.day > this.#options.untilDay
     ) {
       return false;
     }
-    const bucket = this.#bucketFor(entry.day, -1, entry.provider, entry.model, sourcePath ?? "");
+    const bucket = this.#bucketFor(
+      entry.day,
+      -1,
+      entry.provider,
+      instanceId ?? "",
+      entry.model,
+      sourcePath ?? "",
+    );
     const totals = bucket.totals;
     totals.uncachedInputTokens += entry.totals.uncachedInputTokens;
     totals.cachedInputTokens += entry.totals.cachedInputTokens;
@@ -526,11 +545,11 @@ export class UsageAggregator {
     return true;
   }
 
-  #placeInWindow(record: UsageRecord, source: string): MutableBucket | null {
+  #placeInWindow(record: UsageRecord, source: string, instanceId: string): MutableBucket | null {
     if (
-      this.#hourlyWindow !== null &&
-      (record.timestampMs < this.#hourlyWindow.sinceTimeMs ||
-        record.timestampMs >= this.#hourlyWindow.untilTimeMs)
+      this.#exactTimeWindow !== null &&
+      (record.timestampMs < this.#exactTimeWindow.sinceTimeMs ||
+        record.timestampMs >= this.#exactTimeWindow.untilTimeMs)
     ) {
       return null;
     }
@@ -538,17 +557,16 @@ export class UsageAggregator {
     const day = this.#toDay(record.timestampMs);
     if (
       day === null ||
-      (this.#hourlyWindow === null &&
-        (day < this.#options.sinceDay || day > this.#options.untilDay))
+      (!this.#isHourly && (day < this.#options.sinceDay || day > this.#options.untilDay))
     ) {
       return null;
     }
 
     const hourIndex =
-      this.#hourlyWindow === null
-        ? -1
-        : Math.floor((record.timestampMs - this.#hourlyWindow.sinceTimeMs) / HOUR_MS);
-    return this.#bucketFor(day, hourIndex, record.provider, record.model, source);
+      this.#isHourly && this.#exactTimeWindow !== null
+        ? Math.floor((record.timestampMs - this.#exactTimeWindow.sinceTimeMs) / HOUR_MS)
+        : -1;
+    return this.#bucketFor(day, hourIndex, record.provider, instanceId, record.model, source);
   }
 
   #accumulate(bucket: MutableBucket, record: UsageRecord): void {
@@ -580,6 +598,7 @@ export class UsageAggregator {
     day: string,
     hourIndex: number,
     provider: string,
+    instanceId: string,
     model: string,
     source: string,
   ): MutableBucket {
@@ -589,15 +608,18 @@ export class UsageAggregator {
       last.day === day &&
       last.hourIndex === hourIndex &&
       last.provider === provider &&
+      last.instanceId === instanceId &&
       last.model === model &&
       last.source === source
     ) {
       return last.bucket;
     }
-    const window = this.#hourlyWindow;
+    const window = this.#exactTimeWindow;
     const hourStart =
-      window === null ? "" : new Date(window.sinceTimeMs + hourIndex * HOUR_MS).toISOString();
-    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${model}\u0000${source}`;
+      !this.#isHourly || window === null || hourIndex < 0
+        ? ""
+        : new Date(window.sinceTimeMs + hourIndex * HOUR_MS).toISOString();
+    const key = `${day}\u0000${hourStart}\u0000${provider}\u0000${instanceId}\u0000${model}\u0000${source}`;
     let bucket = this.#buckets.get(key);
     if (bucket === undefined) {
       bucket = {
@@ -616,7 +638,7 @@ export class UsageAggregator {
       };
       this.#buckets.set(key, bucket);
     }
-    this.#lastBucket = { day, hourIndex, provider, model, source, bucket };
+    this.#lastBucket = { day, hourIndex, provider, instanceId, model, source, bucket };
     return bucket;
   }
 
@@ -630,8 +652,8 @@ export class UsageAggregator {
     this.#seen.clear();
     const buckets: UsageBucket[] = [];
     for (const [key, bucket] of this.#buckets) {
-      const [day = "", hourStart = "", provider = ""] = key.split("\u0000", 3);
-      const modelStart = day.length + hourStart.length + provider.length + 3;
+      const [day = "", hourStart = "", provider = "", instanceId = ""] = key.split("\u0000", 4);
+      const modelStart = day.length + hourStart.length + provider.length + instanceId.length + 4;
       const sourceSeparator = key.lastIndexOf("\u0000");
       const model = key.slice(modelStart, sourceSeparator);
       const sourcePath = key.slice(sourceSeparator + 1);
@@ -643,6 +665,7 @@ export class UsageAggregator {
         day: day as UsageDay,
         ...(hourStart === "" ? {} : { hourStart }),
         provider: provider as UsageBucket["provider"],
+        ...(instanceId === "" ? {} : { instanceId: instanceId as ProviderInstanceId }),
         model,
         ...(sourcePath === "" ? {} : { sourcePath }),
         totals: { ...bucket.totals },
@@ -673,6 +696,7 @@ export class UsageAggregator {
         a.day.localeCompare(b.day) ||
         (a.hourStart ?? "").localeCompare(b.hourStart ?? "") ||
         a.provider.localeCompare(b.provider) ||
+        (a.instanceId ?? "").localeCompare(b.instanceId ?? "") ||
         a.model.localeCompare(b.model),
     );
 

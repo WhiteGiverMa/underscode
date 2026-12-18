@@ -7,7 +7,10 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
+import {
+  antigravityUsageOutputToLimits,
+  makeAntigravityUsageProbe,
+} from "./antigravityUsageLimits.ts";
 
 // Recorded from `agy usage --json` 1.5.22 (descriptions trimmed).
 const USAGE_OUTPUT = {
@@ -128,6 +131,7 @@ describe("Antigravity usage limits", () => {
             kind: "session",
             label: "Session",
             usedPercent: 100,
+            remainingFraction: 0,
             resetsAt: "2026-12-02T20:37:12.000Z",
             windowDurationMins: 300,
           },
@@ -136,6 +140,7 @@ describe("Antigravity usage limits", () => {
             kind: "weekly",
             label: "Weekly",
             usedPercent: expect.closeTo(56.72, 2),
+            remainingFraction: 0.4327886402606964,
             resetsAt: "2026-12-08T06:54:52.000Z",
             windowDurationMins: 10080,
           },
@@ -144,6 +149,7 @@ describe("Antigravity usage limits", () => {
             kind: "session",
             label: "Claude and GPT session",
             usedPercent: 0,
+            remainingFraction: 1,
             windowDurationMins: 300,
           },
         ]);
@@ -331,6 +337,62 @@ describe("Antigravity usage limits", () => {
           executable: Effect.die("not spawned"),
         });
         expect(yield* usage.accountEmail).toBe(expected);
+      }).pipe(Effect.scoped),
+    );
+
+    it("preserves double-precision remainingFraction and classifies Team empty buckets without probeFailed", () => {
+      const checkedAt = "2026-12-18T10:00:00.000Z";
+      const normal = antigravityUsageOutputToLimits(JSON.stringify(USAGE_OUTPUT), checkedAt);
+      expect(normal.unavailable).toBeUndefined();
+      expect(normal.windows.find((w) => w.id === "gemini-weekly")?.remainingFraction).toBe(
+        0.4327886402606964,
+      );
+
+      const teamPayload = {
+        status: "SUCCESS",
+        response: "",
+        command: {
+          name: "usage",
+          data: {
+            description: "Quota is managed by your Google Workspace administrator.",
+            groups: [
+              { name: "Gemini Models", buckets: [] },
+              { name: "Claude and GPT models", buckets: [] },
+            ],
+          },
+        },
+      };
+      const managed = antigravityUsageOutputToLimits(JSON.stringify(teamPayload), checkedAt);
+      expect(managed.unavailable).toBeUndefined();
+      expect(managed.windows).toEqual([]);
+      expect(managed.managedQuotaNotice).toBe(true);
+      expect(managed.managedQuotaDescription).toBe(
+        "Quota is managed by your Google Workspace administrator.",
+      );
+    });
+
+    it.effect("retains CLI log email extraction for Team accounts with empty buckets", () =>
+      Effect.gen(function* () {
+        if (yield* HostProcess.isWindows) return;
+        const teamPayload = {
+          status: "SUCCESS",
+          response: "",
+          command: {
+            name: "usage",
+            data: {
+              groups: [{ name: "Gemini Models", buckets: [] }],
+            },
+          },
+        };
+        const usage = yield* probeWith({
+          script: [writeLoginLog, `printf '%s' ${shellQuote(JSON.stringify(teamPayload))}`].join(
+            "\n",
+          ),
+        });
+        const limits = yield* usage.probe;
+        expect(limits.managedQuotaNotice).toBe(true);
+        expect(limits.unavailable).toBeUndefined();
+        expect(yield* usage.accountEmail).toBe("person@x.com");
       }).pipe(Effect.scoped),
     );
   });
