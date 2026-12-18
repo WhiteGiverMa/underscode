@@ -81,6 +81,58 @@ describe("loadOpenCode2Catalog", () => {
     }),
   );
 
+  it.effect("attaches listed agents from /api/agent to catalog models", () =>
+    Effect.gen(function* () {
+      const agentsBody = JSON.stringify({
+        location: { directory: "/project" },
+        data: [
+          {
+            id: "build",
+            name: "Build",
+            mode: "primary",
+            hidden: false,
+            request: { settings: {}, headers: {}, body: {} },
+            permissions: [],
+          },
+          {
+            id: "architect",
+            name: "Architect",
+            description: "Custom primary agent",
+            mode: "primary",
+            hidden: false,
+            request: { settings: {}, headers: {}, body: {} },
+            permissions: [],
+          },
+          {
+            id: "explore",
+            name: "Explore",
+            mode: "subagent",
+            hidden: false,
+            request: { settings: {}, headers: {}, body: {} },
+            permissions: [],
+          },
+        ],
+      });
+      const models = yield* readCatalog({
+        "/api/model": MODELS_BODY,
+        "/api/provider": PROVIDERS_BODY,
+        "/api/agent": agentsBody,
+      });
+
+      assert.deepStrictEqual(models[0]?.agents, [
+        { id: "build", name: "Build", mode: "primary", hidden: false },
+        {
+          id: "architect",
+          name: "Architect",
+          description: "Custom primary agent",
+          mode: "primary",
+          hidden: false,
+        },
+        { id: "explore", name: "Explore", mode: "subagent", hidden: false },
+      ]);
+    }),
+  );
+
   // regression: #30251 a busy cold OpenCode 2 holds each model read past 5 seconds, then 503s
   it.effect("lists models once OpenCode 2 finishes activating its plugins", () =>
     Effect.gen(function* () {

@@ -19,6 +19,11 @@ const ProviderOptionDescriptorBase = {
   id: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   description: Schema.optional(TrimmedNonEmptyString),
+  /**
+   * When `false`, delegated tasks do not inherit this option from the parent thread
+   * unless explicitly requested in `target.options`.
+   */
+  inheritOnDelegate: Schema.optional(Schema.Boolean),
 } as const;
 
 export const SelectProviderOptionDescriptor = Schema.Struct({

@@ -86,7 +86,11 @@ import {
 } from "@t3tools/shared/toolOutput";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
-import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
+import {
+  getModelSelectionStringOptionValue,
+  modelSelectionsEqual,
+  trimMessageText,
+} from "@t3tools/shared/model";
 import { causeErrorTag } from "@t3tools/shared/observability";
 
 import {
@@ -858,8 +862,20 @@ const sameModel = (left: ModelRef, right: ModelRef | undefined) =>
   left.id === right?.id &&
   (left.variant ?? "default") === (right?.variant ?? "default");
 
-const agentFor = (input: ProviderAdapter.ProviderAdapterTurnInput) =>
-  input.runtimePolicy.interactionMode === "plan" ? "plan" : "build";
+const selectedPrimaryAgent = (modelSelection: ModelSelection): string => {
+  const configured = getModelSelectionStringOptionValue(modelSelection, "agent")?.trim();
+  return configured && configured.length > 0 && configured !== "plan" ? configured : "build";
+};
+
+export const resolveOpenCode2Agent = (input: {
+  readonly modelSelection: ModelSelection;
+  readonly runtimePolicy: { readonly interactionMode: string };
+}): string =>
+  input.runtimePolicy.interactionMode === "plan"
+    ? "plan"
+    : selectedPrimaryAgent(input.modelSelection);
+
+const agentFor = resolveOpenCode2Agent;
 
 const commandOf = (text: string) => {
   const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
@@ -5488,8 +5504,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           }
           const directory = threadInput.runtimePolicy.cwd ?? host.paths.cwd;
           const policy = threadInput.runtimePolicy;
+          const initialAgent = agentFor(threadInput);
           const permissions = yield* rulesFor(
-            { directory, agent: "build", grants: [] },
+            { directory, agent: initialAgent, grants: [] },
             policy,
             threadInput.threadId,
           );
@@ -5497,6 +5514,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           const created = yield* client.session.create({
             location: Location.PublicRef.make({ directory: AbsolutePath.make(directory) }),
             model,
+            agent: Agent.ID.make(initialAgent),
             permissions,
           });
           const createdAt = yield* DateTime.now;
@@ -5666,7 +5684,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   }),
                 });
               }
-              // Switch to the plan agent before writing rules to retain its own path allows.
+              // Switch agents before writing rules to retain the active agent's own path allows.
               const agent = agentFor(turnInput);
               if (agent !== state.agent) {
                 yield* client.session.switchAgent({

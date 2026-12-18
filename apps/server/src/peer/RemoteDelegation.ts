@@ -41,6 +41,7 @@ import {
   resolveRuntimeMode,
   taskPrompt,
   withoutAgentModePicks,
+  withoutNonInheritedDelegationOptions,
 } from "../mcp/delegatedTaskModes.ts";
 import { followUpOwnerRun } from "../orchestration-v2/CommandPolicy.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -313,9 +314,14 @@ const make = Effect.gen(function* () {
           message: "Pass target.model from orchestrator_capabilities with this environmentId.",
         });
       }
+      const providerDescriptors = providerOptionDescriptors(
+        (yield* providerRegistry.getProviders).find(
+          (provider) => provider.instanceId === instanceId,
+        ),
+      );
       const inheritedOptions =
         instanceId === inherited.instanceId && model === inherited.model
-          ? inherited.options
+          ? withoutNonInheritedDelegationOptions(inherited.options, providerDescriptors)
           : undefined;
       // Only full access may pick an agent's own mode there, and the other side cannot see
       // that this thread already runs in one. Below that the task starts in the agent's default.
@@ -328,14 +334,7 @@ const make = Effect.gen(function* () {
             Effect.orElseSucceed(() => false),
           )))
           ? inheritedOptions
-          : withoutAgentModePicks(
-              inheritedOptions,
-              providerOptionDescriptors(
-                (yield* providerRegistry.getProviders).find(
-                  (provider) => provider.instanceId === instanceId,
-                ),
-              ),
-            ));
+          : withoutAgentModePicks(inheritedOptions, providerDescriptors));
       // Modes asked for are checked against this thread. Omitted ones are left
       // to the other side, which inherits this thread's modes capped by the
       // link's access, so a narrower link still takes the task.

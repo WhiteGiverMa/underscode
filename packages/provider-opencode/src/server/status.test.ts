@@ -15,7 +15,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { beforeEach } from "vite-plus/test";
-import { settingsSecretLiteral } from "@t3tools/contracts";
+import { ProviderInstanceId, settingsSecretLiteral } from "@t3tools/contracts";
 
 import { OpenCodeSettings } from "../settings.ts";
 import type { ProviderCompatibilityLookup } from "@t3tools/provider-core/server/compatibility";
@@ -25,8 +25,10 @@ import {
   checkOpenCodeProviderStatus,
   makeOpenCode2CatalogWatch,
   makeOpenCode2ModelLoader,
+  openCode2ProviderModels,
   type OpenCode2Model,
 } from "./status.ts";
+import { resolveOpenCode2Agent } from "./v2/adapter.ts";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
 import { probeOpenCodeRuntime } from "./versionProbe.ts";
 import {
@@ -868,3 +870,138 @@ it.effect("keeps the last listed catalog once its server has stopped", () =>
     NodeAssert.deepEqual(seen.at(-1), next);
   }),
 );
+
+it("exposes selectable OpenCode 2 primary agents with inheritOnDelegate=false when custom agents exist", () => {
+  const onlyBuiltIns = openCode2ProviderModels({ customModels: [] }, [
+    {
+      ...model("gpt-5"),
+      agents: [
+        { id: "build", name: "Build", mode: "primary", hidden: false },
+        { id: "plan", name: "Plan", mode: "primary", hidden: false },
+        { id: "explore", name: "Explore", mode: "subagent", hidden: false },
+      ],
+    },
+  ]);
+  NodeAssert.equal(
+    onlyBuiltIns[0]?.capabilities?.optionDescriptors?.some((d) => d.id === "agent"),
+    false,
+  );
+
+  const withCustom = openCode2ProviderModels({ customModels: [] }, [
+    {
+      ...model("gpt-5"),
+      agents: [
+        { id: "build", name: "Build", mode: "primary", hidden: false },
+        { id: "plan", name: "Plan", mode: "primary", hidden: false },
+        {
+          id: "architect",
+          name: "Architect",
+          description: "Custom primary agent",
+          mode: "primary",
+          hidden: false,
+        },
+        { id: "helper", name: "Helper", mode: "all", hidden: false },
+        { id: "secret", name: "Secret", mode: "primary", hidden: true },
+        { id: "explore", name: "Explore", mode: "subagent", hidden: false },
+      ],
+    },
+  ]);
+  const agentDescriptor = withCustom[0]?.capabilities?.optionDescriptors?.find(
+    (d) => d.id === "agent",
+  );
+  NodeAssert.deepEqual(agentDescriptor, {
+    id: "agent",
+    label: "Agent",
+    type: "select",
+    currentValue: "build",
+    inheritOnDelegate: false,
+    options: [
+      { id: "build", label: "Build", isDefault: true },
+      { id: "architect", label: "Architect", description: "Custom primary agent" },
+      { id: "helper", label: "Helper" },
+    ],
+  });
+});
+
+it.effect("re-reads OpenCode 2 catalog when agent.updated arrives", () =>
+  Effect.gen(function* () {
+    const initial: ReadonlyArray<OpenCode2Model> = [
+      {
+        ...model("gpt-5"),
+        agents: [{ id: "build", name: "Build", mode: "primary", hidden: false }],
+      },
+    ];
+    const updated: ReadonlyArray<OpenCode2Model> = [
+      {
+        ...model("gpt-5"),
+        agents: [
+          { id: "build", name: "Build", mode: "primary", hidden: false },
+          { id: "architect", name: "Architect", mode: "primary", hidden: false },
+        ],
+      },
+    ];
+    let listed = initial;
+    const events = yield* Queue.unbounded<{ readonly type: string }>();
+    const watch = yield* makeOpenCode2CatalogWatch();
+    const seen: Array<ReadonlyArray<OpenCode2Model> | undefined> = [];
+    yield* Stream.runForEach(watch.changes, (catalog) =>
+      Effect.sync(() => seen.push(catalog)),
+    ).pipe(Effect.forkScoped);
+    yield* watch.follow(
+      "server",
+      Effect.succeed(Stream.fromQueue(events)),
+      Effect.sync(() => listed),
+    );
+    yield* TestClock.adjust("1 second");
+    NodeAssert.deepEqual(seen.at(-1), initial);
+
+    listed = updated;
+    yield* Queue.offer(events, { type: "agent.updated" });
+    yield* TestClock.adjust("1 second");
+    NodeAssert.deepEqual(seen.at(-1), updated);
+  }),
+);
+
+it("resolves OpenCode 2 agent with plan > selected agent > build precedence", () => {
+  const baseSelection = {
+    instanceId: ProviderInstanceId.make("opencode"),
+    model: "openai/gpt-5",
+  };
+  NodeAssert.equal(
+    resolveOpenCode2Agent({
+      modelSelection: baseSelection,
+      runtimePolicy: { interactionMode: "default" },
+    }),
+    "build",
+  );
+  NodeAssert.equal(
+    resolveOpenCode2Agent({
+      modelSelection: {
+        ...baseSelection,
+        options: [{ id: "agent", value: "architect" }],
+      },
+      runtimePolicy: { interactionMode: "default" },
+    }),
+    "architect",
+  );
+  NodeAssert.equal(
+    resolveOpenCode2Agent({
+      modelSelection: {
+        ...baseSelection,
+        options: [{ id: "agent", value: "architect" }],
+      },
+      runtimePolicy: { interactionMode: "plan" },
+    }),
+    "plan",
+  );
+  NodeAssert.equal(
+    resolveOpenCode2Agent({
+      modelSelection: {
+        ...baseSelection,
+        options: [{ id: "agent", value: "plan" }],
+      },
+      runtimePolicy: { interactionMode: "default" },
+    }),
+    "build",
+  );
+});

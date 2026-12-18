@@ -524,10 +524,19 @@ export const makePendingOpenCodeProvider = Effect.fn(
   });
 });
 
+export interface OpenCode2Agent {
+  readonly id: string;
+  readonly name: string;
+  readonly description?: string | undefined;
+  readonly mode: "primary" | "subagent" | "all";
+  readonly hidden: boolean;
+}
+
 export interface OpenCode2Model extends OpenCodeRelease {
   readonly name: string;
   readonly providerName?: string;
   readonly variants: ReadonlyArray<{ readonly id: string }>;
+  readonly agents?: ReadonlyArray<OpenCode2Agent>;
 }
 
 // Sub-provider names distinguish overlapping catalog entries.
@@ -554,6 +563,13 @@ const catalogFingerprint = (models: ReadonlyArray<OpenCode2Model>) =>
         model.released,
         model.deprecated,
         model.price,
+        model.agents?.map((agent) => [
+          agent.id,
+          agent.name,
+          agent.description,
+          agent.mode,
+          agent.hidden,
+        ]),
       ]),
     )
     .toSorted()
@@ -765,7 +781,9 @@ export const makeOpenCode2CatalogWatch = Effect.fn(
           Effect.tap(() => settleMachine),
           Effect.flatMap((events) =>
             events.pipe(
-              Stream.filter((event) => event.type === "model.updated"),
+              Stream.filter(
+                (event) => event.type === "model.updated" || event.type === "agent.updated",
+              ),
               Stream.merge(Stream.fromQueue(reads), { haltStrategy: "left" }),
               // OpenCode announces one change as a burst of events.
               Stream.debounce("250 millis"),
@@ -906,12 +924,50 @@ const OPENCODE_2_PRESENTATION = {
   supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
 } as const;
 
+function openCode2AgentDescriptors(
+  agents: ReadonlyArray<OpenCode2Agent> | undefined,
+): ReadonlyArray<ProviderOptionDescriptor> {
+  if (!agents || agents.length === 0) return [];
+  // OpenCode 2 exposes Plan via the dedicated interaction-mode toggle; keep the agent picker to
+  // selectable non-plan primary agents so users can switch between build and custom primary agents.
+  const primaryAgents = agents.filter(
+    (agent) =>
+      !agent.hidden && (agent.mode === "primary" || agent.mode === "all") && agent.id !== "plan",
+  );
+  if (primaryAgents.length < 2) return [];
+  const defaultAgent =
+    primaryAgents.find((agent) => agent.id === "build")?.id ?? primaryAgents[0]?.id;
+  const agentOptions = primaryAgents.map((agent) => {
+    const label = nonEmptyTrimmed(agent.name) ?? titleCaseSlug(agent.id);
+    const description = nonEmptyTrimmed(agent.description);
+    return {
+      id: agent.id,
+      label,
+      ...(description ? { description } : {}),
+      ...(defaultAgent === agent.id ? { isDefault: true as const } : {}),
+    };
+  });
+  return [
+    {
+      id: "agent",
+      label: "Agent",
+      type: "select" as const,
+      options: agentOptions,
+      ...(defaultAgent ? { currentValue: defaultAgent } : {}),
+      inheritOnDelegate: false,
+    },
+  ];
+}
+
 function openCode2ModelCapabilities(model: OpenCode2Model): ModelCapabilities {
   return createModelCapabilities({
-    optionDescriptors: openCodeVariantDescriptors(
-      model.providerID,
-      model.variants.map((variant) => variant.id),
-    ),
+    optionDescriptors: [
+      ...openCodeVariantDescriptors(
+        model.providerID,
+        model.variants.map((variant) => variant.id),
+      ),
+      ...openCode2AgentDescriptors(model.agents),
+    ],
   });
 }
 
@@ -919,6 +975,18 @@ export function openCode2ProviderModels(
   settings: Pick<OpenCodeSettings, "customModels">,
   catalog: ReadonlyArray<OpenCode2Model>,
 ): ReadonlyArray<ServerProviderModel> {
+  const customAgentDescriptors = openCode2AgentDescriptors(catalog[0]?.agents);
+  const customCapabilities =
+    customAgentDescriptors.length > 0
+      ? createModelCapabilities({
+          optionDescriptors: [
+            ...(DEFAULT_OPENCODE_MODEL_CAPABILITIES.optionDescriptors?.filter(
+              (descriptor) => descriptor.id !== "agent",
+            ) ?? []),
+            ...customAgentDescriptors,
+          ],
+        })
+      : DEFAULT_OPENCODE_MODEL_CAPABILITIES;
   return providerModelsFromSettings(
     markOpenCodeLegacy(
       catalog.map((model) => {
@@ -936,7 +1004,7 @@ export function openCode2ProviderModels(
       }),
     ).toSorted((left, right) => left.name.localeCompare(right.name)),
     settings.customModels,
-    DEFAULT_OPENCODE_MODEL_CAPABILITIES,
+    customCapabilities,
   );
 }
 

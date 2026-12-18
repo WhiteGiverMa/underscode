@@ -4384,6 +4384,139 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     }),
   );
 
+  it.effect(
+    "omits options with inheritOnDelegate=false from delegated inheritance while allowing explicit overrides",
+    () =>
+      Effect.gen(function* () {
+        const openCodeId = ProviderInstanceId.make("opencode-main");
+        const delegateFrom = (
+          runtimeMode: "approval-required" | "full-access",
+          targetOptions?: ReadonlyArray<{ readonly id: string; readonly value: string }>,
+        ) => {
+          const commands: Array<OrchestrationV2ServerCommand> = [];
+          const task = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: openCodeId,
+            driver: ProviderDriverKind.make("opencode"),
+            model: "openai/gpt-5",
+            status: "running",
+          });
+          const parent = () =>
+            parentProjection(commands.length > 0 ? [task] : [], {
+              instanceId: openCodeId,
+              model: "openai/gpt-5",
+              options: [
+                { id: "variant", value: "high" },
+                { id: "agent", value: "architect" },
+              ],
+            });
+          return Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const outcome = yield* service
+              .delegateTask(scope, {
+                task: "Implement the fix.",
+                ...(targetOptions === undefined
+                  ? {}
+                  : { target: yield* decodeTarget({ options: targetOptions }) }),
+                mode: "async",
+                clientRequestId: `non-inherit-${runtimeMode}-${targetOptions ? "explicit" : "default"}`,
+              })
+              .pipe(Effect.exit);
+            return { outcome, commands };
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [
+                  {
+                    ...providerSnapshot({
+                      instanceId: openCodeId,
+                      driver: ProviderDriverKind.make("opencode"),
+                      model: "openai/gpt-5",
+                    }),
+                    models: [
+                      {
+                        slug: "openai/gpt-5",
+                        name: "GPT-5",
+                        isCustom: false,
+                        capabilities: {
+                          optionDescriptors: [
+                            {
+                              id: "variant",
+                              label: "Reasoning",
+                              type: "select",
+                              options: [
+                                { id: "medium", label: "Medium", isDefault: true },
+                                { id: "high", label: "High" },
+                              ],
+                              currentValue: "medium",
+                            },
+                            {
+                              id: "agent",
+                              label: "Agent",
+                              type: "select",
+                              options: [
+                                { id: "build", label: "Build", isDefault: true },
+                                { id: "architect", label: "Architect" },
+                              ],
+                              currentValue: "build",
+                              inheritOnDelegate: false,
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                ],
+                adapterInstanceIds: [openCodeId],
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    assertProviderInstanceEnabled: () => Effect.void,
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(
+                        threadId === parentThreadId
+                          ? { ...parent(), thread: { ...parent().thread, runtimeMode } }
+                          : childProjection,
+                      ),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        commands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, task)],
+                        };
+                      }),
+                  }),
+              }),
+            ),
+          );
+        };
+
+        const inherited = yield* delegateFrom("full-access");
+        assert.isTrue(Exit.isSuccess(inherited.outcome), JSON.stringify(inherited.outcome));
+        assert.deepEqual(
+          (inherited.commands[0] as { modelSelection: { options: unknown } }).modelSelection
+            .options,
+          [{ id: "variant", value: "high" }],
+        );
+
+        const explicit = yield* delegateFrom("approval-required", [
+          { id: "agent", value: "architect" },
+        ]);
+        assert.isTrue(Exit.isSuccess(explicit.outcome), JSON.stringify(explicit.outcome));
+        assert.deepEqual(
+          (explicit.commands[0] as { modelSelection: { options: unknown } }).modelSelection.options,
+          [
+            { id: "variant", value: "high" },
+            { id: "agent", value: "architect" },
+          ],
+        );
+      }),
+  );
+
   describe("resolveRuntimeMode", () => {
     const muse = {
       modelSelection: { instanceId: ProviderInstanceId.make("muse"), model: "muse-model" },
