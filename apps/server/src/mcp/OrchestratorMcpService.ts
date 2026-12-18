@@ -149,6 +149,7 @@ import {
   resolveRuntimeMode,
   runtimeModeRank,
   taskPrompt,
+  withoutNonInheritedDelegationOptions,
 } from "./delegatedTaskModes.ts";
 import {
   assertSendableThread,
@@ -2046,9 +2047,12 @@ const make = Effect.gen(function* () {
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
     let options = inheritsOptions
-      ? knownOptions(
-          withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
-          descriptors,
+      ? withoutNonInheritedDelegationOptions(
+          knownOptions(
+            withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
+            descriptors,
+          ),
+          descriptors ?? [],
         )
       : undefined;
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {

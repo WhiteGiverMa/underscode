@@ -2,7 +2,7 @@ import type { OpenCodeClient } from "@opencode/client/effect";
 import * as Effect from "effect/Effect";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { openCodePrice, type OpenCode2Model } from "./status.ts";
+import { openCodePrice, type OpenCode2Agent, type OpenCode2Model } from "./status.ts";
 
 // Cold catalogs take seconds; model reads already retry empty catalogs.
 const PROVIDER_NAME_TIMEOUT = "3 seconds";
@@ -16,6 +16,21 @@ const listProviders = (client: OpenCodeClient, directory: string | undefined) =>
     Effect.map((list) => list.data),
   );
 
+const listAgents = (client: OpenCodeClient, directory: string | undefined) =>
+  client.agent.list(locationOf(directory)).pipe(
+    Effect.timeout(PROVIDER_NAME_TIMEOUT),
+    Effect.map((list): ReadonlyArray<OpenCode2Agent> =>
+      list.data.map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        ...(agent.description ? { description: agent.description } : {}),
+        mode: agent.mode,
+        hidden: agent.hidden,
+      })),
+    ),
+    Effect.orElseSucceed((): ReadonlyArray<OpenCode2Agent> => []),
+  );
+
 const readCatalog = <E>(
   client: OpenCodeClient,
   directory: string | undefined,
@@ -26,10 +41,11 @@ const readCatalog = <E>(
       // Callers bound the read: a busy host can hold it past OpenCode's own activation wait.
       models: client.model.list(locationOf(directory)).pipe(Effect.map((list) => list.data)),
       providers,
+      agents: listAgents(client, directory),
     },
     { concurrency: "unbounded" },
   ).pipe(
-    Effect.map(({ models, providers }) => {
+    Effect.map(({ models, providers, agents }) => {
       const providerNames = new Map(providers.map((provider) => [provider.id, provider.name]));
       return models.map((model) => {
         const providerName = providerNames.get(model.providerID);
@@ -44,6 +60,7 @@ const readCatalog = <E>(
           released: model.time.released,
           deprecated: model.status === "deprecated",
           ...(baseCost ? { price: openCodePrice(baseCost) } : {}),
+          ...(agents.length > 0 ? { agents } : {}),
         };
       });
     }),

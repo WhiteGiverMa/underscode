@@ -1,5 +1,5 @@
 // Generate endpoints return 403 on the free tier; use and remove a temporary prompt session.
-import { AbsolutePath, Location, Model, Provider, Session } from "@opencode/client/effect";
+import { AbsolutePath, Agent, Location, Model, Provider, Session } from "@opencode/client/effect";
 import { TextGenerationError } from "@t3tools/contracts";
 import * as NodeURL from "node:url";
 import * as Deferred from "effect/Deferred";
@@ -158,6 +158,7 @@ const runOnServer = Effect.fn("Opencode2TextGeneration.runOnServer")(function* (
     const session = yield* client.session.create({
       title: `T3 Code ${input.operation}`,
       location: Location.PublicRef.make({ directory: AbsolutePath.make(input.cwd) }),
+      agent: Agent.ID.make("build"),
       model: Model.Ref.make({
         providerID: Provider.ID.make(parsed.providerID),
         id: Model.ID.make(parsed.modelID),

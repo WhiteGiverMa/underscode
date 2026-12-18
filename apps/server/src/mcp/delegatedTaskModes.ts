@@ -133,6 +133,26 @@ export const withoutAgentModePicks = (
 ): ReadonlyArray<ProviderOptionSelection> | undefined =>
   options?.filter((selection) => !isAgentModePick(selection, descriptors));
 
+const isNonInheritedDelegationOption = (
+  selection: ProviderOptionSelection,
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+) =>
+  descriptors.some(
+    (descriptor) => descriptor.id === selection.id && descriptor.inheritOnDelegate === false,
+  );
+
+/** `options` without selections whose descriptor opts out of parent-to-child delegation inheritance. */
+export const withoutNonInheritedDelegationOptions = (
+  options: ReadonlyArray<ProviderOptionSelection> | undefined,
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+): ReadonlyArray<ProviderOptionSelection> | undefined => {
+  if (options === undefined) return undefined;
+  const filtered = options.filter(
+    (selection) => !isNonInheritedDelegationOption(selection, descriptors),
+  );
+  return filtered.length === 0 ? undefined : filtered;
+};
+
 /** Every option a provider instance advertises, across its models. */
 export const providerOptionDescriptors = (
   provider:
