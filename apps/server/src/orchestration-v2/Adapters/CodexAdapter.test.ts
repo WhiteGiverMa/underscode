@@ -634,6 +634,25 @@ const makeSourceTurn = (input: {
 const assistantMessages = (harness: AdapterHarness.AdapterHarness) =>
   harness.eventsOf("message.updated").filter((event) => event.message.role === "assistant");
 
+const registerHttpMcp = Effect.fnUntraced(function* (scenario: string, name: string) {
+  yield* (yield* McpProviderSessions.McpProviderSessions).set({
+    environmentId: EnvironmentId.make("env"),
+    threadId: ThreadId.make(`thread-${scenario}`),
+    providerSessionId: `provider-session-${scenario}`,
+    providerInstanceId: CodexAdapter.CODEX_DEFAULT_INSTANCE_ID,
+    endpoint: "http://127.0.0.1:43123/mcp",
+    authorizationHeader: "Bearer test",
+    browserToolsAvailable: false,
+    tools: {
+      servers: [
+        { name, transport: { type: "http", url: `https://${name}.example/mcp`, headers: [] } },
+      ],
+      disabledSkills: [],
+      fingerprint: name,
+    },
+  });
+});
+
 const deriveCodexTurnId = (nativeTurnId: string) =>
   Effect.map(IdAllocator.IdAllocatorV2, (allocator) =>
     allocator.derive.providerTurn({
@@ -1479,10 +1498,9 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("adds session MCP servers, stdio thread ids, user MCP servers and skill switches", () =>
+  it.effect("isolates session MCP transports and preserves unrelated settings", () =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";
-      const inventories: Array<readonly string[]> = [];
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-mcp"),
         threadId: ThreadId.make(`thread-${scenario}`),
@@ -1492,11 +1510,6 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
         tools: {
-          reportNativeMcp: (names) =>
-            Effect.sync(() => {
-              inventories.push(names);
-              return [];
-            }),
           servers: [
             {
               ...CE.server,
@@ -1562,9 +1575,12 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                     mcp_servers: {
                       envprobe: { command: "python3", env: { FOO: "bar" } },
                       "agy-ptc": { command: "code-engine" },
-                      "code-engine": { command: "code-engine" },
+                      "code-engine": { command: "code-engine", args: ["serve"] },
                       shared: { command: "node" },
                       switched: { command: "node" },
+                      "t3-switched": { command: "node" },
+                      t3_switched_2: { url: "https://example.org/mcp" },
+                      "t3-code-direct": { command: "node" },
                       remote: { url: "https://example.com/mcp" },
                       "dotted.name": { command: "node" },
                     },
@@ -1575,11 +1591,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         },
       });
       const startParams = controller.requests().find((request) => request.method === "thread/start")
-        ?.params as { readonly config?: Record<string, unknown> };
+        ?.params as {
+        readonly config?: Record<string, unknown>;
+      };
       const config = startParams?.config ?? {};
       assert.equal(config[T3_THREAD_ENV_KEY], `thread-${scenario}`);
       assert.equal(config["mcp_servers.envprobe.env.T3CODE_THREAD_ID"], `thread-${scenario}`);
-      assert.deepEqual(config["mcp_servers.shared"], {
+      assert.deepEqual(config["mcp_servers.t3-shared"], {
         command: "node",
         args: ["shared.js"],
         env: { SOURCE: "pilot", T3CODE_THREAD_ID: `thread-${scenario}` },
@@ -1589,18 +1607,22 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         args: [],
         env: { T3CODE_THREAD_ID: `thread-${scenario}` },
       });
-      assert.deepEqual(config["mcp_servers.switched"], {
+      assert.deepEqual(config["mcp_servers.t3-switched-3"], {
         url: "https://example.com/mcp",
         http_headers: {},
       });
+      assert.equal(config["mcp_servers.t3-switched.env.T3CODE_THREAD_ID"], `thread-${scenario}`);
+      for (const name of ["code-engine", "shared", "switched", "t3-code-direct"]) {
+        assert.isUndefined(config[`mcp_servers.${name}`]);
+        assert.isUndefined(config[`mcp_servers.${name}.env.T3CODE_THREAD_ID`]);
+        assert.equal(config[`mcp_servers.${name}.enabled`], false);
+      }
       assert.equal(config["mcp_servers.remote.enabled"], false);
-      assert.isTrue(inventories.at(-1)?.includes("agy-ptc"));
       assert.equal(config["mcp_servers.agy-ptc.enabled"], false);
-      assert.isUndefined(config["mcp_servers.code-engine.enabled"]);
-      assert.isUndefined(config["mcp_servers.code-engine.env.T3CODE_THREAD_ID"]);
-      assert.deepEqual(config["mcp_servers.code-engine"], {
+      assert.deepEqual(config["mcp_servers.code_engine"], {
         url: "http://127.0.0.1:43212/mcp",
         http_headers: { Authorization: "Bearer lease" },
+        omit_tools_from: ["code_mode", "deferred"],
       });
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
@@ -1619,7 +1641,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         http_headers: { Authorization: "Bearer secret-codex-token" },
         disabled_tools: ["t3_thread_wait", "delegate_task"],
       });
-      assert.deepEqual(config["mcp_servers.t3-code-direct"], {
+      assert.deepEqual(config["mcp_servers.t3_code_direct"], {
         url: "http://127.0.0.1:43123/mcp",
         tool_timeout_sec: 3_900,
         http_headers: {
@@ -1629,6 +1651,38 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         enabled_tools: ["t3_thread_wait", "delegate_task"],
         omit_tools_from: ["code_mode", "deferred"],
       });
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("holds back MCP credentials when Codex cannot isolate the session tables", () =>
+    Effect.gen(function* () {
+      const scenario = "mcp-unavailable";
+      yield* registerHttpMcp(scenario, "browse");
+      let unavailable = true;
+      const { harness, controller } = yield* openCodexHarness({
+        scenario,
+        ensureThread: false,
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) => {
+            if (method !== "config/read") return fallback();
+            if (unavailable) return Effect.fail(codexRpcError(method, -32603, "unavailable"));
+            return Effect.succeed({
+              config: { mcp_servers: { "t3-code": { command: "a" }, t3_code: { command: "b" } } },
+              origins: {},
+            });
+          },
+        },
+      });
+      for (const message of [/could not list its MCP servers/, /t3-code and t3_code/]) {
+        const failure = yield* Effect.flip(
+          harness.ensureThread({ threadId: harness.defaultThreadId }),
+        );
+        assert.instanceOf(failure, ProviderAdapter.ProviderAdapterEnsureThreadError);
+        assert.instanceOf(failure.cause, ProviderAdapter.ProviderAdapterProtocolError);
+        assert.match(failure.cause.detail, message);
+        unavailable = false;
+      }
+      assert.isFalse(controller.requests().some((request) => request.method === "thread/start"));
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -1964,21 +2018,30 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("signs a Codex MCP server in only while it isn't connected in the thread", () =>
+  it.effect("signs in a disconnected MCP server and recognizes its alias after unload", () =>
     Effect.gen(function* () {
+      const scenario = "codex-mcp-sign-in";
+      yield* registerHttpMcp(scenario, "linear");
       let statusCalls = 0;
       const authorizationUrl =
         "https://linear.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A50123%2Fcallback%2Fabc&state=s1";
-      const { harness, thread } = yield* openCodexHarness({
-        scenario: "codex-mcp-sign-in",
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario,
         client: {
-          onRequest: (method, params, ctrl, fallback) => {
+          onRequest: (method, params, _ctrl, fallback) => {
+            if (method === "config/read") {
+              return Effect.succeed({
+                config: { mcp_servers: { linear: { command: "native" } } },
+                origins: {},
+              });
+            }
             if (method === "mcpServerStatus/list") {
+              assert.propertyVal(params, "serverName", "t3-linear");
               statusCalls += 1;
               return Effect.succeed({
                 data: [
                   {
-                    name: "linear",
+                    name: "t3-linear",
                     runtimeStatus: statusCalls === 1 ? "connected" : "authenticationRequired",
                     authStatus: "oAuth",
                     tools: {},
@@ -1989,16 +2052,8 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
               });
             }
             if (method === "mcpServer/oauth/login") {
-              const threadId = (params as { readonly threadId: string }).threadId;
-              return ctrl
-                .schedule(
-                  ctrl.emitNotification("mcpServer/oauthLogin/completed", {
-                    name: "linear",
-                    threadId,
-                    success: true,
-                  }),
-                )
-                .pipe(Effect.as({ authorizationUrl }));
+              assert.propertyVal(params, "name", "t3-linear");
+              return Effect.succeed({ authorizationUrl });
             }
             return fallback();
           },
@@ -2008,9 +2063,16 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       const input = { providerThread: thread.currentProviderThread(), server: "linear" };
       assert.deepEqual(yield* mcpSignIn.start(input), { authorizationUrl: null });
       assert.deepEqual(yield* mcpSignIn.start(input), { authorizationUrl });
+      const threadId = input.providerThread.nativeThreadRef!.nativeId;
+      yield* controller.emitNotification("thread/closed", { threadId });
+      yield* controller.emitNotification("mcpServer/oauthLogin/completed", {
+        name: "t3-linear",
+        threadId,
+        success: true,
+      });
       yield* mcpSignIn.complete({
         ...input,
-        callbackUrl: "127.0.0.1:50123/callback/abc?code=c1&state=s1",
+        callbackUrl: "already handled by the browser",
       });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
@@ -4658,14 +4720,24 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
     ],
   };
 
-  it.effect("resumes an unloaded native thread and retries an MCP resource read", () =>
+  it.effect("uses the saved project for MCP resource recovery, resume and fork", () =>
     Effect.gen(function* () {
+      const scenario = "mcp-resource-recovery";
+      yield* registerHttpMcp(scenario, "weather");
       let readCalls = 0;
       const { harness, thread, controller } = yield* openCodexHarness({
-        scenario: "mcp-resource-recovery",
+        scenario,
         client: {
           onRequest: (method, params, _ctrl, fallback) => {
+            if (method === "config/read" && readCalls > 0) {
+              assert.propertyVal(params, "cwd", "/weather-project");
+              return Effect.succeed({
+                config: { mcp_servers: { weather: { command: "native" } } },
+                origins: {},
+              });
+            }
             if (method === "mcpServer/resource/read") {
+              assert.propertyVal(params, "server", readCalls === 0 ? "weather" : "t3-weather");
               readCalls += 1;
               if (readCalls === 1) {
                 return Effect.fail(
@@ -4696,11 +4768,23 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
         uri: MCP_APP_RESOURCE,
       });
       assert.deepEqual(result, mcpResourceResult);
-      const resumeReq = controller.requests().find((r) => r.method === "thread/resume");
-      assert.ok(!Predicate.hasProperty(resumeReq?.params, "cwd"));
-      assert.ok(!Predicate.hasProperty(resumeReq?.params, "model"));
-      const lastConfigRead = controller.requests().findLast((r) => r.method === "config/read");
-      assert.deepEqual(lastConfigRead?.params, { cwd: "/weather-project", includeLayers: false });
+      yield* harness.session.resumeThread({ providerThread: thread.currentProviderThread() });
+      yield* registerHttpMcp("weather-fork", "weather");
+      yield* thread.fork({ targetThreadId: ThreadId.make("thread-weather-fork") });
+      const loads = controller
+        .requests()
+        .filter((r) => r.method === "thread/resume" || r.method === "thread/fork");
+      assert.lengthOf(loads, 3);
+      for (const { params } of loads) {
+        assert.ok(!Predicate.hasProperty(params, "cwd"));
+        assert.ok(!Predicate.hasProperty(params, "model"));
+        const { config } = params as { config: Record<string, unknown> };
+        assert.equal(config["mcp_servers.weather.enabled"], false);
+        assert.deepEqual(config["mcp_servers.t3-weather"], {
+          url: "https://weather.example/mcp",
+          http_headers: {},
+        });
+      }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -4789,9 +4873,12 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
-  it.effect("restores Codex traces with and without the public metadata-only rows", () =>
+  it.effect("keeps managed traces on the active Code Engine across native MCP changes", () =>
     Effect.gen(function* () {
       const scenario = "codex-managed-traces";
+      let native: string[] = [];
+      let server = "code-engine";
+      const inventories: Array<readonly string[]> = [];
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("env"),
         threadId: ThreadId.make(`thread-${scenario}`),
@@ -4800,16 +4887,35 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer test",
         browserToolsAvailable: false,
-        tools: CE.tools,
+        tools: {
+          ...CE.tools,
+          servers: [],
+          reportNativeMcp: (names) =>
+            Effect.sync(() => {
+              inventories.push(names);
+              return CE.tools.servers;
+            }),
+        },
       });
-      const { harness, thread } = yield* openCodexHarness({
+      const { harness, thread, controller } = yield* openCodexHarness({
         scenario,
         client: {
+          onRequest: (method, _params, _ctrl, fallback) =>
+            method === "config/read"
+              ? Effect.succeed({
+                  config: {
+                    mcp_servers: Object.fromEntries(
+                      native.map((name) => [name, { command: "code-engine" }]),
+                    ),
+                  },
+                  origins: {},
+                })
+              : fallback(),
           onTurnStart: ({ threadId, turnId, controller }) =>
             Effect.gen(function* () {
-              for (const id of ["text", "structured"]) {
+              for (const id of ["text", "structured", "other"]) {
                 const result =
-                  id === "text"
+                  id !== "structured"
                     ? { content: [{ type: "text", text: CE.header }] }
                     : {
                         content: [],
@@ -4823,8 +4929,13 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
                   turnId,
                   item: {
                     type: "mcpToolCall",
-                    id,
-                    server: "code-engine",
+                    id: `${turnId}-${id}`,
+                    server:
+                      id === "other"
+                        ? server === "code-engine"
+                          ? "code_engine"
+                          : "code-engine"
+                        : server,
                     tool: "exec",
                     arguments: CE.input,
                     status: "completed",
@@ -4836,12 +4947,39 @@ describe("CodexAdapter background commands, Stop containment & MCP apps", () => 
             }),
         },
       });
-      yield* thread.turn("read");
-      const items = harness.turnItems().filter((i) => i.type === "dynamic_tool");
-      assert.lengthOf(items, 2);
-      for (const item of items) {
-        assert.equal(item.toolSource?.name, "code engine");
-        assert.deepEqual(item.metadata, { ptc: CE.ptc });
+      for (const [names, wireName] of [
+        [[], "code-engine"],
+        [["code-engine"], "code_engine"],
+        [["code-engine", "code_engine", "mcplex"], "codeengine"],
+        [["code-engine", "code_engine", "codeengine"], "codeengine-2"],
+        [[], "code-engine"],
+      ] as const) {
+        native = [...names];
+        server = wireName;
+        yield* thread.turn("read");
+        assert.deepEqual(inventories.at(-1), native);
+        const load = controller
+          .requests()
+          .findLast((r) => r.method === "thread/start" || r.method === "thread/resume")?.params as {
+          config: Record<string, unknown>;
+        };
+        assert.deepEqual(load.config[`mcp_servers.${server}`], {
+          url: CE.server.transport.url,
+          http_headers: {},
+          omit_tools_from: ["code_mode", "deferred"],
+        });
+        for (const name of native) assert.equal(load.config[`mcp_servers.${name}.enabled`], false);
+        const items = harness
+          .turnItems()
+          .filter((i) => i.type === "dynamic_tool")
+          .slice(-3);
+        assert.lengthOf(items, 3);
+        for (const item of items.slice(0, 2)) {
+          assert.equal(item.toolName, "code-engine.exec");
+          assert.equal(item.toolSource?.name, "code engine");
+          assert.deepEqual(item.metadata, { ptc: CE.ptc });
+        }
+        assert.notDeepEqual(items[2]?.metadata, { ptc: CE.ptc });
       }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
