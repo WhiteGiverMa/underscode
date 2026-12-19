@@ -1293,4 +1293,199 @@ describe("managedQuotaNotice accounts", () => {
     expect(pool?.windows[0]?.columns).toHaveLength(1);
     expect(pool?.windows[0]?.columns[0]?.account.instanceId).toBe("agy-personal");
   });
+
+  it("preserves higher calibrated window capacity and recomputes remaining USD when a fresher secondary environment has lower local spend", () => {
+    const winEnv = EnvironmentId.make("local-windows");
+    const wslEnv = EnvironmentId.make("wsl-ubuntu");
+    const driver = ProviderDriverKind.make("antigravity");
+
+    const winProvider: ServerProvider = provider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver,
+      displayName: "Antigravity",
+      version: "1.5.30",
+      auth: { status: "authenticated", email: "user@example.com" },
+      usageLimits: {
+        checkedAt: "2026-12-19T17:39:42.735Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Session",
+            usedPercent: 1.67,
+            remainingFraction: 0.9833,
+            resetsAt: "2026-12-19T21:29:58.000Z",
+            windowDurationMins: 300,
+            estimatedFullUsd: 67.09,
+            estimatedRemainingUsd: 65.969597,
+            windowBilledCostUsd: 1.5,
+            calibrationSampleCount: 20,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 72.35,
+            remainingFraction: 0.2765,
+            resetsAt: "2026-12-19T22:48:21.000Z",
+            windowDurationMins: 10080,
+            estimatedFullUsd: 373.29,
+            estimatedRemainingUsd: 103.214685,
+            windowBilledCostUsd: 304.92,
+            calibrationSampleCount: 16,
+          },
+        ],
+      },
+    });
+
+    const wslProvider: ServerProvider = provider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver,
+      displayName: "Antigravity",
+      version: "1.5.30",
+      auth: { status: "authenticated", email: "user@example.com" },
+      usageLimits: {
+        checkedAt: "2026-12-19T17:39:47.435Z",
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Session",
+            usedPercent: 2,
+            remainingFraction: 0.98,
+            resetsAt: "2026-12-19T21:29:58.000Z",
+            windowDurationMins: 300,
+            estimatedFullUsd: 2.17,
+            estimatedRemainingUsd: 2.1266,
+            calibrationSampleCount: 1,
+          },
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 72.36,
+            remainingFraction: 0.2764,
+            resetsAt: "2026-12-19T22:48:21.000Z",
+            windowDurationMins: 10080,
+            estimatedFullUsd: 9.93,
+            estimatedRemainingUsd: 2.744652,
+            windowBilledCostUsd: 7.18,
+            calibrationSampleCount: 1,
+          },
+        ],
+      },
+    });
+
+    const presentations = new Map([
+      [
+        winEnv,
+        {
+          entry: { target: { label: "Windows" } },
+          serverConfig: { providers: [winProvider] },
+        },
+      ],
+      [
+        wslEnv,
+        {
+          entry: { target: { label: "WSL (Ubuntu)" } },
+          serverConfig: { providers: [wslProvider] },
+        },
+      ],
+    ]) as unknown as Parameters<typeof collectLimitAccounts>[0];
+
+    const [account] = collectLimitAccounts(presentations);
+    expect(account?.limits.checkedAt).toBe("2026-12-19T17:39:47.435Z");
+    const byId = new Map(account?.limits.windows.map((window) => [window.id, window]));
+
+    const session = byId.get("gemini-5h");
+    expect(session?.remainingFraction).toBe(0.98);
+    expect(session?.estimatedFullUsd).toBe(67.09);
+    expect(session?.estimatedRemainingUsd).toBeCloseTo(67.09 * 0.98, 5);
+    expect(session?.windowBilledCostUsd).toBeCloseTo(1.5, 5);
+    expect(session?.calibrationSampleCount).toBe(20);
+
+    const weekly = byId.get("gemini-weekly");
+    expect(weekly?.remainingFraction).toBe(0.2764);
+    expect(weekly?.estimatedFullUsd).toBe(373.29);
+    expect(weekly?.estimatedRemainingUsd).toBeCloseTo(373.29 * 0.2764, 5);
+    expect(weekly?.windowBilledCostUsd).toBeCloseTo(312.1, 5);
+    expect(weekly?.calibrationSampleCount).toBe(16);
+  });
+
+  it("retains older environment capacity estimate when a fresher probe has no USD estimate", () => {
+    const winEnv = EnvironmentId.make("local-windows");
+    const wslEnv = EnvironmentId.make("wsl-ubuntu");
+    const driver = ProviderDriverKind.make("antigravity");
+
+    const winProvider: ServerProvider = provider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver,
+      displayName: "Antigravity",
+      version: "1.5.30",
+      auth: { status: "authenticated", email: "user@example.com" },
+      usageLimits: {
+        checkedAt: "2026-12-19T17:39:42.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 40,
+            remainingFraction: 0.6,
+            resetsAt: "2026-12-19T22:48:21.000Z",
+            windowDurationMins: 10080,
+            estimatedFullUsd: 200,
+            estimatedRemainingUsd: 120,
+            calibrationSampleCount: 10,
+          },
+        ],
+      },
+    });
+
+    const wslProvider: ServerProvider = provider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver,
+      displayName: "Antigravity",
+      version: "1.5.30",
+      auth: { status: "authenticated", email: "user@example.com" },
+      usageLimits: {
+        checkedAt: "2026-12-19T17:40:00.000Z",
+        windows: [
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 50,
+            remainingFraction: 0.5,
+            resetsAt: "2026-12-19T22:48:21.000Z",
+            windowDurationMins: 10080,
+          },
+        ],
+      },
+    });
+
+    const presentations = new Map([
+      [
+        winEnv,
+        {
+          entry: { target: { label: "Windows" } },
+          serverConfig: { providers: [winProvider] },
+        },
+      ],
+      [
+        wslEnv,
+        {
+          entry: { target: { label: "WSL (Ubuntu)" } },
+          serverConfig: { providers: [wslProvider] },
+        },
+      ],
+    ]) as unknown as Parameters<typeof collectLimitAccounts>[0];
+
+    const [account] = collectLimitAccounts(presentations);
+    const weekly = account?.limits.windows[0];
+    expect(weekly?.remainingFraction).toBe(0.5);
+    expect(weekly?.estimatedFullUsd).toBe(200);
+    expect(weekly?.estimatedRemainingUsd).toBe(100);
+    expect(weekly?.calibrationSampleCount).toBe(10);
+  });
 });

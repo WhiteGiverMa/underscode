@@ -23,6 +23,105 @@ import * as DateTime from "effect/DateTime";
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
+const SAME_RESET_TOLERANCE_MS = 5 * MINUTE;
+
+function roundCapacityUsd(value: number): number {
+  return Math.round(value * 1e6) / 1e6;
+}
+
+function validPositiveUsd(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function sameWindowResetCycle(
+  left: ServerProviderUsageWindow,
+  right: ServerProviderUsageWindow,
+): boolean {
+  const leftMs = left.resetsAt ? Date.parse(left.resetsAt) : Number.NaN;
+  const rightMs = right.resetsAt ? Date.parse(right.resetsAt) : Number.NaN;
+  if (!Number.isFinite(leftMs) && !Number.isFinite(rightMs)) return true;
+  if (!Number.isFinite(leftMs) || !Number.isFinite(rightMs)) return false;
+  return Math.abs(leftMs - rightMs) <= SAME_RESET_TOLERANCE_MS;
+}
+
+function windowRemainingRatio(window: ServerProviderUsageWindow): number {
+  if (window.remainingFraction !== undefined && Number.isFinite(window.remainingFraction)) {
+    return Math.max(0, Math.min(1, window.remainingFraction));
+  }
+  return Math.max(0, Math.min(1, (100 - window.usedPercent) / 100));
+}
+
+function mergeWindowCapacity(
+  winner: ServerProviderUsageWindow,
+  other: ServerProviderUsageWindow | undefined,
+  distinctEnvironments: boolean,
+): ServerProviderUsageWindow {
+  if (!other) return winner;
+
+  const winnerFull = validPositiveUsd(winner.estimatedFullUsd);
+  const otherFull = validPositiveUsd(other.estimatedFullUsd);
+  const winnerSamples = winner.calibrationSampleCount ?? 0;
+  const otherSamples = other.calibrationSampleCount ?? 0;
+
+  let mergedFull = winnerFull;
+  let mergedSamples = winner.calibrationSampleCount;
+
+  if (winnerFull !== undefined && otherFull !== undefined) {
+    // Each environment only observes its own local spend against the shared account-wide quota drop,
+    // so a low-spend secondary environment strictly underestimates capacity. Prefer the higher
+    // calibrated full capacity rather than letting a fresher secondary probe overwrite it.
+    if (otherFull > winnerFull) {
+      mergedFull = otherFull;
+      mergedSamples = Math.max(winnerSamples, otherSamples) || undefined;
+    } else if (otherSamples > winnerSamples) {
+      mergedSamples = otherSamples;
+    }
+  } else if (otherFull !== undefined) {
+    mergedFull = otherFull;
+    mergedSamples = other.calibrationSampleCount ?? winner.calibrationSampleCount;
+  }
+
+  const winnerBilled = validPositiveUsd(winner.windowBilledCostUsd);
+  const otherBilled = validPositiveUsd(other.windowBilledCostUsd);
+  let mergedBilled = winnerBilled;
+  if (distinctEnvironments && sameWindowResetCycle(winner, other)) {
+    const sum = (winnerBilled ?? 0) + (otherBilled ?? 0);
+    mergedBilled = sum > 0 ? roundCapacityUsd(sum) : undefined;
+  } else if (
+    mergedBilled === undefined &&
+    otherBilled !== undefined &&
+    sameWindowResetCycle(winner, other)
+  ) {
+    mergedBilled = otherBilled;
+  }
+
+  const remainingRatio = windowRemainingRatio(winner);
+  const mergedRemaining =
+    mergedFull !== undefined
+      ? roundCapacityUsd(mergedFull * remainingRatio)
+      : winner.estimatedRemainingUsd;
+
+  if (
+    mergedFull === winner.estimatedFullUsd &&
+    mergedRemaining === winner.estimatedRemainingUsd &&
+    mergedBilled === winner.windowBilledCostUsd &&
+    mergedSamples === winner.calibrationSampleCount
+  ) {
+    return winner;
+  }
+
+  return {
+    ...winner,
+    ...(mergedFull !== undefined
+      ? {
+          estimatedFullUsd: mergedFull,
+          estimatedRemainingUsd: mergedRemaining,
+        }
+      : {}),
+    ...(mergedBilled !== undefined ? { windowBilledCostUsd: mergedBilled } : {}),
+    ...(mergedSamples !== undefined ? { calibrationSampleCount: mergedSamples } : {}),
+  };
+}
 
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
@@ -393,6 +492,12 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       return;
     }
     const fresher = Date.parse(next.limits.checkedAt) > Date.parse(previous.limits.checkedAt);
+    const hasNewEnvironment = next.environments.some(
+      (candidate) =>
+        !previous.environments.some((seen) => seen.environmentId === candidate.environmentId),
+    );
+    const distinctEnvironments =
+      previous.environments.length > 0 && next.environments.length > 0 && hasNewEnvironment;
     const environments = [
       ...previous.environments,
       ...next.environments.filter(
@@ -401,6 +506,11 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       ),
     ];
     const winner = fresher ? next : previous;
+    const loser = fresher ? previous : next;
+    const loserWindowsById = new Map(loser.limits.windows.map((window) => [window.id, window]));
+    const mergedWindows = winner.limits.windows.map((window) =>
+      mergeWindowCapacity(window, loserWindowsById.get(window.id), distinctEnvironments),
+    );
     const creditSource = creditSources.get(key);
     // A hub e-mail names the account better than the driver's default instance name.
     const hubEmail = [previous, next].some(
@@ -424,6 +534,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         (creditSource ? creditSource.redeem : (winner.redeem ?? previous.redeem ?? next.redeem)),
       limits: {
         ...winner.limits,
+        windows: mergedWindows,
         ...(creditSource?.limits.resetCredits
           ? { resetCredits: creditSource.limits.resetCredits }
           : { resetCredits: undefined }),
