@@ -45,6 +45,7 @@ function summary(
     volumeId?: string;
     physicalSourceId?: string;
     distinctSessions?: number;
+    instanceId?: UsageBucket["instanceId"];
   }[],
   contractVersion: number = USAGE_CONTRACT_VERSION,
 ): UsageSummary {
@@ -71,6 +72,7 @@ function summary(
       malformedRecords: 0,
       distinctSessions: source.distinctSessions ?? 1,
       message: null,
+      ...(source.instanceId === undefined ? {} : { instanceId: source.instanceId }),
     })),
     pricing: { status: "fresh", source: "litellm", fetchedAt: null, knownModels: 10 },
     scanDurationMs: 1,
@@ -362,5 +364,75 @@ describe("mergeUsage", () => {
         expect(merged.duplicateSources).toEqual([`windows: ${windows.homePath}`]);
       }
     });
+  });
+
+  it("rolls up per-instance and unbound usage totals separately under merged.instances", () => {
+    const instA = "agy-izumi" as UsageBucket["instanceId"];
+    const instB = "agy-taki" as UsageBucket["instanceId"];
+    const merged = mergeUsage(
+      [
+        environment(
+          "env-a",
+          summary(
+            [
+              bucket({
+                provider: "antigravity",
+                sourcePath: "/profiles/a",
+                instanceId: instA,
+                costUsd: 12,
+              }),
+              bucket({
+                provider: "antigravity",
+                sourcePath: "/profiles/b",
+                instanceId: instB,
+                costUsd: 6,
+              }),
+              bucket({
+                provider: "antigravity",
+                sourcePath: "/external/agy",
+                costUsd: 2,
+              }),
+            ],
+            [
+              {
+                provider: "antigravity",
+                hostId: "pc",
+                homePath: "/profiles/a",
+                distinctSessions: 5,
+                instanceId: instA,
+              },
+              {
+                provider: "antigravity",
+                hostId: "pc",
+                homePath: "/profiles/b",
+                distinctSessions: 3,
+                instanceId: instB,
+              },
+              {
+                provider: "antigravity",
+                hostId: "pc",
+                homePath: "/external/agy",
+                distinctSessions: 1,
+              },
+            ],
+          ),
+        ),
+      ],
+      USAGE_CONTRACT_VERSION,
+    );
+
+    expect(merged.costUsd).toBe(20);
+    expect(
+      merged.instances.map((entry) => ({
+        instanceId: entry.instanceId,
+        costUsd: entry.costUsd,
+        sessions: entry.sessions,
+        providerCostShare: entry.providerCostShare,
+      })),
+    ).toEqual([
+      { instanceId: "agy-izumi", costUsd: 12, sessions: 5, providerCostShare: 0.6 },
+      { instanceId: "agy-taki", costUsd: 6, sessions: 3, providerCostShare: 0.3 },
+      { instanceId: null, costUsd: 2, sessions: 1, providerCostShare: 0.1 },
+    ]);
   });
 });

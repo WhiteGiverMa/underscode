@@ -72,6 +72,9 @@ export function limitsNotice(
   if (limits.unavailable?.reason === "probeFailed") {
     return limits.unavailable.message ?? resolve(msg("Could not read limits."));
   }
+  if (limits.managedQuotaNotice && limits.windows.length === 0) {
+    return resolve(msg("Administrator-managed quota"));
+  }
   return limits.windows.length === 0 ? resolve(msg("No limits reported.")) : null;
 }
 
@@ -91,8 +94,9 @@ export function collectLimitNotices(
       const limits = provider.usageLimits;
       // A bare unsupported means the account has no limits; an external usage link shows its message.
       if (
-        limits?.unavailable?.reason === "unsupported" &&
-        (!limits.unavailable.message || limits.externalUsage)
+        limits?.managedQuotaNotice ||
+        (limits?.unavailable?.reason === "unsupported" &&
+          (!limits.unavailable.message || limits.externalUsage))
       ) {
         continue;
       }

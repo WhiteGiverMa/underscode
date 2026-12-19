@@ -10,12 +10,19 @@ export const METRIC_OPTIONS = [
   { value: "limits", label: msg("Limits"), command: "usage.limits" },
 ] as const satisfies readonly { value: UsageMetric; label: string; command: KeybindingCommand }[];
 
+export type UsageWindowPeriod = "cycle" | 1 | 7 | 30 | 90;
+
 export const WINDOW_OPTIONS = [
-  { days: 1, label: msg("Past 24h"), command: "usage.period.day" },
-  { days: 7, label: msg("7 days"), command: "usage.period.week" },
-  { days: 30, label: msg("30 days"), command: "usage.period.month" },
-  { days: 90, label: msg("90 days"), command: "usage.period.quarter" },
-] as const;
+  { period: "cycle", label: msg("Billing cycle"), command: "usage.period.cycle" },
+  { period: 1, label: msg("Past 24h"), command: "usage.period.day" },
+  { period: 7, label: msg("7 days"), command: "usage.period.week" },
+  { period: 30, label: msg("30 days"), command: "usage.period.month" },
+  { period: 90, label: msg("90 days"), command: "usage.period.quarter" },
+] as const satisfies readonly {
+  period: UsageWindowPeriod;
+  label: string;
+  command: KeybindingCommand;
+}[];
 
 export function resolveUsageShortcut(
   event: ShortcutEventLike & { target: EventTarget | null },

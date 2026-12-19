@@ -1,6 +1,7 @@
 import {
   USAGE_MERGE_COMPATIBLE_SINCE,
   type EnvironmentId,
+  type ProviderInstanceId,
   type UsageBucket,
   type UsageProviderKind,
   type UsageSource,
@@ -23,6 +24,22 @@ export interface ProviderTotals {
   readonly sessions: number;
   readonly costShare: number;
   readonly tokenShare: number;
+}
+
+export interface InstanceTotals {
+  readonly provider: UsageProviderKind;
+  /** Null when records came from an external or shared directory not bound to one instance. */
+  readonly instanceId: ProviderInstanceId | null;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly tokens: UsageTokenTotals;
+  readonly records: number;
+  readonly unpricedRecords: number;
+  readonly sessions: number;
+  readonly costShare: number;
+  readonly tokenShare: number;
+  readonly providerCostShare: number;
+  readonly providerTokenShare: number;
 }
 
 export interface ModelTotals {
@@ -102,6 +119,7 @@ export interface MergedUsage {
   readonly records: number;
   readonly sessions: number;
   readonly providers: readonly ProviderTotals[];
+  readonly instances: readonly InstanceTotals[];
   readonly models: readonly ModelTotals[];
   readonly daily: readonly DailyTotals[];
   readonly hourly: readonly HourlyTotals[];
@@ -159,7 +177,13 @@ function bucketsForSource(summary: UsageSummary, source: UsageSource): readonly 
 }
 
 function bucketKey(bucket: UsageBucket): string {
-  return JSON.stringify([bucket.day, bucket.hourStart ?? null, bucket.provider, bucket.model]);
+  return JSON.stringify([
+    bucket.day,
+    bucket.hourStart ?? null,
+    bucket.provider,
+    bucket.instanceId ?? null,
+    bucket.model,
+  ]);
 }
 
 function claimSources(
@@ -248,6 +272,11 @@ function claimSources(
   };
 }
 
+const instanceAccumulatorKey = (
+  provider: UsageProviderKind,
+  instanceId: ProviderInstanceId | undefined,
+): string => `${provider}\u0000${instanceId ?? ""}`;
+
 function ownedContribution(
   environment: EnvironmentUsage,
   ownerScanByFingerprint: ReadonlyMap<string, { readonly source: UsageSource }>,
@@ -257,10 +286,26 @@ function ownedContribution(
 ): {
   readonly buckets: readonly UsageBucket[];
   readonly sessionsByProvider: ReadonlyMap<UsageProviderKind, number>;
+  readonly sessionsByInstance: ReadonlyMap<
+    string,
+    {
+      readonly provider: UsageProviderKind;
+      readonly instanceId: ProviderInstanceId | null;
+      readonly sessions: number;
+    }
+  >;
 } {
   const ownedProviders = new Set<UsageProviderKind>();
   const ownedSources = new Set<string>();
   const sessionsByProvider = new Map<UsageProviderKind, number>();
+  const sessionsByInstance = new Map<
+    string,
+    {
+      readonly provider: UsageProviderKind;
+      readonly instanceId: ProviderInstanceId | null;
+      readonly sessions: number;
+    }
+  >();
   for (const source of environment.summary.sources) {
     if (source.status === "missing") continue;
     const key = sourceKey(source.fingerprint);
@@ -270,12 +315,16 @@ function ownedContribution(
       const provider = source.fingerprint.provider;
       ownedProviders.add(provider);
       ownedSources.add(`${provider}\u0000${source.fingerprint.resolvedHomePath}`);
+      const sourceSessions = sessionsByFingerprint.get(key) ?? source.distinctSessions;
       // Count distinct sessions per directory; bucket sums overcount sessions spanning days/models.
-      sessionsByProvider.set(
+      sessionsByProvider.set(provider, (sessionsByProvider.get(provider) ?? 0) + sourceSessions);
+      const instKey = instanceAccumulatorKey(provider, source.instanceId);
+      const existingInst = sessionsByInstance.get(instKey);
+      sessionsByInstance.set(instKey, {
         provider,
-        (sessionsByProvider.get(provider) ?? 0) +
-          (sessionsByFingerprint.get(key) ?? source.distinctSessions),
-      );
+        instanceId: source.instanceId ?? null,
+        sessions: (existingInst?.sessions ?? 0) + sourceSessions,
+      });
     }
   }
   return {
@@ -287,6 +336,7 @@ function ownedContribution(
           : ownedSources.has(`${bucket.provider}\u0000${bucket.sourcePath}`)),
     ),
     sessionsByProvider,
+    sessionsByInstance,
   };
 }
 
@@ -315,6 +365,7 @@ const EMPTY_MERGED: MergedUsage = {
   records: 0,
   sessions: 0,
   providers: [],
+  instances: [],
   models: [],
   daily: [],
   hourly: [],
@@ -386,6 +437,21 @@ export function mergeUsage(
     UsageProviderKind,
     { costUsd: number; totalTokens: number; records: number; sessions: number }
   >();
+  const instanceAccumulator = new Map<
+    string,
+    {
+      provider: UsageProviderKind;
+      instanceId: ProviderInstanceId | null;
+      costUsd: number;
+      totalTokens: number;
+      tokens: UsageTokenTotals;
+      records: number;
+      unpricedRecords: number;
+      sessions: number;
+      bucketSessions: number;
+      hasSourceSessions: boolean;
+    }
+  >();
   const modelAccumulator = new Map<
     string,
     {
@@ -419,7 +485,7 @@ export function mergeUsage(
   const contributingEnvironments: EnvironmentId[] = [];
 
   for (const environment of current) {
-    const { buckets, sessionsByProvider } = ownedContribution(
+    const { buckets, sessionsByProvider, sessionsByInstance } = ownedContribution(
       environment,
       ownerScanByFingerprint,
       supplementalBucketsByEnvironment.get(environment.environmentId) ?? new Set(),
@@ -439,6 +505,34 @@ export function mergeUsage(
       };
       provider.sessions += providerSessions;
       providerAccumulator.set(providerKind, provider);
+    }
+
+    for (const [
+      instKey,
+      { provider: providerKind, instanceId, sessions: instSessions },
+    ] of sessionsByInstance) {
+      if (instSessions === 0) continue;
+      const existing = instanceAccumulator.get(instKey) ?? {
+        provider: providerKind,
+        instanceId,
+        costUsd: 0,
+        totalTokens: 0,
+        tokens: {
+          uncachedInputTokens: 0,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+        },
+        records: 0,
+        unpricedRecords: 0,
+        sessions: 0,
+        bucketSessions: 0,
+        hasSourceSessions: false,
+      };
+      existing.sessions += instSessions;
+      existing.hasSourceSessions = true;
+      instanceAccumulator.set(instKey, existing);
     }
 
     for (const bucket of buckets) {
@@ -474,6 +568,39 @@ export function mergeUsage(
       provider.totalTokens += tokens;
       provider.records += bucket.records;
       providerAccumulator.set(bucket.provider, provider);
+
+      const instKey = instanceAccumulatorKey(bucket.provider, bucket.instanceId);
+      const inst = instanceAccumulator.get(instKey) ?? {
+        provider: bucket.provider,
+        instanceId: bucket.instanceId ?? null,
+        costUsd: 0,
+        totalTokens: 0,
+        tokens: {
+          uncachedInputTokens: 0,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 0,
+          reasoningTokens: 0,
+        },
+        records: 0,
+        unpricedRecords: 0,
+        sessions: 0,
+        bucketSessions: 0,
+        hasSourceSessions: false,
+      };
+      inst.costUsd += bucket.costUsd;
+      inst.totalTokens += tokens;
+      inst.tokens = {
+        uncachedInputTokens: inst.tokens.uncachedInputTokens + bucket.totals.uncachedInputTokens,
+        cachedInputTokens: inst.tokens.cachedInputTokens + bucket.totals.cachedInputTokens,
+        cacheCreationTokens: inst.tokens.cacheCreationTokens + bucket.totals.cacheCreationTokens,
+        outputTokens: inst.tokens.outputTokens + bucket.totals.outputTokens,
+        reasoningTokens: inst.tokens.reasoningTokens + bucket.totals.reasoningTokens,
+      };
+      inst.records += bucket.records;
+      inst.unpricedRecords += bucket.unpricedRecords;
+      inst.bucketSessions = Math.max(inst.bucketSessions, bucket.sessions);
+      instanceAccumulator.set(instKey, inst);
 
       const modelKey = `${bucket.provider} ${bucket.model}`;
       const model = modelAccumulator.get(modelKey) ?? {
@@ -558,6 +685,34 @@ export function mergeUsage(
     }))
     .sort((a, b) => b.costUsd - a.costUsd);
 
+  const instances: InstanceTotals[] = [...instanceAccumulator.values()]
+    .filter((entry) => entry.records > 0 || entry.totalTokens > 0 || entry.costUsd > 0)
+    .map((entry) => {
+      const providerTotals = providerAccumulator.get(entry.provider);
+      const provCost = providerTotals?.costUsd ?? 0;
+      const provTokens = providerTotals?.totalTokens ?? 0;
+      return {
+        provider: entry.provider,
+        instanceId: entry.instanceId,
+        costUsd: entry.costUsd,
+        totalTokens: entry.totalTokens,
+        tokens: entry.tokens,
+        records: entry.records,
+        unpricedRecords: entry.unpricedRecords,
+        sessions: entry.hasSourceSessions ? entry.sessions : entry.bucketSessions,
+        costShare: costUsd === 0 ? 0 : entry.costUsd / costUsd,
+        tokenShare: totalTokens === 0 ? 0 : entry.totalTokens / totalTokens,
+        providerCostShare: provCost === 0 ? 0 : entry.costUsd / provCost,
+        providerTokenShare: provTokens === 0 ? 0 : entry.totalTokens / provTokens,
+      };
+    })
+    .sort(
+      (a, b) =>
+        b.costUsd - a.costUsd ||
+        b.totalTokens - a.totalTokens ||
+        (a.instanceId ?? "\uffff").localeCompare(b.instanceId ?? "\uffff"),
+    );
+
   const models: ModelTotals[] = [...modelAccumulator.entries()]
     .map(([key, totals]) => ({
       model: key.slice(key.indexOf(" ") + 1),
@@ -597,6 +752,7 @@ export function mergeUsage(
     records,
     sessions,
     providers,
+    instances,
     models,
     daily,
     hourly,

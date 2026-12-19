@@ -18,8 +18,16 @@ export const ServerProviderUsageWindow = Schema.Struct({
   modelIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+  /** Raw double-precision remaining ratio (0..1) retained for incremental capacity calibration. */
+  remainingFraction: Schema.optional(
+    Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  ),
   resetsAt: Schema.optional(IsoDateTime),
   windowDurationMins: Schema.optional(NonNegativeInt),
+  estimatedFullUsd: Schema.optional(Schema.Number),
+  estimatedRemainingUsd: Schema.optional(Schema.Number),
+  windowBilledCostUsd: Schema.optional(Schema.Number),
+  calibrationSampleCount: Schema.optional(NonNegativeInt),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;
 
@@ -49,6 +57,9 @@ export const ServerProviderUsageLimits = Schema.Struct({
   windows: ForwardCompatibleArray(ServerProviderUsageWindow),
   /** A $0 monthly spend cap has no percentage, so it cannot be a window. */
   zeroSpendCap: Schema.optional(Schema.Boolean),
+  /** Workspace or Team subscription returning empty quota buckets without a probe error. */
+  managedQuotaNotice: Schema.optional(Schema.Boolean),
+  managedQuotaDescription: Schema.optional(TrimmedNonEmptyString),
   credentialFingerprint: Schema.optional(TrimmedNonEmptyString),
   resetCredits: Schema.optional(ServerProviderResetCredits),
   externalUsage: Schema.optional(

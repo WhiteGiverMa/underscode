@@ -310,6 +310,7 @@ function hubIdentity(environmentId: EnvironmentId, source: UsageLimitSourceSnaps
 export interface LimitAccount {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
+  readonly instanceId?: ProviderInstanceId | null | undefined;
   readonly displayName: string | null;
   readonly email: string | undefined;
   readonly plan: string | undefined;
@@ -413,6 +414,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         displayName?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase()
           ? null
           : displayName,
+      instanceId: previous.instanceId ?? next.instanceId,
       plan: planSources.get(key)?.plan ?? previous.plan ?? next.plan,
       accentColor: previous.accentColor ?? next.accentColor,
       environments,
@@ -436,6 +438,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       merge(nativeRowKey(resolveKey, environmentId, provider), {
         key: `${environmentId}:${provider.instanceId}`,
         driver: provider.driver,
+        instanceId: provider.instanceId,
         displayName: provider.displayName?.trim() || null,
         email: provider.auth.email,
         plan: provider.auth.label,
@@ -462,6 +465,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
         merge(hubRowKey(resolveKey, environmentId, source, account), {
           key,
           driver: account.driver,
+          instanceId: null,
           displayName: account.email ? null : hubAccountName(account),
           email: account.email,
           plan: account.plan,
@@ -837,9 +841,11 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
       kind: first.kind,
       label: first.label,
       members,
-      columns: accounts.map(
-        (account) => memberByAccount.get(account.key) ?? { account, window: null },
-      ),
+      columns: accounts
+        .filter(
+          (account) => account.limits.windows.length > 0 || Boolean(account.limits.zeroSpendCap),
+        )
+        .map((account) => memberByAccount.get(account.key) ?? { account, window: null }),
       usedPercent: Math.round(clampedUsed),
       remainingPercent: Math.round(100 - clampedUsed),
       pace: meanElapsed === null ? null : paceOfShares(timedUsed, meanElapsed),
@@ -858,6 +864,7 @@ function limitsNotice(limits: ServerProviderUsageLimits): string | null {
   if (limits.unavailable?.reason === "probeFailed") {
     return limits.unavailable.message ?? "Could not read limits.";
   }
+  if (limits.managedQuotaNotice) return null;
   return limits.windows.length === 0 ? "No limits reported." : null;
 }
 

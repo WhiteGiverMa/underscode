@@ -214,4 +214,19 @@ describe("usage pricing", () => {
       );
     }
   });
+
+  it("resolves LiteLLM alias_of entries and exposes first-party bare aliases safely", () => {
+    const table = parseRateTable({
+      "gemini/gemini-helium": rate(1.5e-6, 7.5e-8),
+      "gemini/gemini-4-helium": { alias_of: "gemini/gemini-helium" },
+      "cycle/a": { alias_of: "cycle/b" },
+      "cycle/b": { alias_of: "cycle/a" },
+    });
+
+    expect(lookupRate(table, "gemini/gemini-4-helium")).toEqual(
+      lookupRate(table, "gemini/gemini-helium"),
+    );
+    expect(lookupRate(table, "gemini-4-helium")).toEqual(lookupRate(table, "gemini/gemini-helium"));
+    expect(lookupRate(table, "cycle/a")).toBeNull();
+  });
 });

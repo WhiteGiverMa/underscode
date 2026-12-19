@@ -125,6 +125,7 @@ export const UsageBucket = Schema.Struct({
   day: UsageDay,
   hourStart: Schema.optional(TrimmedNonEmptyString),
   provider: UsageProviderKind,
+  instanceId: Schema.optional(ProviderInstanceId),
   model: TrimmedNonEmptyString,
   sourcePath: Schema.optional(NonBlankString),
   totals: UsageTokenTotals,
@@ -164,6 +165,7 @@ export type UsageSourceStatus = typeof UsageSourceStatus.Type;
 
 export const UsageSource = Schema.Struct({
   fingerprint: UsageSourceFingerprint,
+  instanceId: Schema.optionalKey(ProviderInstanceId),
   status: UsageSourceStatus,
   scannedFiles: NonNegativeInt,
   skippedFiles: NonNegativeInt,

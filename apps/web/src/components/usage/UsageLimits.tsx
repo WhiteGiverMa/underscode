@@ -3,6 +3,7 @@ import {
   type EnvironmentId,
   type ProviderConsumeResetCreditOutcome,
   ProviderConsumeResetCreditInput,
+  type ProviderInstanceId,
   ServerProvider,
   ServerProviderResetCredits,
   ServerProviderUsageWindow,
@@ -11,7 +12,9 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import { resetCreditFailureText } from "@t3tools/client-runtime/state/usage";
+import { makeWindow } from "@t3tools/shared/usageFormat";
 import {
+  type LimitAccount,
   type LimitPace,
   paceOf,
   paceRemainingPercent,
@@ -19,6 +22,8 @@ import {
   usageLimitDisplayPercent,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
+import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import type { MergedUsage } from "@t3tools/shared/usageMerge";
 import { GaugeIcon, TrendingDownIcon, TrendingUpIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { Fragment, useLayoutEffect, useState } from "react";
@@ -28,6 +33,7 @@ import { observeResize } from "../../lib/observeResize";
 import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { serverEnvironment } from "../../state/server";
+import { mergeAnsweredUsage, useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import {
@@ -40,10 +46,81 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { UsageLimitsPooled } from "./UsageLimitsPooled";
-import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
-import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { UsageLimitsPooled } from "./UsageLimitsPooled";
+import type { UsageLimitsLayout } from "./usagePagePreferences";
+import { PROVIDER_PRESENTATION } from "./usageProviders";
+
+export interface AccountUsageMetrics {
+  readonly spend24hUsd: number;
+  readonly sessions24h: number;
+  readonly spend5hUsd: number;
+  readonly spend7dUsd: number;
+  readonly sessions7d: number;
+}
+
+export function accountUsageMetricsKey(
+  driver: ServerProvider["driver"],
+  instanceId: ProviderInstanceId,
+): string {
+  return `${driver}:${instanceId}`;
+}
+
+function buildAccountUsageMetrics(
+  merged24h: MergedUsage,
+  merged7d: MergedUsage,
+  environments24h: readonly EnvironmentUsageStatus[],
+  now: number,
+): ReadonlyMap<string, AccountUsageMetrics> {
+  const cutoffHourStartMs = Math.floor((now - 5 * 3_600_000) / 3_600_000) * 3_600_000;
+  const merged5h = mergeAnsweredUsage(environments24h, (bucket) => {
+    const ms = Date.parse(bucket.day);
+    return Number.isFinite(ms) && ms >= cutoffHourStartMs && ms <= now + 3_600_000;
+  });
+
+  const byKey24h = new Map<string, MergedUsage["instances"][number]>();
+  for (const entry of merged24h.instances) {
+    if (entry.instanceId === null) continue;
+    byKey24h.set(
+      accountUsageMetricsKey(PROVIDER_PRESENTATION[entry.provider].driverKind, entry.instanceId),
+      entry,
+    );
+  }
+  const byKey5h = new Map<string, MergedUsage["instances"][number]>();
+  for (const entry of merged5h.instances) {
+    if (entry.instanceId === null) continue;
+    byKey5h.set(
+      accountUsageMetricsKey(PROVIDER_PRESENTATION[entry.provider].driverKind, entry.instanceId),
+      entry,
+    );
+  }
+  const byKey7d = new Map<string, MergedUsage["instances"][number]>();
+  for (const entry of merged7d.instances) {
+    if (entry.instanceId === null) continue;
+    byKey7d.set(
+      accountUsageMetricsKey(PROVIDER_PRESENTATION[entry.provider].driverKind, entry.instanceId),
+      entry,
+    );
+  }
+
+  const keys = new Set<string>([...byKey24h.keys(), ...byKey5h.keys(), ...byKey7d.keys()]);
+  const metrics = new Map<string, AccountUsageMetrics>();
+  for (const key of keys) {
+    const entry24h = byKey24h.get(key);
+    const entry5h = byKey5h.get(key);
+    const entry7d = byKey7d.get(key);
+    const spend7dUsd = entry7d?.costUsd ?? 0;
+    const raw5h = entry5h?.costUsd ?? 0;
+    metrics.set(key, {
+      spend24hUsd: entry24h?.costUsd ?? 0,
+      sessions24h: entry24h?.sessions ?? 0,
+      spend5hUsd: spend7dUsd > 0 ? Math.min(spend7dUsd, raw5h) : raw5h,
+      spend7dUsd,
+      sessions7d: entry7d?.sessions ?? 0,
+    });
+  }
+  return metrics;
+}
 
 const PACE: Record<LimitPace, { readonly label: string; readonly icon: typeof GaugeIcon }> = {
   ahead: {
@@ -67,19 +144,11 @@ export function barColor(driver: ServerProvider["driver"]): string {
 export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
   const Icon = PACE[pace].icon;
   const m = useMessages();
+  const label = m(PACE[pace].label);
   return (
-    <SharedTooltipTrigger
-      render={
-        <span
-          role="img"
-          aria-label={m(PACE[pace].label)}
-          className="inline-flex text-muted-foreground"
-        />
-      }
-      label={m(PACE[pace].label)}
-    >
+    <span role="img" aria-label={label} className="inline-flex text-muted-foreground">
       <Icon className="size-3.5" aria-hidden />
-    </SharedTooltipTrigger>
+    </span>
   );
 }
 
@@ -398,12 +467,35 @@ export function UsageLimitsSection({
   selectedEnvironmentIds,
   hiddenProviders,
   now,
+  layout = "accounts",
+  onLayoutChange,
+  onSelectAccount,
 }: {
   readonly selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null;
   readonly hiddenProviders: ReadonlySet<UsageProviderKind>;
   readonly now: number;
+  readonly layout?: UsageLimitsLayout | undefined;
+  readonly onLayoutChange?: ((layout: UsageLimitsLayout) => void) | undefined;
+  readonly onSelectAccount?: ((account: LimitAccount) => void) | undefined;
 }) {
   const presentations = useAtomValue(environmentPresentations.presentationsWithProvidersAtom);
+  const referenceDate = new Date(now);
+  const usage24h = useUsage(
+    makeWindow(1, referenceDate, "hour"),
+    selectedEnvironmentIds,
+    hiddenProviders,
+  );
+  const usage7d = useUsage(
+    makeWindow(7, referenceDate, "day"),
+    selectedEnvironmentIds,
+    hiddenProviders,
+  );
+  const accountMetrics = buildAccountUsageMetrics(
+    usage24h.shown?.merged ?? usage24h.merged,
+    usage7d.shown?.merged ?? usage7d.merged,
+    usage24h.shown?.environments ?? usage24h.selectedEnvironments,
+    now,
+  );
   const hiddenDrivers = new Set<ServerProvider["driver"]>(
     [...hiddenProviders].map((provider) => PROVIDER_PRESENTATION[provider].driverKind),
   );
@@ -433,5 +525,14 @@ export function UsageLimitsSection({
       ];
     }),
   );
-  return <UsageLimitsPooled presentations={selected} now={now} />;
+  return (
+    <UsageLimitsPooled
+      presentations={selected}
+      now={now}
+      accountMetrics={accountMetrics}
+      layout={layout}
+      onLayoutChange={onLayoutChange}
+      onSelectAccount={onSelectAccount}
+    />
+  );
 }

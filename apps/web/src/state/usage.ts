@@ -121,6 +121,7 @@ export interface UsageView {
 export function mergeAnsweredUsage(
   environments: readonly EnvironmentUsageStatus[],
   keepBucket?: (bucket: UsageBucket) => boolean,
+  keepSource?: (source: UsageSummary["sources"][number]) => boolean,
 ): MergedUsage {
   const answered: EnvironmentUsage[] = environments.flatMap(({ environmentId, label, summary }) =>
     summary === null
@@ -130,9 +131,17 @@ export function mergeAnsweredUsage(
             environmentId,
             label,
             summary:
-              keepBucket === undefined
+              keepBucket === undefined && keepSource === undefined
                 ? summary
-                : { ...summary, buckets: summary.buckets.filter(keepBucket) },
+                : {
+                    ...summary,
+                    ...(keepBucket === undefined
+                      ? {}
+                      : { buckets: summary.buckets.filter(keepBucket) }),
+                    ...(keepSource === undefined
+                      ? {}
+                      : { sources: summary.sources.filter(keepSource) }),
+                  },
           },
         ],
   );
@@ -238,10 +247,18 @@ export function useUsage(
       })
     | null
   >(null);
+  const sameWindow =
+    lastAnswered !== null &&
+    lastAnswered.window.sinceDay === input.sinceDay &&
+    lastAnswered.window.untilDay === input.untilDay &&
+    lastAnswered.window.timeZone === input.timeZone &&
+    lastAnswered.window.resolution === input.resolution &&
+    lastAnswered.window.sinceTime === input.sinceTime &&
+    lastAnswered.window.untilTime === input.untilTime;
   if (
     answeredCount > 0 &&
     (lastAnswered?.merged !== merged ||
-      lastAnswered.window !== input ||
+      !sameWindow ||
       !sameSet(lastAnswered.selection, selectedEnvironmentIds) ||
       !sameSet(lastAnswered.hidden, hiddenProviders))
   ) {

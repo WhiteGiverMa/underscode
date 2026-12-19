@@ -51,12 +51,15 @@ const UsageBucket = Schema.Struct({
 
 const UsageOutput = Schema.Struct({
   status: Schema.String,
+  response: Schema.optional(Schema.String),
   command: Schema.Struct({
     name: Schema.Literal("usage"),
     data: Schema.Struct({
+      description: Schema.optional(Schema.String),
       groups: Schema.Array(
         Schema.Struct({
           name: Schema.optional(Schema.String),
+          description: Schema.optional(Schema.String),
           buckets: Schema.optional(Schema.Array(UsageBucket)),
         }),
       ),
@@ -77,7 +80,7 @@ const WINDOWS: Record<
 };
 
 /** Maps `agy usage --json` output; groups such as Gemini and Claude/GPT are metered apart. */
-function antigravityUsageOutputToLimits(
+export function antigravityUsageOutputToLimits(
   stdout: string,
   checkedAt: string,
 ): ServerProviderUsageLimits {
@@ -89,12 +92,14 @@ function antigravityUsageOutputToLimits(
       message: FAILED_MESSAGE,
     });
   }
+  const groups = decoded.value.command.data.groups;
   const windows: ServerProviderUsageWindow[] = [];
-  for (const group of decoded.value.command.data.groups) {
+  for (const group of groups) {
     const name = group.name?.trim().replace(/^(gemini|claude and gpt)\s+models$/i, "$1");
     for (const bucket of group.buckets ?? []) {
       const fraction = bucket.remaining_fraction;
       if (fraction === undefined || !Number.isFinite(fraction)) continue;
+      const remainingFraction = Math.max(0, Math.min(1, fraction));
       const window = WINDOWS[bucket.window ?? ""];
       const family =
         name ||
@@ -116,19 +121,40 @@ function antigravityUsageOutputToLimits(
           window && family.toLowerCase() === "gemini"
             ? window.label
             : `${family} ${window?.kind ?? (bucket.name?.trim() || "quota")}`,
-        usedPercent: clampPercent((1 - fraction) * 100),
+        usedPercent: clampPercent((1 - remainingFraction) * 100),
+        remainingFraction,
         ...(resetsAt ? { resetsAt } : {}),
         ...(window ? { windowDurationMins: window.mins } : {}),
       });
     }
   }
-  return windows.length > 0
-    ? { checkedAt, windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows) }
-    : makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: "Antigravity did not return usable quota information.",
-      });
+  if (windows.length > 0) {
+    return {
+      checkedAt,
+      windows: sortUsageWindows(ProviderDriverKind.make("antigravity"), windows),
+    };
+  }
+  // Workspace / Team subscriptions return SUCCESS with non-empty groups and empty buckets: [].
+  if (groups.length > 0 && groups.every((group) => (group.buckets?.length ?? 0) === 0)) {
+    const managedDescription = [
+      decoded.value.command.data.description,
+      ...groups.map((group) => group.description),
+      decoded.value.response,
+    ]
+      .map((entry) => entry?.trim())
+      .find((entry): entry is string => Boolean(entry));
+    return {
+      checkedAt,
+      windows: [],
+      managedQuotaNotice: true,
+      ...(managedDescription ? { managedQuotaDescription: managedDescription } : {}),
+    };
+  }
+  return makeUnavailableUsageLimits({
+    checkedAt,
+    reason: "probeFailed",
+    message: "Antigravity did not return usable quota information.",
+  });
 }
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
@@ -267,7 +293,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
     if (Number(exitCode) === 0) {
       const limits = antigravityUsageOutputToLimits(stdout.text, checkedAt);
-      if (!limits.windows.length) return limits;
+      if (limits.unavailable) return limits;
 
       // The JSON omits identity. Only trust the auth record from this invocation, since
       // a shared Keychain login can change between separate CLI commands.

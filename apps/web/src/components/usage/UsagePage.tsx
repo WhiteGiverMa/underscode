@@ -1,5 +1,10 @@
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
-import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
+import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import {
+  collectLimitAccounts,
+  usesChatGptSharing,
+  type LimitAccount,
+} from "@t3tools/shared/usageLimits";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
 import type { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
@@ -7,16 +12,24 @@ import { Atom } from "effect/reactivity";
 import {
   USAGE_CONTRACT_VERSION,
   type EnvironmentId,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderUsageWindow,
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
+import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
 import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import { environmentIdsKey, refreshUsageLimits } from "@t3tools/client-runtime/state/usage";
+import {
+  environmentIdsKey,
+  refreshUsageLimits,
+  withoutUsageProviders,
+} from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -46,7 +59,7 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/ser
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
-import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
+import { mergeAnsweredUsage, useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
@@ -57,7 +70,9 @@ import {
   formatPercent,
   formatTokens,
   formatUsd,
+  makeBillingCycleWindow,
   makeWindow,
+  type BillingCycleWindowAnchor,
 } from "@t3tools/shared/usageFormat";
 import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
 import { Button, InlineButton } from "../ui/button";
@@ -103,6 +118,7 @@ import {
   WINDOW_OPTIONS,
   resolveUsageShortcut,
   type UsageMetric,
+  type UsageWindowPeriod,
 } from "./usageShortcuts";
 import {
   PROVIDER_ORDER,
@@ -113,15 +129,308 @@ import {
 import {
   readUsagePagePreferences,
   saveUsagePagePreferences,
+  type UsageLimitsLayout,
   type UsagePagePreferences,
 } from "./usagePagePreferences";
+
+export interface SelectedUsageAccount {
+  readonly provider: UsageProviderKind;
+  readonly instanceId: ProviderInstanceId | null;
+  readonly displayName: string;
+  readonly email?: string | undefined;
+  readonly accentColor?: string | undefined;
+  readonly cameFromLimits?: boolean | undefined;
+}
+
+interface ProviderAccountRow {
+  readonly provider: UsageProviderKind;
+  readonly instanceId: ProviderInstanceId | null;
+  readonly displayName: string;
+  readonly email: string | undefined;
+  readonly accentColor: string;
+  readonly sessions: number;
+  readonly costUsd: number;
+  readonly totalTokens: number;
+  readonly costShare: number;
+  readonly tokenShare: number;
+}
+
+function usageProviderForDriver(driver: ServerProvider["driver"]): UsageProviderKind | undefined {
+  return PROVIDER_ORDER.find((provider) => PROVIDER_PRESENTATION[provider].driverKind === driver);
+}
+
+function filterEnvironmentsForAccount(
+  environments: readonly EnvironmentUsageStatus[],
+  account: SelectedUsageAccount,
+): readonly EnvironmentUsageStatus[] {
+  return environments.map((environment) =>
+    environment.summary === null
+      ? environment
+      : {
+          ...environment,
+          summary: {
+            ...environment.summary,
+            buckets: environment.summary.buckets.filter(
+              (bucket) =>
+                bucket.provider === account.provider &&
+                (bucket.instanceId ?? null) === account.instanceId,
+            ),
+            sources: environment.summary.sources.filter(
+              (source) =>
+                source.fingerprint.provider === account.provider &&
+                (source.instanceId ?? null) === account.instanceId,
+            ),
+          },
+        },
+  );
+}
+
+function collectProviderAccountRows(
+  presentationsWithProviders: ReadonlyMap<
+    EnvironmentId,
+    { readonly serverConfig: { readonly providers: readonly ServerProvider[] } | null }
+  >,
+  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null,
+  unfilteredMerged: MergedUsage,
+  unboundLabel: string,
+): ReadonlyMap<UsageProviderKind, readonly ProviderAccountRow[]> {
+  const configuredByKey = new Map<
+    string,
+    {
+      readonly provider: UsageProviderKind;
+      readonly instanceId: ProviderInstanceId;
+      readonly displayName: string;
+      readonly email: string | undefined;
+      readonly accentColor: string;
+    }
+  >();
+  const configuredCountByProvider = new Map<UsageProviderKind, number>();
+
+  for (const [environmentId, presentation] of presentationsWithProviders) {
+    if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) continue;
+    for (const serverProvider of presentation.serverConfig?.providers ?? []) {
+      if (!serverProvider.enabled) continue;
+      const provider = usageProviderForDriver(serverProvider.driver);
+      if (!provider) continue;
+      const key = `${provider}:${serverProvider.instanceId}`;
+      if (!configuredByKey.has(key)) {
+        configuredByKey.set(key, {
+          provider,
+          instanceId: serverProvider.instanceId,
+          displayName: serverProvider.displayName?.trim() || PROVIDER_PRESENTATION[provider].label,
+          email: serverProvider.auth.email,
+          accentColor:
+            normalizeProviderAccentColor(serverProvider.accentColor) ??
+            PROVIDER_PRESENTATION[provider].color,
+        });
+        configuredCountByProvider.set(provider, (configuredCountByProvider.get(provider) ?? 0) + 1);
+      }
+    }
+  }
+
+  const byProvider = new Map<UsageProviderKind, ProviderAccountRow[]>();
+  const seenKeys = new Set<string>();
+
+  for (const entry of unfilteredMerged.instances) {
+    if (entry.costUsd <= 0 && entry.totalTokens <= 0) continue;
+    const key = `${entry.provider}:${entry.instanceId ?? "__unbound__"}`;
+    seenKeys.add(key);
+    const meta = entry.instanceId
+      ? configuredByKey.get(`${entry.provider}:${entry.instanceId}`)
+      : undefined;
+    const row: ProviderAccountRow = {
+      provider: entry.provider,
+      instanceId: entry.instanceId,
+      displayName:
+        meta?.displayName ?? (entry.instanceId === null ? unboundLabel : String(entry.instanceId)),
+      email: meta?.email,
+      accentColor: meta?.accentColor ?? PROVIDER_PRESENTATION[entry.provider].color,
+      sessions: entry.sessions,
+      costUsd: entry.costUsd,
+      totalTokens: entry.totalTokens,
+      costShare: entry.costShare,
+      tokenShare: entry.tokenShare,
+    };
+    const list = byProvider.get(entry.provider);
+    if (list) list.push(row);
+    else byProvider.set(entry.provider, [row]);
+  }
+
+  for (const [key, meta] of configuredByKey) {
+    if (seenKeys.has(key)) continue;
+    if (
+      (configuredCountByProvider.get(meta.provider) ?? 0) <= 1 &&
+      !byProvider.has(meta.provider)
+    ) {
+      continue;
+    }
+    const row: ProviderAccountRow = {
+      provider: meta.provider,
+      instanceId: meta.instanceId,
+      displayName: meta.displayName,
+      email: meta.email,
+      accentColor: meta.accentColor,
+      sessions: 0,
+      costUsd: 0,
+      totalTokens: 0,
+      costShare: 0,
+      tokenShare: 0,
+    };
+    const list = byProvider.get(meta.provider);
+    if (list) list.push(row);
+    else byProvider.set(meta.provider, [row]);
+  }
+
+  for (const [provider, rows] of byProvider) {
+    byProvider.set(
+      provider,
+      rows.toSorted(
+        (left, right) =>
+          right.costUsd - left.costUsd ||
+          right.totalTokens - left.totalTokens ||
+          left.displayName.localeCompare(right.displayName),
+      ),
+    );
+  }
+  return byProvider;
+}
 
 function isUsageMetric(value: string | null | undefined): value is UsageMetric {
   return METRIC_OPTIONS.some((option) => option.value === value);
 }
 
-function isUsageWindowDays(value: number): value is UsagePagePreferences["windowDays"] {
-  return WINDOW_OPTIONS.some((option) => option.days === value);
+function parseUsageWindowPeriod(value: string | null | undefined): UsageWindowPeriod | null {
+  if (value === "cycle") return "cycle";
+  if (!value) return null;
+  const numeric = Number(value);
+  const matched = WINDOW_OPTIONS.find((option) => option.period === numeric);
+  return matched ? matched.period : null;
+}
+
+function windowKindPriority(kind: ServerProviderUsageWindow["kind"]): number {
+  switch (kind) {
+    case "monthly":
+      return 3;
+    case "weekly":
+      return 2;
+    case "session":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+function selectLongestResetWindow(
+  windows: readonly ServerProviderUsageWindow[],
+  driver: ServerProvider["driver"],
+): BillingCycleWindowAnchor | null {
+  let best: ServerProviderUsageWindow | null = null;
+  let bestKindRank = -1;
+  let bestDuration = -1;
+  let bestPrimaryRank = -1;
+  for (const candidate of windows) {
+    if (!candidate.resetsAt) continue;
+    const parsedMs = Date.parse(candidate.resetsAt);
+    if (!Number.isFinite(parsedMs) || parsedMs <= 0) continue;
+    const kindRank = windowKindPriority(candidate.kind);
+    const duration =
+      candidate.windowDurationMins ??
+      (candidate.kind === "monthly"
+        ? 30 * 24 * 60
+        : candidate.kind === "weekly"
+          ? 7 * 24 * 60
+          : 300);
+    const idLower = candidate.id.toLowerCase();
+    const labelLower = candidate.label.trim().toLowerCase();
+    const primaryRank =
+      driver === "antigravity" &&
+      (idLower.startsWith("gemini") || labelLower === "weekly" || labelLower.startsWith("gemini"))
+        ? 1
+        : 0;
+    if (
+      kindRank > bestKindRank ||
+      (kindRank === bestKindRank && duration > bestDuration) ||
+      (kindRank === bestKindRank && duration === bestDuration && primaryRank > bestPrimaryRank)
+    ) {
+      best = candidate;
+      bestKindRank = kindRank;
+      bestDuration = duration;
+      bestPrimaryRank = primaryRank;
+    }
+  }
+  if (best === null) return null;
+  return {
+    resetsAt: best.resetsAt,
+    windowDurationMins: best.windowDurationMins,
+    kind: best.kind,
+  };
+}
+
+function resolveBillingCycleAnchor(
+  presentationsWithProviders: ReadonlyMap<
+    EnvironmentId,
+    {
+      readonly entry: { readonly target: { readonly label: string } };
+      readonly serverConfig: { readonly providers: readonly ServerProvider[] } | null;
+    }
+  >,
+  selectedEnvironmentIds: ReadonlySet<EnvironmentId> | null,
+  hiddenProviders: ReadonlySet<UsageProviderKind>,
+  selectedAccount: SelectedUsageAccount | null,
+): BillingCycleWindowAnchor | null {
+  if (selectedAccount !== null) {
+    if (selectedAccount.instanceId === null) return null;
+    for (const [environmentId, presentation] of presentationsWithProviders) {
+      if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) continue;
+      for (const serverProvider of presentation.serverConfig?.providers ?? []) {
+        if (!serverProvider.enabled) continue;
+        if (serverProvider.instanceId !== selectedAccount.instanceId) continue;
+        const mappedProvider = usageProviderForDriver(serverProvider.driver);
+        if (mappedProvider !== selectedAccount.provider) continue;
+        const anchor = selectLongestResetWindow(
+          serverProvider.usageLimits?.windows ?? [],
+          serverProvider.driver,
+        );
+        if (anchor !== null) return anchor;
+      }
+    }
+    return null;
+  }
+
+  const filteredPresentations = new Map<
+    EnvironmentId,
+    {
+      readonly entry: { readonly target: { readonly label: string } };
+      readonly serverConfig: { readonly providers: readonly ServerProvider[] } | null;
+    }
+  >();
+  for (const [environmentId, presentation] of presentationsWithProviders) {
+    if (selectedEnvironmentIds !== null && !selectedEnvironmentIds.has(environmentId)) continue;
+    const providers = presentation.serverConfig?.providers;
+    filteredPresentations.set(
+      environmentId,
+      providers === undefined || providers === null
+        ? presentation
+        : {
+            ...presentation,
+            serverConfig: {
+              providers: providers.filter((serverProvider) => {
+                const mapped = usageProviderForDriver(serverProvider.driver);
+                return mapped === undefined || !hiddenProviders.has(mapped);
+              }),
+            },
+          },
+    );
+  }
+
+  const accounts = collectLimitAccounts(filteredPresentations);
+  if (accounts.length !== 1) return null;
+  const single = accounts[0]!;
+  const anchor = selectLongestResetWindow(single.limits.windows, single.driver);
+  if (anchor === null || (anchor.kind !== "monthly" && anchor.kind !== "weekly")) {
+    return null;
+  }
+  return anchor;
 }
 
 const providerLabel = (provider: UsageProviderKind) => PROVIDER_PRESENTATION[provider].label;
@@ -198,16 +507,17 @@ export function UsagePage() {
     });
     return shortcut ? gt`${{ label: m(option.label) }} (${{ shortcut }})` : m(option.label);
   };
-  const [windowSelection, setWindowSelection] = useState(() => ({
-    days: preferences.windowDays,
-    window: makeWindow(
-      preferences.windowDays,
-      undefined,
-      preferences.windowDays === 1 ? "hour" : "day",
-    ),
+  const [windowSelection, setWindowSelection] = useState<{
+    readonly period: UsageWindowPeriod;
+    readonly anchorNowMs: number;
+  }>(() => ({
+    period: preferences.windowPeriod ?? preferences.windowDays,
+    anchorNowMs: Date.now(),
   }));
   const metric = preferences.metric;
   const showingLimits = metric === "limits";
+  const limitsLayout: UsageLimitsLayout = preferences.limitsLayout ?? "accounts";
+  const [selectedAccount, setSelectedAccount] = useState<SelectedUsageAccount | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
@@ -216,8 +526,37 @@ export function UsagePage() {
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const hiddenProviders = new Set(preferences.hiddenProviders);
-  const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const presentationsWithProviders = useAtomValue(
+    environmentPresentations.presentationsWithProvidersAtom,
+  );
+  const windowPeriod = windowSelection.period;
+  const windowAnchorMs = windowSelection.anchorNowMs;
+  const cycleAnchor =
+    windowPeriod === "cycle"
+      ? resolveBillingCycleAnchor(
+          presentationsWithProviders,
+          selectedEnvironmentIds,
+          hiddenProviders,
+          selectedAccount,
+        )
+      : null;
+  const cycleResetsAt = cycleAnchor?.resetsAt;
+  const cycleDurationMins = cycleAnchor?.windowDurationMins;
+  const cycleKind = cycleAnchor?.kind;
+  const window =
+    windowPeriod === "cycle"
+      ? makeBillingCycleWindow(
+          new Date(windowAnchorMs),
+          cycleResetsAt === undefined
+            ? null
+            : {
+                resetsAt: cycleResetsAt,
+                windowDurationMins: cycleDurationMins,
+                kind: cycleKind,
+              },
+        )
+      : makeWindow(windowPeriod, new Date(windowAnchorMs), windowPeriod === 1 ? "hour" : "day");
   const {
     merged: answeredUsage,
     environments,
@@ -226,14 +565,35 @@ export function UsagePage() {
     isPartial,
     refresh,
   } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
-  const merged = shown?.merged ?? answeredUsage;
+  const unfilteredMerged = shown?.merged ?? answeredUsage;
+  const activeEnvironments = shown?.environments ?? selectedEnvironments;
+  const displayMerged =
+    selectedAccount === null
+      ? unfilteredMerged
+      : mergeAnsweredUsage(
+          withoutUsageProviders(activeEnvironments, hiddenProviders),
+          (bucket) =>
+            bucket.provider === selectedAccount.provider &&
+            (bucket.instanceId ?? null) === selectedAccount.instanceId,
+          (source) =>
+            source.fingerprint.provider === selectedAccount.provider &&
+            (source.instanceId ?? null) === selectedAccount.instanceId,
+        );
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
   const refreshingUsage = isRefreshing && !showingLimits;
-  const showingKept = shown !== null && shown.window !== window;
-  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
-  const presentationsWithProviders = useAtomValue(
-    environmentPresentations.presentationsWithProvidersAtom,
+  const showingKept =
+    shown !== null &&
+    (shown.window.sinceDay !== window.sinceDay ||
+      shown.window.untilDay !== window.untilDay ||
+      shown.window.resolution !== window.resolution ||
+      shown.window.sinceTime !== window.sinceTime ||
+      shown.window.untilTime !== window.untilTime);
+  const accountRowsByProvider = collectProviderAccountRows(
+    presentationsWithProviders,
+    selectedEnvironmentIds,
+    unfilteredMerged,
+    gt`Unbound / external`,
   );
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -257,17 +617,37 @@ export function UsagePage() {
     setPreferences(nextPreferences);
     saveUsagePagePreferences(nextPreferences);
   };
-  const selectWindow = (days: number) => {
-    if (!isUsageWindowDays(days)) return;
-    updatePreferences({ windowDays: days });
+  const selectPeriod = (nextPeriod: UsageWindowPeriod) => {
+    updatePreferences(
+      nextPeriod === "cycle"
+        ? { windowPeriod: "cycle" }
+        : { windowDays: nextPeriod, windowPeriod: nextPeriod },
+    );
     setWindowSelection({
-      days,
-      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
+      period: nextPeriod,
+      anchorNowMs: Date.now(),
     });
   };
   const selectMetric = (nextMetric: UsageMetric) => {
-    if (nextMetric === "limits") setLimitsNow(Date.now());
+    if (nextMetric === "limits") {
+      setLimitsNow(Date.now());
+      setSelectedAccount(null);
+    }
     updatePreferences({ metric: nextMetric });
+  };
+  const drillIntoLimitAccount = (account: LimitAccount) => {
+    const provider = usageProviderForDriver(account.driver);
+    if (!provider || !account.instanceId) return;
+    setSelectedAccount({
+      provider,
+      instanceId: account.instanceId,
+      displayName: account.displayName ?? PROVIDER_PRESENTATION[provider].label,
+      email: account.email,
+      accentColor:
+        normalizeProviderAccentColor(account.accentColor) ?? PROVIDER_PRESENTATION[provider].color,
+      cameFromLimits: true,
+    });
+    updatePreferences({ metric: "cost" });
   };
   const refreshLimits = (automatic = false) =>
     // Settled so the timestamp still advances when a refresh throws.
@@ -316,7 +696,7 @@ export function UsagePage() {
     event.preventDefault();
     event.stopPropagation();
     if (metricOption) selectMetric(metricOption.value);
-    if (periodOption && !showingLimits) selectWindow(periodOption.days);
+    if (periodOption && !showingLimits) selectPeriod(periodOption.period);
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window capture keydown listener for usage metric, period, and close shortcuts
@@ -337,14 +717,27 @@ export function UsagePage() {
       });
       return;
     }
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextNowMs = Date.now();
+    const nextCycleAnchor =
+      windowPeriod === "cycle"
+        ? resolveBillingCycleAnchor(
+            presentationsWithProviders,
+            selectedEnvironmentIds,
+            hiddenProviders,
+            selectedAccount,
+          )
+        : null;
+    const nextWindow =
+      windowPeriod === "cycle"
+        ? makeBillingCycleWindow(new Date(nextNowMs), nextCycleAnchor)
+        : makeWindow(windowPeriod, new Date(nextNowMs), windowPeriod === 1 ? "hour" : "day");
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
       nextWindow.sinceTime !== window.sinceTime ||
       nextWindow.untilTime !== window.untilTime
     ) {
-      setWindowSelection({ days: windowDays, window: nextWindow });
+      setWindowSelection({ period: windowPeriod, anchorNowMs: nextNowMs });
     }
     refreshingRef.current = true;
     setIsRefreshing(true);
@@ -373,11 +766,12 @@ export function UsagePage() {
 
   const days = enumerateDays(shownWindow.sinceDay, shownWindow.untilDay);
   const hours =
-    shownWindow.sinceTime === undefined || shownWindow.untilTime === undefined
+    !shownHourly || shownWindow.sinceTime === undefined || shownWindow.untilTime === undefined
       ? []
       : enumerateHourStarts(shownWindow.sinceTime, shownWindow.untilTime);
   const showChatGptSharing =
     !hiddenProviders.has("codex") &&
+    (selectedAccount === null || selectedAccount.provider === "codex") &&
     [...presentationsWithProviders].some(
       ([id, presentation]) =>
         (selectedEnvironmentIds === null || selectedEnvironmentIds.has(id)) &&
@@ -385,42 +779,83 @@ export function UsagePage() {
     );
 
   const windowLabel =
-    shownHourly && shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
+    shownWindow.sinceTime !== undefined && shownWindow.untilTime !== undefined
       ? gt`${{ start: formatDateTimeShort(shownWindow.sinceTime, shownWindow.timeZone, hour12, locale) }} to ${{ end: formatDateTimeShort(shownWindow.untilTime, shownWindow.timeZone, hour12, locale) }}`
       : gt`${{ start: formatDayShort(shownWindow.sinceDay, locale) }} to ${{ end: formatDayShort(shownWindow.untilDay, locale) }}`;
-  const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.days === windowDays)?.label;
+  const windowOptionLabel = WINDOW_OPTIONS.find((option) => option.period === windowPeriod)?.label;
   const metricOptionLabel = METRIC_OPTIONS.find((option) => option.value === metric)?.label;
   const topbarContent = (
     <div className="grid w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 py-2 @4xl/usage-header:flex">
-      <WorkspaceBreadcrumb ariaLabel={gt`Usage breadcrumb`} className="min-w-0">
-        <WorkspaceBreadcrumbItem>
-          <h1>
-            <T>Usage</T>
-          </h1>
-        </WorkspaceBreadcrumbItem>
-        <WorkspaceBreadcrumbSeparator />
-        <WorkspaceBreadcrumbItem className="min-w-10 shrink">
-          <UsageEnvironmentFilter
-            environments={environments}
-            selectedEnvironments={selectedEnvironments}
-            selectedEnvironmentIds={selectedEnvironmentIds}
-            onSelectionChange={setSelectedEnvironmentIds}
-            showUsageStatus={!showingLimits}
-            refreshing={refreshingUsage}
-            isPartial={isPartial}
-            duplicateSources={merged.duplicateSources}
-            contractMismatches={merged.contractMismatches}
-            onOpenModelPrices={() => setPriceDialog({})}
-          />
-        </WorkspaceBreadcrumbItem>
-        <WorkspaceBreadcrumbSeparator />
-        <WorkspaceBreadcrumbItem current className="min-w-10">
-          <UsageProviderFilter
-            hiddenProviders={hiddenProviders}
-            onChange={(next) => updatePreferences({ hiddenProviders: next })}
-          />
-        </WorkspaceBreadcrumbItem>
-      </WorkspaceBreadcrumb>
+      {!showingLimits && selectedAccount !== null ? (
+        <WorkspaceBreadcrumb ariaLabel={gt`Usage breadcrumb`} className="min-w-0">
+          <WorkspaceBreadcrumbItem>
+            <InlineButton
+              tone="muted"
+              onClick={() => {
+                const backToLimits = selectedAccount.cameFromLimits === true;
+                setSelectedAccount(null);
+                if (backToLimits) selectMetric("limits");
+              }}
+            >
+              {selectedAccount.cameFromLimits ? (
+                <>
+                  {"← "}
+                  <T>Limits</T>
+                </>
+              ) : (
+                <T>Usage</T>
+              )}
+            </InlineButton>
+          </WorkspaceBreadcrumbItem>
+          <WorkspaceBreadcrumbSeparator />
+          <WorkspaceBreadcrumbItem className="min-w-0 shrink">
+            <span className="truncate text-muted-foreground">
+              {PROVIDER_PRESENTATION[selectedAccount.provider].label}
+            </span>
+          </WorkspaceBreadcrumbItem>
+          <WorkspaceBreadcrumbSeparator />
+          <WorkspaceBreadcrumbItem current className="min-w-0">
+            <span className="inline-flex min-w-0 items-center gap-2">
+              <span className="truncate font-medium text-foreground">
+                {selectedAccount.displayName}
+              </span>
+              <Button size="xs" variant="secondary" onClick={() => setSelectedAccount(null)}>
+                <T>All accounts</T>
+              </Button>
+            </span>
+          </WorkspaceBreadcrumbItem>
+        </WorkspaceBreadcrumb>
+      ) : (
+        <WorkspaceBreadcrumb ariaLabel={gt`Usage breadcrumb`} className="min-w-0">
+          <WorkspaceBreadcrumbItem>
+            <h1>
+              <T>Usage</T>
+            </h1>
+          </WorkspaceBreadcrumbItem>
+          <WorkspaceBreadcrumbSeparator />
+          <WorkspaceBreadcrumbItem className="min-w-10 shrink">
+            <UsageEnvironmentFilter
+              environments={environments}
+              selectedEnvironments={selectedEnvironments}
+              selectedEnvironmentIds={selectedEnvironmentIds}
+              onSelectionChange={setSelectedEnvironmentIds}
+              showUsageStatus={!showingLimits}
+              refreshing={refreshingUsage}
+              isPartial={isPartial}
+              duplicateSources={unfilteredMerged.duplicateSources}
+              contractMismatches={unfilteredMerged.contractMismatches}
+              onOpenModelPrices={() => setPriceDialog({})}
+            />
+          </WorkspaceBreadcrumbItem>
+          <WorkspaceBreadcrumbSeparator />
+          <WorkspaceBreadcrumbItem current className="min-w-10">
+            <UsageProviderFilter
+              hiddenProviders={hiddenProviders}
+              onChange={(next) => updatePreferences({ hiddenProviders: next })}
+            />
+          </WorkspaceBreadcrumbItem>
+        </WorkspaceBreadcrumb>
+      )}
       {!showingLimits ? (
         <span className="hidden min-w-0 truncate text-xs text-muted-foreground @7xl/usage-header:block">
           {windowLabel}
@@ -433,14 +868,18 @@ export function UsagePage() {
           <ToggleGroup
             aria-label={gt`Usage period`}
             variant="segmented"
-            value={[String(windowDays)]}
+            value={[String(windowPeriod)]}
             onValueChange={(next) => {
-              const value = next[0];
-              if (value) selectWindow(Number(value));
+              const parsed = parseUsageWindowPeriod(next[0]);
+              if (parsed !== null) selectPeriod(parsed);
             }}
           >
             {WINDOW_OPTIONS.map((option) => (
-              <Toggle key={option.days} value={String(option.days)} title={shortcutTitle(option)}>
+              <Toggle
+                key={String(option.period)}
+                value={String(option.period)}
+                title={shortcutTitle(option)}
+              >
                 {m(option.label)}
               </Toggle>
             ))}
@@ -474,7 +913,13 @@ export function UsagePage() {
       </div>
       <div className="ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden">
         {showingLimits ? null : (
-          <Select value={String(windowDays)} onValueChange={(value) => selectWindow(Number(value))}>
+          <Select
+            value={String(windowPeriod)}
+            onValueChange={(value) => {
+              const parsed = parseUsageWindowPeriod(value);
+              if (parsed !== null) selectPeriod(parsed);
+            }}
+          >
             <SelectTrigger
               aria-label={gt`Usage period`}
               size="compact"
@@ -486,8 +931,8 @@ export function UsagePage() {
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {WINDOW_OPTIONS.map((option) => (
                 <SelectItem
-                  key={option.days}
-                  value={String(option.days)}
+                  key={String(option.period)}
+                  value={String(option.period)}
                   title={shortcutTitle(option)}
                 >
                   {m(option.label)}
@@ -559,6 +1004,9 @@ export function UsagePage() {
                 selectedEnvironmentIds={selectedEnvironmentIds}
                 hiddenProviders={hiddenProviders}
                 now={limitsNow}
+                layout={limitsLayout}
+                onLayoutChange={(next) => updatePreferences({ limitsLayout: next })}
+                onSelectAccount={drillIntoLimitAccount}
               />
             ) : shown === null ? (
               <UsageSkeleton />
@@ -574,7 +1022,11 @@ export function UsagePage() {
               </div>
             ) : (
               <UsageOverview
-                merged={merged}
+                merged={displayMerged}
+                unfilteredMerged={unfilteredMerged}
+                accountRowsByProvider={accountRowsByProvider}
+                selectedAccount={selectedAccount}
+                onSelectAccount={setSelectedAccount}
                 shownWindow={shownWindow}
                 hour12={hour12}
                 days={days}
@@ -593,8 +1045,12 @@ export function UsagePage() {
       </div>
       {showingLimits ? null : (
         <UsageModelDialogHost
-          models={merged.models}
-          environments={shown?.environments ?? selectedEnvironments}
+          models={displayMerged.models}
+          environments={
+            selectedAccount === null
+              ? activeEnvironments
+              : filterEnvironmentsForAccount(activeEnvironments, selectedAccount)
+          }
           metric={metric === "tokens" ? "tokens" : "cost"}
           chartWindow={{
             days,
@@ -623,6 +1079,10 @@ export function UsagePage() {
 
 function UsageOverview({
   merged,
+  unfilteredMerged,
+  accountRowsByProvider,
+  selectedAccount,
+  onSelectAccount,
   shownWindow,
   hour12,
   days,
@@ -636,6 +1096,10 @@ function UsageOverview({
   onSelectModel,
 }: {
   readonly merged: MergedUsage;
+  readonly unfilteredMerged: MergedUsage;
+  readonly accountRowsByProvider: ReadonlyMap<UsageProviderKind, readonly ProviderAccountRow[]>;
+  readonly selectedAccount: SelectedUsageAccount | null;
+  readonly onSelectAccount: (account: SelectedUsageAccount | null) => void;
   readonly shownWindow: UsageSummaryInput;
   readonly hour12: boolean;
   readonly days: readonly string[];
@@ -661,20 +1125,28 @@ function UsageOverview({
   const loadingProviders = new Set(
     PROVIDER_ORDER.filter((provider) => loading.everyProvider || loading.providers.has(provider)),
   );
-  const providersWithData = new Set(providersWithUsage(merged.providers));
-  // Only loading.providers excludes hidden providers without data. Filter a fresh array so the compiler can
-  // cache independently.
+  const allProvidersWithData = new Set(providersWithUsage(unfilteredMerged.providers));
+  for (const [provider, rows] of accountRowsByProvider) {
+    if (!hiddenProviders.has(provider) && rows.length > 0) allProvidersWithData.add(provider);
+  }
   const activeProviders = [...PROVIDER_ORDER].filter(
-    (provider) => providersWithData.has(provider) || loading.providers.has(provider),
+    (provider) =>
+      !hiddenProviders.has(provider) &&
+      (allProvidersWithData.has(provider) || loading.providers.has(provider)),
   );
+  const chartProviders = selectedAccount !== null ? [selectedAccount.provider] : activeProviders;
   const chartLoadingProviders = new Set(
-    activeProviders.filter((provider) => loadingProviders.has(provider)),
+    chartProviders.filter((provider) => loadingProviders.has(provider)),
   );
   const sourceMessages = usageSourceMessages(
     selectedEnvironments.flatMap(
       (environment) =>
         environment.summary?.sources.filter(
-          (source) => !hiddenProviders.has(source.fingerprint.provider),
+          (source) =>
+            !hiddenProviders.has(source.fingerprint.provider) &&
+            (selectedAccount === null ||
+              (source.fingerprint.provider === selectedAccount.provider &&
+                (source.instanceId ?? null) === selectedAccount.instanceId)),
         ) ?? [],
     ),
     m,
@@ -690,7 +1162,16 @@ function UsageOverview({
     (peak, model) => Math.max(peak, metric === "tokens" ? model.totalTokens : model.costUsd),
     0,
   );
-  const rankedProviders = rankProvidersByMetric(activeProviders, merged.providers, metric);
+  const rankedProviders = rankProvidersByMetric(
+    activeProviders,
+    unfilteredMerged.providers,
+    metric,
+  );
+  const leftListProviders =
+    selectedAccount !== null && selectedAccount.cameFromLimits
+      ? rankedProviders.filter((provider) => provider === selectedAccount.provider)
+      : rankedProviders;
+  const chartAccentOverride = selectedAccount !== null ? selectedAccount.accentColor : undefined;
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
@@ -712,7 +1193,7 @@ function UsageOverview({
                 ? formatUsd(merged.costUsd, locale)
                 : formatTokens(merged.totalTokens, locale)}
             </p>
-            <p className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               <span>
                 <span className={figureClass(loadingPartial)}>
                   {gt`${plural(
@@ -725,6 +1206,18 @@ function UsageOverview({
                 </span>
                 {metric === "cost" && ` · ${gt`API estimate`}`}
               </span>
+              {selectedAccount?.email ? (
+                <>
+                  <span aria-hidden>·</span>
+                  <RedactedSensitiveText
+                    value={selectedAccount.email}
+                    ariaLabel={gt`Toggle account email visibility`}
+                    revealTooltip={gt`Click to reveal email`}
+                    hideTooltip={gt`Click to hide email`}
+                    className="w-fit"
+                  />
+                </>
+              ) : null}
               {metric === "cost" && merged.costQuality.unpricedShare > 0 && (
                 <Popover>
                   <PopoverTrigger
@@ -741,7 +1234,7 @@ function UsageOverview({
                   </PopoverPopup>
                 </Popover>
               )}
-            </p>
+            </div>
           </div>
 
           {showChatGptSharing ? (
@@ -753,75 +1246,130 @@ function UsageOverview({
             </div>
           ) : null}
 
-          {rankedProviders.map((provider) => {
-            const totals = merged.providers.find((entry) => entry.provider === provider);
-            const share = metric === "cost" ? (totals?.costShare ?? 0) : (totals?.tokenShare ?? 0);
-            const providerSessions = totals?.sessions ?? 0;
-            const formatted = formatCount(providerSessions, locale);
-            const sessionLabel = gt`${plural(
-              { count: providerSessions },
-              { one: part`${{ formatted }} session`, other: part`${{ formatted }} sessions` },
-            )}`;
-            const providerLoading = loadingProviders.has(provider);
-            const awaitingData = providerLoading && !providersWithData.has(provider);
-            return (
-              <div key={provider} className="flex flex-col gap-1">
-                <dl className="flex items-baseline justify-between gap-4">
-                  <dt className="flex min-w-0 items-center gap-2 text-sm text-foreground">
-                    <span
-                      aria-hidden
-                      className="size-2 shrink-0 rounded-full"
-                      style={{
-                        backgroundColor: PROVIDER_PRESENTATION[provider].color,
-                      }}
-                    />
-                    <ProviderMark provider={provider} className="size-4" />
-                    <span className="flex min-w-0 items-baseline gap-1.5">
-                      <span className="truncate">{PROVIDER_PRESENTATION[provider].label}</span>
-                      <span
+          <div className="flex flex-col gap-3">
+            {leftListProviders.map((provider) => {
+              const totals = unfilteredMerged.providers.find(
+                (entry) => entry.provider === provider,
+              );
+              const accountRows = accountRowsByProvider.get(provider) ?? [];
+              const showAccountRowsOnly =
+                (selectedAccount !== null &&
+                  selectedAccount.provider === provider &&
+                  accountRows.length > 0) ||
+                (leftListProviders.length === 1 && accountRows.length > 1);
+
+              if (showAccountRowsOnly) {
+                return (
+                  <div key={provider} className="flex flex-col gap-1">
+                    {accountRows.map((row) => (
+                      <AccountInstanceRowButton
+                        key={`${provider}:${row.instanceId ?? "__unbound__"}`}
+                        row={row}
+                        metric={metric}
+                        active={
+                          selectedAccount !== null &&
+                          selectedAccount.provider === provider &&
+                          selectedAccount.instanceId === row.instanceId
+                        }
+                        cameFromLimits={selectedAccount?.cameFromLimits}
+                        loading={loadingProviders.has(provider)}
+                        onSelectAccount={onSelectAccount}
+                      />
+                    ))}
+                  </div>
+                );
+              }
+
+              const share =
+                metric === "cost" ? (totals?.costShare ?? 0) : (totals?.tokenShare ?? 0);
+              const providerSessions = totals?.sessions ?? 0;
+              const formatted = formatCount(providerSessions, locale);
+              const sessionLabel = gt`${plural(
+                { count: providerSessions },
+                { one: part`${{ formatted }} session`, other: part`${{ formatted }} sessions` },
+              )}`;
+              const providerLoading = loadingProviders.has(provider);
+              const awaitingData = providerLoading && !allProvidersWithData.has(provider);
+              return (
+                <div key={provider} className="flex flex-col gap-1.5">
+                  <div className="flex flex-col gap-1">
+                    <dl className="flex items-baseline justify-between gap-4">
+                      <dt className="flex min-w-0 items-center gap-2 text-sm text-foreground">
+                        <span
+                          aria-hidden
+                          className="size-2 shrink-0 rounded-full"
+                          style={{
+                            backgroundColor: PROVIDER_PRESENTATION[provider].color,
+                          }}
+                        />
+                        <ProviderMark provider={provider} className="size-4" />
+                        <span className="flex min-w-0 items-baseline gap-1.5">
+                          <span className="truncate">{PROVIDER_PRESENTATION[provider].label}</span>
+                          <span
+                            className={cn(
+                              "shrink-0 whitespace-nowrap text-2xs text-muted-foreground tabular-nums",
+                              figureClass(providerLoading),
+                              awaitingData && "invisible",
+                            )}
+                          >
+                            {sessionLabel}
+                          </span>
+                        </span>
+                      </dt>
+                      <dd
                         className={cn(
-                          "shrink-0 whitespace-nowrap text-2xs text-muted-foreground tabular-nums",
+                          "shrink-0 text-sm font-medium text-foreground tabular-nums",
                           figureClass(providerLoading),
-                          awaitingData && "invisible",
                         )}
                       >
-                        {sessionLabel}
-                      </span>
-                    </span>
-                  </dt>
-                  <dd
-                    className={cn(
-                      "shrink-0 text-sm font-medium text-foreground tabular-nums",
-                      figureClass(providerLoading),
-                    )}
-                  >
-                    {awaitingData
-                      ? "-"
-                      : metric === "cost"
-                        ? formatUsd(totals?.costUsd ?? 0, locale)
-                        : formatTokens(totals?.totalTokens ?? 0, locale)}
-                  </dd>
-                </dl>
-                <p
-                  className={cn(
-                    "text-xs text-muted-foreground",
-                    figureClass(providerLoading),
-                    awaitingData && "invisible",
-                  )}
-                >
-                  {metric === "cost"
-                    ? gt`${{ share: formatPercent(share, undefined, locale) }} of cost · ${{ tokens: formatTokens(totals?.totalTokens ?? 0, locale) }} ${plural(
-                        { n: Math.round(totals?.totalTokens ?? 0) },
-                        {
-                          one: "token",
-                          other: "tokens",
-                        },
-                      )}`
-                    : gt`${{ share: formatPercent(share, undefined, locale) }} of tokens · ${{ cost: formatUsd(totals?.costUsd ?? 0, locale) }}`}
-                </p>
-              </div>
-            );
-          })}
+                        {awaitingData
+                          ? "-"
+                          : metric === "cost"
+                            ? formatUsd(totals?.costUsd ?? 0, locale)
+                            : formatTokens(totals?.totalTokens ?? 0, locale)}
+                      </dd>
+                    </dl>
+                    <p
+                      className={cn(
+                        "text-xs text-muted-foreground",
+                        figureClass(providerLoading),
+                        awaitingData && "invisible",
+                      )}
+                    >
+                      {metric === "cost"
+                        ? gt`${{ share: formatPercent(share, undefined, locale) }} of cost · ${{ tokens: formatTokens(totals?.totalTokens ?? 0, locale) }} ${plural(
+                            { n: Math.round(totals?.totalTokens ?? 0) },
+                            {
+                              one: "token",
+                              other: "tokens",
+                            },
+                          )}`
+                        : gt`${{ share: formatPercent(share, undefined, locale) }} of tokens · ${{ cost: formatUsd(totals?.costUsd ?? 0, locale) }}`}
+                    </p>
+                  </div>
+                  {accountRows.length > 1 ? (
+                    <div className="flex flex-col gap-0.5 ps-3">
+                      {accountRows.map((row) => (
+                        <AccountInstanceRowButton
+                          key={`${provider}:${row.instanceId ?? "__unbound__"}`}
+                          row={row}
+                          metric={metric}
+                          active={
+                            selectedAccount !== null &&
+                            selectedAccount.provider === provider &&
+                            selectedAccount.instanceId === row.instanceId
+                          }
+                          cameFromLimits={selectedAccount?.cameFromLimits}
+                          loading={providerLoading}
+                          onSelectAccount={onSelectAccount}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex min-w-0 flex-col gap-3">
@@ -835,7 +1383,7 @@ function UsageOverview({
                 : gt`Daily cost`}
           </h2>
           <UsageProviderChart
-            providers={activeProviders}
+            providers={chartProviders}
             loadingProviders={chartLoadingProviders}
             days={days}
             daily={merged.daily}
@@ -846,6 +1394,7 @@ function UsageOverview({
             resolution={shownHourly ? "hour" : "day"}
             timeZone={shownWindow.timeZone}
             hour12={hour12}
+            accentColorOverride={chartAccentOverride}
           />
         </div>
       </section>
@@ -973,6 +1522,8 @@ function UsageOverview({
                   const hasBar = value > 0 && breakdownPeak > 0;
                   const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
                   const rowFigures = figureClass(loadingProviders.has(model.provider));
+                  const barColor =
+                    chartAccentOverride ?? PROVIDER_PRESENTATION[model.provider].color;
                   return (
                     <tr
                       key={key}
@@ -997,7 +1548,7 @@ function UsageOverview({
                               className="h-full rounded-full"
                               style={{
                                 width: `max(0.5rem, ${(value / breakdownPeak) * 100}%)`,
-                                backgroundColor: PROVIDER_PRESENTATION[model.provider].color,
+                                backgroundColor: barColor,
                               }}
                             />
                           </div>
@@ -1038,9 +1589,9 @@ function UsageOverview({
               <thead>
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
                   <th className="py-2 pl-2 font-normal">{shownHourly ? gt`Hour` : gt`Day`}</th>
-                  {activeProviders.map((provider) => (
+                  {chartProviders.map((provider) => (
                     <th key={provider} className="py-2 pl-4 text-right font-normal">
-                      {PROVIDER_PRESENTATION[provider].label}
+                      {selectedAccount?.displayName ?? PROVIDER_PRESENTATION[provider].label}
                     </th>
                   ))}
                   <th className="py-2 pl-4 text-right font-normal">
@@ -1055,7 +1606,7 @@ function UsageOverview({
                 {breakdownPeriods.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={activeProviders.length + 3}
+                      colSpan={chartProviders.length + 3}
                       className="py-6 text-center text-muted-foreground"
                     >
                       <T>No activity in this window.</T>
@@ -1078,7 +1629,7 @@ function UsageOverview({
                             )
                           : formatDayShort(period.day, locale)}
                       </td>
-                      {activeProviders.map((provider) => (
+                      {chartProviders.map((provider) => (
                         <td
                           key={provider}
                           className={cn(
@@ -1114,6 +1665,99 @@ function UsageOverview({
         )}
       </section>
     </div>
+  );
+}
+
+function AccountInstanceRowButton({
+  row,
+  metric,
+  active,
+  cameFromLimits,
+  loading,
+  onSelectAccount,
+}: {
+  readonly row: ProviderAccountRow;
+  readonly metric: "tokens" | "cost";
+  readonly active: boolean;
+  readonly cameFromLimits: boolean | undefined;
+  readonly loading: boolean;
+  readonly onSelectAccount: (account: SelectedUsageAccount | null) => void;
+}) {
+  const gt = useGT();
+  const locale = useLocale();
+  const formattedSessions = formatCount(row.sessions, locale);
+  const sessionLabel = gt`${plural(
+    { count: row.sessions },
+    {
+      one: part`${{ formatted: formattedSessions }} session`,
+      other: part`${{ formatted: formattedSessions }} sessions`,
+    },
+  )}`;
+  const share = metric === "cost" ? row.costShare : row.tokenShare;
+
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={() =>
+        onSelectAccount(
+          active
+            ? null
+            : {
+                provider: row.provider,
+                instanceId: row.instanceId,
+                displayName: row.displayName,
+                email: row.email,
+                accentColor: row.accentColor,
+                cameFromLimits,
+              },
+        )
+      }
+      className={cn(
+        "-mx-2.5 flex flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring outline-none",
+        active && "bg-muted/80",
+      )}
+    >
+      <div className="flex items-baseline justify-between gap-3 text-sm">
+        <span className="flex min-w-0 items-center gap-2 text-foreground">
+          <span
+            aria-hidden
+            className="size-2 shrink-0 rounded-full"
+            style={{ backgroundColor: row.accentColor }}
+          />
+          <ProviderMark provider={row.provider} className="size-4" />
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="truncate font-medium">{row.displayName}</span>
+            <span
+              className={cn(
+                "shrink-0 whitespace-nowrap text-2xs text-muted-foreground tabular-nums",
+                figureClass(loading),
+              )}
+            >
+              {sessionLabel}
+            </span>
+          </span>
+        </span>
+        <span
+          className={cn("shrink-0 font-medium text-foreground tabular-nums", figureClass(loading))}
+        >
+          {metric === "cost"
+            ? formatUsd(row.costUsd, locale)
+            : formatTokens(row.totalTokens, locale)}
+        </span>
+      </div>
+      <p className={cn("text-xs text-muted-foreground tabular-nums", figureClass(loading))}>
+        {metric === "cost"
+          ? gt`${{ share: formatPercent(share, undefined, locale) }} of cost · ${{ tokens: formatTokens(row.totalTokens, locale) }} ${plural(
+              { n: Math.round(row.totalTokens) },
+              {
+                one: "token",
+                other: "tokens",
+              },
+            )}`
+          : gt`${{ share: formatPercent(share, undefined, locale) }} of tokens · ${{ cost: formatUsd(row.costUsd, locale) }}`}
+      </p>
+    </button>
   );
 }
 

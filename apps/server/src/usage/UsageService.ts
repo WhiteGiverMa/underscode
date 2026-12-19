@@ -100,6 +100,7 @@ const RATES_REFRESH_FLOOR_MS = 60 * 1000;
 // mtime slack includes writes just before local midnight on the window's first day.
 const MTIME_SLACK_MS = 36 * 60 * 60 * 1000;
 const MAX_HOURLY_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_EXACT_DAILY_WINDOW_MS = 100 * 24 * 60 * 60 * 1000;
 
 const STALE_TEMP_DIRECTORY_MS = 60 * 60 * 1000;
 
@@ -108,7 +109,7 @@ const TRANSCRIPT_DIR_CONCURRENCY = 4;
 const PERSIST_DEBOUNCE_MS = 2_000;
 const SUMMARY_CACHE_CAPACITY = 16;
 const PERSISTED_SUMMARY_LIMIT = 6;
-const SUMMARY_DISK_CACHE_FILE_NAME = "usage-summary-cache-v1.json";
+const SUMMARY_DISK_CACHE_FILE_NAME = "usage-summary-cache-v2.json";
 const FILE_ROLLUP_CONTEXT_LIMIT = 2;
 
 const transcriptReaders = BUILT_IN_USAGE_DRIVERS.flatMap((driver) =>
@@ -132,6 +133,7 @@ transcriptFormats.set("grok", grokUsageFormat);
 
 interface TranscriptSource {
   readonly provider: UsageProviderKind;
+  readonly instanceId?: ProviderInstanceId;
   readonly format: TranscriptUsageFormat<unknown>;
   readonly dir: string;
   readonly volumeId: string;
@@ -148,7 +150,7 @@ const decodeRatesCache = Schema.decodeUnknownEffect(Schema.fromJsonString(RatesC
 const encodeRatesCache = Schema.encodeEffect(Schema.fromJsonString(RatesCacheFile));
 
 const PersistedSummaryCacheFile = Schema.Struct({
-  version: Schema.Literal(1),
+  version: Schema.Literal(2),
   contractVersion: Schema.Number,
   scanCacheSize: Schema.Number,
   scanCacheMtimeMs: Schema.Number,
@@ -798,7 +800,15 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const directories = yield* Effect.forEach(
             yield* usageInstances(driver, settings, "allowed", session?.instanceId),
-            (instance) => reader.directories(instance, { awaitRefresh }),
+            (instance) =>
+              reader.directories(instance, { awaitRefresh }).pipe(
+                Effect.map((entries) =>
+                  entries.map((entry) => ({
+                    ...entry,
+                    instanceId: entry.instanceId ?? instance.instanceId,
+                  })),
+                ),
+              ),
           );
           return {
             provider: reader.provider,
@@ -810,13 +820,13 @@ export const make = Effect.gen(function* () {
     if (session === undefined) {
       // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
       const grokDirectories = yield* Effect.forEach(
-        Object.values(settings.providerInstances).filter(
-          (instance) =>
+        Object.entries(settings.providerInstances).filter(
+          ([, instance]) =>
             instance.driver === "grok" &&
             instance.usageAccess === "allowed" &&
             grokInstanceEnabled(instance),
         ),
-        (instance) =>
+        ([id, instance]) =>
           Effect.gen(function* () {
             const environment = yield* mergeProviderInstanceEnvironment(
               instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
@@ -828,6 +838,7 @@ export const make = Effect.gen(function* () {
                 expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
                 "sessions",
               ),
+              instanceId: ProviderInstanceId.make(id),
               fileName: "updates.jsonl",
             };
           }),
@@ -835,12 +846,25 @@ export const make = Effect.gen(function* () {
       sources.push({ provider: "grok", format: grokUsageFormat, directories: grokDirectories });
     }
     for (const { provider, format, directories } of sources) {
-      for (const { dir: directory, transcriptDirs, fileName, refreshing } of directories) {
+      for (const {
+        dir: directory,
+        instanceId: directoryInstanceId,
+        transcriptDirs,
+        fileName,
+        refreshing,
+      } of directories) {
         if (refreshing) {
           const key = `${provider}\0${directory}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          pending.push({ provider, dir: directory, volumeId: "", files: [], refreshing });
+          pending.push({
+            provider,
+            ...(directoryInstanceId === undefined ? {} : { instanceId: directoryInstanceId }),
+            dir: directory,
+            volumeId: "",
+            files: [],
+            refreshing,
+          });
           continue;
         }
         const sourceKey = provider + "\0" + directory;
@@ -908,14 +932,21 @@ export const make = Effect.gen(function* () {
           seenRoots.add(rootKey);
           return true;
         });
-        // Homes can share an active directory yet keep separate archives; fold those into one source.
+        // Homes can share an active directory yet keep separate archives; fold those into one source
+        // and drop instance ownership when multiple instances share the same directory.
         const sharedIndex = sourceIndexByKey.get(key);
         if (sharedIndex !== undefined) {
           const shared = dirs[sharedIndex];
-          if (shared !== undefined && uniqueRoots.length > 0) {
+          if (shared !== undefined) {
+            const sameOwner =
+              shared.instanceId !== undefined && shared.instanceId === directoryInstanceId;
+            const { instanceId: _dropped, ...withoutInstance } = shared;
             dirs[sharedIndex] = {
-              ...shared,
-              transcriptDirs: [...shared.transcriptDirs, ...uniqueRoots],
+              ...(sameOwner ? shared : withoutInstance),
+              transcriptDirs:
+                uniqueRoots.length > 0
+                  ? [...shared.transcriptDirs, ...uniqueRoots]
+                  : shared.transcriptDirs,
             };
           }
           continue;
@@ -926,6 +957,7 @@ export const make = Effect.gen(function* () {
         sourceIndexByKey.set(key, dirs.length);
         dirs.push({
           provider,
+          ...(directoryInstanceId === undefined ? {} : { instanceId: directoryInstanceId }),
           format,
           dir,
           volumeId,
@@ -1233,7 +1265,7 @@ export const make = Effect.gen(function* () {
         }
         if (matchingEntries.length > 0) {
           const payload = {
-            version: 1 as const,
+            version: 2 as const,
             contractVersion: USAGE_CONTRACT_VERSION,
             scanCacheSize: scanStat.size,
             scanCacheMtimeMs: scanStat.mtimeMs,
@@ -1442,6 +1474,7 @@ export const make = Effect.gen(function* () {
 
   interface ScannedDir {
     readonly provider: UsageProviderKind;
+    readonly instanceId?: ProviderInstanceId;
     readonly dir: string;
     readonly volumeId: string;
     readonly transcriptDirs?: readonly string[];
@@ -1460,9 +1493,19 @@ export const make = Effect.gen(function* () {
     windowStartMs: number,
     fromMemory: boolean,
   ) {
-    const { provider, format, dir, volumeId, transcriptDirs, physicalSourceId, fileName } = source;
+    const {
+      provider,
+      instanceId,
+      format,
+      dir,
+      volumeId,
+      transcriptDirs,
+      physicalSourceId,
+      fileName,
+    } = source;
     const identity = {
       provider,
+      ...(instanceId === undefined ? {} : { instanceId }),
       dir,
       volumeId,
       transcriptDirs,
@@ -1732,8 +1775,12 @@ export const make = Effect.gen(function* () {
       });
     }
 
-    let hourlyWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null = null;
-    if (input.resolution === "hour") {
+    let exactWindow: { readonly sinceTimeMs: number; readonly untilTimeMs: number } | null = null;
+    if (
+      input.resolution === "hour" ||
+      input.sinceTime !== undefined ||
+      input.untilTime !== undefined
+    ) {
       const sinceTime =
         input.sinceTime === undefined ? Option.none() : DateTime.make(input.sinceTime);
       const untilTime =
@@ -1741,19 +1788,27 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(sinceTime) || Option.isNone(untilTime)) {
         return yield* new UsageReadError({
           reason: "invalidWindow",
-          detail: "Hourly usage requires valid sinceTime and untilTime instants",
+          detail:
+            input.resolution === "hour"
+              ? "Hourly usage requires valid sinceTime and untilTime instants"
+              : "Exact usage window requires valid sinceTime and untilTime instants",
         });
       }
       const sinceTimeMs = DateTime.toEpochMillis(sinceTime.value);
       const untilTimeMs = DateTime.toEpochMillis(untilTime.value);
       const durationMs = untilTimeMs - sinceTimeMs;
-      if (durationMs <= 0 || durationMs > MAX_HOURLY_WINDOW_MS) {
+      const maxDurationMs =
+        input.resolution === "hour" ? MAX_HOURLY_WINDOW_MS : MAX_EXACT_DAILY_WINDOW_MS;
+      if (durationMs <= 0 || durationMs > maxDurationMs) {
         return yield* new UsageReadError({
           reason: "invalidWindow",
-          detail: "Hourly usage window must be greater than zero and at most 24 hours",
+          detail:
+            input.resolution === "hour"
+              ? "Hourly usage window must be greater than zero and at most 24 hours"
+              : "Exact daily usage window must be greater than zero and at most 100 days",
         });
       }
-      hourlyWindow = { sinceTimeMs, untilTimeMs };
+      exactWindow = { sinceTimeMs, untilTimeMs };
     }
 
     const startedAtMs = yield* Clock.currentTimeMillis;
@@ -1769,7 +1824,13 @@ export const make = Effect.gen(function* () {
     // On a restarted server before the large scan cache is parsed, answer a provisional daily
     // read straight from the persisted summary snapshot (validated against scan/rates cache stat)
     // and warm the raw caches in the background for the follow-up exact scan.
-    if (session === undefined && provisional && input.resolution !== "hour" && !scanCacheLoaded) {
+    if (
+      session === undefined &&
+      provisional &&
+      input.resolution !== "hour" &&
+      exactWindow === null &&
+      !scanCacheLoaded
+    ) {
       yield* ensurePersistedSummariesLoaded;
       const saved = persistedSummaries.get(persistedSummaryKey(input, settings))?.summary;
       if (saved !== undefined && persistedSummaryMeta !== null) {
@@ -1839,23 +1900,23 @@ export const make = Effect.gen(function* () {
     }
 
     const windowStartMs =
-      (hourlyWindow?.sinceTimeMs ?? DateTime.toEpochMillis(windowStart.value)) - MTIME_SLACK_MS;
+      (exactWindow?.sinceTimeMs ?? DateTime.toEpochMillis(windowStart.value)) - MTIME_SLACK_MS;
 
     const retentionCutoffMs =
       settings.usageHistoryRetentionDays === "unlimited"
         ? 0
         : Math.max(0, startedAtMs - settings.usageHistoryRetentionDays * 24 * 60 * 60 * 1000);
 
-    const inWindow = usageTimestampFilter({ ...input, ...hourlyWindow });
+    const inWindow = usageTimestampFilter({ ...input, ...exactWindow });
     const windowEndMs =
-      hourlyWindow?.untilTimeMs ??
+      exactWindow?.untilTimeMs ??
       Date.parse(`${input.untilDay}T00:00:00Z`) + 86400000 + MTIME_SLACK_MS;
     const strictTzMarginMs = 15 * 60 * 60 * 1000;
     const strictWindowMinMs =
-      hourlyWindow?.sinceTimeMs ?? Date.parse(`${input.sinceDay}T00:00:00Z`) + strictTzMarginMs;
+      exactWindow?.sinceTimeMs ?? Date.parse(`${input.sinceDay}T00:00:00Z`) + strictTzMarginMs;
     const strictWindowMaxMs =
-      hourlyWindow !== null
-        ? hourlyWindow.untilTimeMs - 1
+      exactWindow !== null
+        ? exactWindow.untilTimeMs - 1
         : Date.parse(`${input.untilDay}T00:00:00Z`) + 86400000 - strictTzMarginMs;
 
     const awaitRefresh = input.awaitRefresh === true;
@@ -1908,7 +1969,7 @@ export const make = Effect.gen(function* () {
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
     const sources: UsageSource[] = [];
-    const isDaily = input.resolution !== "hour";
+    const isWholeCalendarDays = input.resolution !== "hour" && exactWindow === null;
 
     // Deleted transcripts' saved usage still aggregates and deduplicates normally.
     const retainedSinceMs = Math.max(windowStartMs, retentionCutoffMs);
@@ -1962,7 +2023,7 @@ export const make = Effect.gen(function* () {
         }
         const kept: DirFileEntry[] = [];
         for (const file of retainedFiles) {
-          if (session === undefined && isDaily && file.cached !== undefined) {
+          if (session === undefined && isWholeCalendarDays && file.cached !== undefined) {
             const meta = getFileMeta(file.cached);
             if (
               !meta.hasDedupeKey &&
@@ -2103,7 +2164,7 @@ export const make = Effect.gen(function* () {
       sinceDay: input.sinceDay,
       untilDay: input.untilDay,
       resolution: input.resolution ?? "day",
-      ...hourlyWindow,
+      ...exactWindow,
       rates: scanRates,
       priceOverrides,
       modelAliases,
@@ -2204,7 +2265,7 @@ export const make = Effect.gen(function* () {
     }
     const crossFileSessions = sharedSessions(allFiles);
 
-    const rollupContextKey = isDaily
+    const rollupContextKey = isWholeCalendarDays
       ? encodeUsageRecordKey([
           input.timeZone,
           scanRatesVersion,
@@ -2213,7 +2274,9 @@ export const make = Effect.gen(function* () {
           input.modelFilter ?? null,
         ])
       : "";
-    const rollupDayFormatter = isDaily ? makeUsageDayFormatter(input.timeZone) : undefined;
+    const rollupDayFormatter = isWholeCalendarDays
+      ? makeUsageDayFormatter(input.timeZone)
+      : undefined;
     const getOrBuildRollup = (entry: CachedFile): PreAggregatedFileRollup => {
       let byContext = fileRollupCache.get(entry);
       const existing = byContext?.get(rollupContextKey);
@@ -2245,6 +2308,7 @@ export const make = Effect.gen(function* () {
       index,
       {
         provider,
+        instanceId,
         dir,
         volumeId,
         physicalSourceId,
@@ -2267,7 +2331,7 @@ export const make = Effect.gen(function* () {
         const cached = activeCachedFiles.get(file);
         const canUseRollup =
           session === undefined &&
-          isDaily &&
+          isWholeCalendarDays &&
           cached !== undefined &&
           isIsolatedCachedFile(cached) &&
           !duplicateCachedFiles.has(cached) &&
@@ -2296,7 +2360,7 @@ export const make = Effect.gen(function* () {
           }
           scannedFiles += 1;
           for (const bucket of rollup.buckets) {
-            if (aggregator.addPreAggregated(bucket, dir)) {
+            if (aggregator.addPreAggregated(bucket, dir, instanceId)) {
               counted = true;
               for (const sessionId of bucket.sessionIds) sessionIds.add(sessionId);
             }
@@ -2342,7 +2406,7 @@ export const make = Effect.gen(function* () {
             eventOccurrences.set(key, occurrence);
             usageRecord = { ...record, dedupeKey: key + ":" + occurrence };
           }
-          if (aggregator.add(usageRecord, dir)) {
+          if (aggregator.add(usageRecord, dir, instanceId)) {
             counted = true;
             if (record.sessionId.length > 0) sessionIds.add(record.sessionId);
           }
@@ -2359,6 +2423,7 @@ export const make = Effect.gen(function* () {
           volumeId,
           ...(physicalSourceId === undefined ? {} : { physicalSourceId }),
         },
+        ...(instanceId === undefined ? {} : { instanceId }),
         status:
           files === null && scannedFiles === 0
             ? "missing"
@@ -2469,7 +2534,7 @@ export const make = Effect.gen(function* () {
         summary,
         effectiveScannedAtMs,
       );
-      if (isDaily) {
+      if (isWholeCalendarDays) {
         rememberPersistedSummary(
           persistedSummaryKey(input, settings),
           summary,

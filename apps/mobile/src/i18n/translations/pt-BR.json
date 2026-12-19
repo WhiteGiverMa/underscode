@@ -14319,5 +14319,10 @@
       }
     ]
   ],
-  "9d5443a5bd54684e": ["Depois de parar, ", ["environment"], " envia sua gravação para o DeepSeek."]
+  "9d5443a5bd54684e": [
+    "Depois de parar, ",
+    ["environment"],
+    " envia sua gravação para o DeepSeek."
+  ],
+  "1244d1221848bf88": "Cota gerenciada pelo administrador"
 }
