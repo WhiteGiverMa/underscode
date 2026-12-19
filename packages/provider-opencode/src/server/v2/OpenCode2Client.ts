@@ -63,6 +63,7 @@ const ShellJobs = Schema.Struct({
       sessionID: Schema.String,
       command: Schema.String,
       status: Schema.Literals(["running", "completed", "error", "cancelled"]),
+      persistent: Schema.optional(Schema.Boolean),
     }),
   ),
 });

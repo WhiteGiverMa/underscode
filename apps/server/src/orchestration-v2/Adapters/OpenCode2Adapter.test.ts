@@ -1087,8 +1087,8 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
         assert.isTrue(yield* session.hasPendingBackgroundWorkForThread!(pt));
         const initialShell = pt.pendingBackgroundTasks?.find((t) => t.taskId === shellID);
         assert.isDefined(initialShell);
-        assert.isUndefined(initialShell?.awaited);
-        for (const awaited of [true, false, true]) {
+        assert.isTrue(initialShell?.awaited);
+        for (const awaited of [false, true, false, true]) {
           const seen = new Set(harness.events());
           assert.deepEqual(
             yield* session.awaitBackgroundTasks!({
@@ -1276,7 +1276,7 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                     nativeItemId: id,
                   }),
                   nativeItemId: id,
-                  ...(awaited ? { awaited: true } : {}),
+                  awaited: true,
                 },
               ],
         );
@@ -1332,6 +1332,145 @@ it.layer(testLayer)("OpenCode2 adapter", (it) => {
                 },
               ],
         );
+      }),
+  );
+
+  it.effect.each(["input", "tool_metadata", "shell_created"] as const)(
+    "keeps persistent background shells unawaited when marked via %s",
+    (source) =>
+      Effect.gen(function* () {
+        const shellID = "sh_persistent";
+        const { thread, session } = yield* openResumed([
+          ...promptSeq(),
+          execStart(),
+          ...(source === "shell_created"
+            ? [
+                ev("shell.created", {
+                  info: shellInfo(shellID, {
+                    command: "pnpm dev",
+                    metadata: { sessionID: SESSION, persistent: true },
+                  }),
+                }),
+              ]
+            : []),
+          ...toolOk(
+            "call-shell",
+            "shell",
+            {
+              command: "pnpm dev",
+              background: true,
+              ...(source === "input" ? { persistent: true } : {}),
+            },
+            [{ type: "text", text: "Launched" }],
+            {
+              shellID,
+              ...(source === "tool_metadata" ? { persistent: true } : {}),
+            },
+          ),
+          ...shellOut("ready\n", 6, 6, { id: shellID }),
+          execOk(),
+        ]);
+        const turn = yield* thread.startTurn("start dev server");
+        yield* turn.awaitTerminal();
+        const pt = thread.currentProviderThread();
+        const task = pt.pendingBackgroundTasks?.find((t) => t.taskId === shellID);
+        assert.isDefined(task);
+        assert.isUndefined(task?.awaited);
+        assert.isTrue(yield* session.hasPendingBackgroundWorkForThread!(pt));
+      }),
+  );
+
+  it.effect(
+    "defaults non-persistent background shells to awaited on external servers without T3 MCP",
+    () =>
+      Effect.gen(function* () {
+        const shellID = "sh_external_bg";
+        const { thread } = yield* openResumed(
+          [
+            ...promptSeq(),
+            execStart(),
+            ...toolOk(
+              "call-shell",
+              "shell",
+              { command: "pnpm test", background: true },
+              [{ type: "text", text: "Launched" }],
+              { shellID },
+            ),
+            ...shellOut("running\n", 8, 8, { id: shellID }),
+            execOk(),
+          ],
+          { external: true },
+        );
+        const turn = yield* thread.startTurn("run tests");
+        yield* turn.awaitTerminal();
+        const pt = thread.currentProviderThread();
+        const task = pt.pendingBackgroundTasks?.find((t) => t.taskId === shellID);
+        assert.isDefined(task);
+        assert.isTrue(task?.awaited);
+      }),
+  );
+
+  it.effect(
+    "keeps persistent job-recovered shells unawaited and preserves explicit waiting=false release across recovery",
+    () =>
+      Effect.gen(function* () {
+        const persistentId = "sh_job_persistent";
+        const releasedId = "sh_released";
+        const persistentInfo = shellInfo(persistentId, {
+          command: "pnpm dev",
+          metadata: { sessionID: SESSION, persistent: true },
+        });
+        const releasedInfo = shellInfo(releasedId, {
+          command: "pnpm watch",
+          metadata: { sessionID: SESSION },
+        });
+        const { thread } = yield* openResumed([], {
+          version: "2.2.6",
+          external: true,
+          pendingBackgroundTasks: [
+            {
+              taskId: releasedId,
+              kind: "command",
+              description: releasedInfo.command,
+            },
+          ],
+          shellRecovery: [
+            ...req(
+              "job.list",
+              { sessionID: SESSION, kind: "shell", descendants: "true" },
+              {
+                data: [
+                  {
+                    kind: "shell",
+                    shellID: persistentId,
+                    sessionID: SESSION,
+                    command: persistentInfo.command,
+                    status: "running",
+                    persistent: true,
+                  },
+                  {
+                    kind: "shell",
+                    shellID: releasedId,
+                    sessionID: SESSION,
+                    command: releasedInfo.command,
+                    status: "running",
+                  },
+                ],
+              },
+            ),
+            ...req("shell.get", { id: persistentId }, dirResp(persistentInfo)),
+            ...shellOut("", 0, 0, { id: persistentId, cursor: "0" }),
+            ...req("shell.get", { id: releasedId }, dirResp(releasedInfo)),
+            ...shellOut("", 0, 0, { id: releasedId, cursor: "0" }),
+          ],
+        });
+        const pt = thread.currentProviderThread();
+        const persistentTask = pt.pendingBackgroundTasks?.find((t) => t.taskId === persistentId);
+        const releasedTask = pt.pendingBackgroundTasks?.find((t) => t.taskId === releasedId);
+        assert.isDefined(persistentTask);
+        assert.isUndefined(persistentTask?.awaited);
+        assert.isDefined(releasedTask);
+        assert.isUndefined(releasedTask?.awaited);
       }),
   );
 

@@ -345,7 +345,7 @@ interface Wake {
   readonly after: string | undefined;
   readonly first: string | undefined;
   readonly children: Set<string>;
-  readonly awaited: Set<string>;
+  readonly awaited: Map<string, boolean>;
   readonly needsUserAction: Set<string>;
   /** Held shell launches whose end report arrived first; the report already cleared their status. */
   readonly ended: Map<
@@ -696,6 +696,15 @@ const stringField = (record: unknown, key: string) => {
       : undefined;
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 };
+
+const isPersistentShell = (...records: ReadonlyArray<unknown>): boolean =>
+  records.some(
+    (record) =>
+      typeof record === "object" &&
+      record !== null &&
+      !Array.isArray(record) &&
+      Reflect.get(record, "persistent") === true,
+  );
 
 const reportOutcome = (state: string | undefined) =>
   state === "completed"
@@ -2336,7 +2345,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             ? jobs.value.data.map((job) => ({
                 id: Shell.ID.make(job.shellID),
                 command: job.command,
-                metadata: { sessionID: job.sessionID },
+                metadata: {
+                  sessionID: job.sessionID,
+                  ...(job.persistent === true ? { persistent: true } : {}),
+                },
               }))
             : (yield* client.shell.list({ location: { directory: state.directory } })).data;
         for (const info of data) {
@@ -2359,6 +2371,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             );
             const held = wakeLaunchingShell(state, info.id);
             const shellName = stringField(info, "shell");
+            const persistent = isPersistentShell(info.metadata, shellInfo.get(info.id)?.metadata);
+            const heldAwaited = held?.awaited.get(info.id);
+            const awaited =
+              heldAwaited !== undefined
+                ? heldAwaited
+                : marked !== undefined
+                  ? marked.awaited === true
+                  : !persistent;
             shells.set(info.id, {
               state: owner,
               ...(target === undefined
@@ -2378,7 +2398,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   }),
               command: info.command,
               ...(shellName === undefined ? {} : { shell: shellName }),
-              awaited: marked?.awaited === true || held?.awaited.has(info.id) === true,
+              awaited,
               ...(marked?.needsUserAction === true || held?.needsUserAction.has(info.id) === true
                 ? { needsUserAction: true }
                 : {}),
@@ -3297,6 +3317,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               stringField(event.data.metadata, "shell") ??
               stringField(tool.input, "shell") ??
               stringField(shellInfo.get(shellId), "shell");
+            const persistent = isPersistentShell(
+              tool.input,
+              event.data.metadata,
+              shellInfo.get(shellId)?.metadata,
+            );
+            const existing = shells.get(shellId);
+            const replayingAwaited = replaying?.awaited.get(shellId);
+            const awaited =
+              replayingAwaited !== undefined
+                ? replayingAwaited
+                : existing?.awaited !== undefined
+                  ? existing.awaited
+                  : !persistent;
+            const needsUserAction =
+              replaying?.needsUserAction.has(shellId) === true ||
+              existing?.needsUserAction === true;
             shells.set(shellId, {
               state,
               turn,
@@ -3304,10 +3340,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               tool,
               command: stringField(tool.input, "command") ?? "Shell command",
               ...(shellName === undefined ? {} : { shell: shellName }),
-              ...(replaying?.awaited.has(shellId) === true ? { awaited: true } : {}),
-              ...(replaying?.needsUserAction.has(shellId) === true
-                ? { needsUserAction: true }
-                : {}),
+              awaited,
+              ...(needsUserAction ? { needsUserAction: true } : {}),
               running: true,
               output: "",
               cursor: 0,
@@ -3471,7 +3505,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         after: delivered.at(-1)?.inboxId,
         first: leading ?? delivered[0]?.inboxId,
         children: new Set(),
-        awaited: new Set(),
+        awaited: new Map(),
         needsUserAction: new Set(),
         ended: new Map(),
       };
@@ -5053,7 +5087,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           mcpSession?.capabilities?.has("preview") === true,
         ),
         mcpAvailable
-          ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. If it ends only after the user acts, such as approving a sign-in link you sent, also pass `needsUserAction: true`. Do not mark work you leave running, or PRs.'
+          ? 'Background shells you start wait by default (tests, builds). For a persistent process you leave running (such as a dev server), pass `persistent: true` when starting it or call `t3_background_wait` with `taskIds: ["<shellId>"]` and `waiting: false`. If a waited shell ends only after the user acts, such as approving a sign-in link you sent, call `t3_background_wait` with `taskIds: ["<shellId>"]` and `needsUserAction: true`. Do not mark PRs.'
           : undefined,
       ]
         .filter((part) => part !== undefined && part.length > 0)
@@ -5988,8 +6022,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             const shell = shells.get(taskId);
             if (shell === undefined) {
               const wake = wakeLaunchingShell(state, taskId)!;
-              if (awaited) wake.awaited.add(taskId);
-              else wake.awaited.delete(taskId);
+              wake.awaited.set(taskId, awaited);
               if (userAction) wake.needsUserAction.add(taskId);
               else wake.needsUserAction.delete(taskId);
               continue;

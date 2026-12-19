@@ -416,7 +416,7 @@ function BackgroundWorkDetailsSectionList(
               const status = (
                 <BackgroundWorkStatus
                   label={
-                    (item ? item.status === "waiting" : backgroundWorkHoldsCompletion([task]))
+                    item?.status === "waiting" || backgroundWorkHoldsCompletion([task])
                       ? gt({ context: "status of background work" })`Waiting`
                       : gt({ context: "status of background work" })`Running`
                   }
