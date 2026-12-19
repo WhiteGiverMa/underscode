@@ -309,3 +309,81 @@ it("shows trailing status text for a failed background subagent while keeping av
   await expect.element(failedButton.getByText(/Act as the auditor/)).not.toBeInTheDocument();
   expect(failedButton.element().querySelector("svg")).not.toBeNull();
 });
+
+it("shows Waiting for awaited running commands and Running for unawaited running commands", async () => {
+  const awaitedItemId = TurnItemId.make("cmd-awaited-item");
+  const unawaitedItemId = TurnItemId.make("cmd-unawaited-item");
+  await using _screen = await render(
+    <BackgroundWorkDetailsContent
+      environmentId={EnvironmentId.make("test")}
+      threadId={ThreadId.make("thread")}
+      tasks={[
+        {
+          taskId: "sh-awaited",
+          itemId: awaitedItemId,
+          kind: "command",
+          description: "Run test suite",
+          command: "pnpm test",
+          awaited: true,
+        },
+        {
+          taskId: "sh-dev-server",
+          itemId: unawaitedItemId,
+          kind: "command",
+          description: "Start dev server",
+          command: "pnpm dev",
+        },
+      ]}
+      turnItems={[
+        {
+          id: awaitedItemId,
+          threadId: ThreadId.make("thread"),
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "running",
+          title: null,
+          startedAt: null,
+          completedAt: null,
+          updatedAt: DateTime.makeUnsafe("2026-11-09T00:00:00Z"),
+          type: "command_execution",
+          input: "pnpm test",
+        },
+        {
+          id: unawaitedItemId,
+          threadId: ThreadId.make("thread"),
+          runId: null,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "running",
+          title: null,
+          startedAt: null,
+          completedAt: null,
+          updatedAt: DateTime.makeUnsafe("2026-11-09T00:00:00Z"),
+          type: "command_execution",
+          input: "pnpm dev",
+        },
+      ]}
+      onOpenThread={() => undefined}
+      lineLabel={undefined}
+    />,
+  );
+
+  const awaitedLabel = page.getByText("Run test suite");
+  await expect.element(awaitedLabel).toBeVisible();
+  expect(awaitedLabel.element().parentElement?.textContent).toContain("Waiting");
+  expect(awaitedLabel.element().parentElement?.textContent).not.toContain("Running");
+
+  const unawaitedLabel = page.getByText("Start dev server");
+  await expect.element(unawaitedLabel).toBeVisible();
+  expect(unawaitedLabel.element().parentElement?.textContent).toContain("Running");
+  expect(unawaitedLabel.element().parentElement?.textContent).not.toContain("Waiting");
+});
