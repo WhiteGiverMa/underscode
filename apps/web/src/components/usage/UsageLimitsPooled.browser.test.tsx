@@ -316,3 +316,69 @@ it("renders By-account monochrome cards with single-weight $XX/$YY capacity, zer
   await screen.getByRole("button", { name: "Pooled" }).click();
   await expect.element(screen.getByText("Agy Team")).toBeVisible();
 });
+
+it("renders both refill countdown and $XX/$YY capacity side by side on single-account pooled bars", async () => {
+  const singleProvider = makeAgyProvider({
+    instanceId: "antigravity",
+    displayName: "Antigravity",
+    email: "single@example.com",
+    accentColor: "#6c439e",
+    limits: {
+      checkedAt: "2026-12-18T11:58:00.000Z",
+      windows: [
+        {
+          id: "gemini-5h",
+          kind: "session",
+          label: "Session",
+          usedPercent: 1.67,
+          remainingFraction: 0.9833,
+          resetsAt: "2026-12-18T15:58:00.000Z",
+          windowDurationMins: 300,
+          estimatedFullUsd: 67.09,
+          estimatedRemainingUsd: 65.97,
+        },
+        {
+          id: "gemini-weekly",
+          kind: "weekly",
+          label: "Weekly",
+          usedPercent: 72.36,
+          remainingFraction: 0.2764,
+          resetsAt: "2026-12-19T18:00:00.000Z",
+          windowDurationMins: 10080,
+          estimatedFullUsd: 373.29,
+          estimatedRemainingUsd: 103.18,
+        },
+        {
+          id: "3p-5h",
+          kind: "session",
+          label: "Claude and GPT session",
+          usedPercent: 0,
+          remainingFraction: 1,
+          windowDurationMins: 300,
+        },
+      ],
+    },
+  });
+
+  const presentations = new Map([
+    [
+      ENV_ID,
+      {
+        entry: { target: { label: "Local PC" } },
+        serverConfig: { providers: [singleProvider] } as unknown as ServerConfig,
+      },
+    ],
+  ]) as unknown as Parameters<typeof UsageLimitsPooled>[0]["presentations"];
+
+  await using screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <UsageLimitsPooled presentations={presentations} now={FIXED_NOW} />
+    </RegistryContext.Provider>,
+  );
+
+  // Both refill countdown and calibrated USD pair render simultaneously on each active window bar.
+  await expect.element(screen.getByText("$1.1/$67")).toBeVisible();
+  await expect.element(screen.getByText("$270/$373")).toBeVisible();
+  await expect.element(screen.getByText(/↻ 3h 58m/)).toBeVisible();
+  await expect.element(screen.getByText(/↻ 1d 6h/)).toBeVisible();
+});

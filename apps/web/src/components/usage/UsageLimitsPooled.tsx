@@ -392,7 +392,7 @@ function PooledWindowSegment({
   const timeLeft = paceRemainingPercent(window, now);
   const pacePosition = timeLeft === null ? null : usageLimitDisplayPercent(timeLeft, showUsed);
   const usdPair = formatWindowUsdPair(window);
-  const refillIn = usdPair === null ? formatResetsIn(window, now, m, "refill") : null;
+  const refillIn = formatResetsIn(window, now, m, "refill");
   const rootStyle = segmentRootStyle(color, gridColumn);
 
   const content = (
@@ -413,16 +413,22 @@ function PooledWindowSegment({
         <span className="text-end font-medium text-foreground">
           {showPercent ? `${displayed}%` : ""}
         </span>
-        <span className="flex items-center justify-end gap-1.5 text-end text-xs font-normal whitespace-nowrap text-muted-foreground">
-          {usdPair ? (
-            <span>{usdPair}</span>
-          ) : refillIn ? (
-            <span className="text-2xs font-normal">{refillIn}</span>
+        <span className="flex min-w-0 items-center justify-end gap-2 text-end text-xs font-normal whitespace-nowrap text-muted-foreground">
+          {refillIn ? (
+            <span
+              className={cn(
+                "min-w-0 truncate text-2xs font-normal",
+                usdPair && labelInside !== null && "hidden sm:inline",
+              )}
+            >
+              {refillIn}
+            </span>
           ) : null}
+          {usdPair ? <span className="shrink-0">{usdPair}</span> : null}
           {credits > 0 ? (
             <span
               aria-hidden
-              className="inline-flex items-center gap-0.5 font-medium text-foreground"
+              className="inline-flex shrink-0 items-center gap-0.5 font-medium text-foreground"
             >
               <TicketIcon className="size-3" aria-hidden />
               {credits}
